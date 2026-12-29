@@ -1,4 +1,4 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 7" Width="1020" Height="690" MinWidth="830" MinHeight="530" WindowStartupLocation="CenterScreen" Background="#0B0B0B" Foreground="#F8F8F8" FontFamily="Segoe UI" FontSize="14">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 8" Width="1020" Height="690" MinWidth="830" MinHeight="530" WindowStartupLocation="CenterScreen" Background="#0B0B0B" Foreground="#F8F8F8" FontFamily="Segoe UI" FontSize="14">
 <Window.Resources>
 <SolidColorBrush xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Key="Accent" Color="#FFC56A"/>
 <SolidColorBrush xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Key="Ink" Color="#111111"/>
@@ -141,7 +141,7 @@
 <StackPanel DockPanel.Dock="Top" Margin="8,0,0,26">
 <StackPanel Orientation="Horizontal"><Path Fill="{DynamicResource LabelAccent}" Data="M0,20 L9,0 L17,0 L8,20 Z M10,20 L19,0 L27,0 L18,20 Z" VerticalAlignment="Center"/>
 <TextBlock Text="StretchPilot" FontSize="18" FontWeight="Bold" Margin="7,0,0,0"/></StackPanel>
-<TextBlock Text="WINDOWS   /   7" Foreground="#939393" FontSize="11" Margin="0,10,0,0"/>
+<TextBlock Text="WINDOWS   /   8" Foreground="#939393" FontSize="11" Margin="0,10,0,0"/>
 </StackPanel>
 <StackPanel DockPanel.Dock="Bottom" Margin="7,0">
 <TextBlock Text="Single display" Foreground="#A3A3A3"/>
@@ -200,7 +200,7 @@
 <Button Name="Classic" Content="3 : 2" FontSize="15" Padding="5,6" FontWeight="SemiBold"/>
 <Button Name="SquareMode" Content="1.45 : 1" FontSize="15" Padding="5,6" FontWeight="SemiBold"/>
 <Button Name="Edit" Content="4 : 3" FontSize="15" Padding="5,6" FontWeight="SemiBold"/></UniformGrid>
-<DockPanel><Button Name="Rates" Content="Check Hz" DockPanel.Dock="Right" Padding="10,6" Margin="8,0,9,0" ToolTip="List Windows refresh rates for this resolution"/>
+<DockPanel><Button Name="OpenEditor" DockPanel.Dock="Right" Padding="9,6" Content="+ Mode" ToolTip="Add an AMD scaled resolution"/><Button Name="Rates" Content="Check Hz" DockPanel.Dock="Right" Padding="10,6" Margin="8,0,9,0" ToolTip="List Windows refresh rates for this resolution"/>
 <ComboBox Name="Modes" Height="36" IsEditable="True"/></DockPanel>
 <TextBlock Name="RateInfo" Text="Select or type a resolution. Desktop refresh rate is preserved." TextWrapping="Wrap" FontSize="12" Foreground="#BBBBBB" Margin="0,6,5,6"/>
 <TextBlock Name="RatioHint" TextWrapping="Wrap" FontSize="13" Foreground="#FFB876" Margin="0,0,0,6" Visibility="Collapsed"/>
@@ -224,9 +224,15 @@
 <StackPanel Name="Recovery" Visibility="Collapsed">
 <Border Background="#191919" CornerRadius="14" Padding="20" Margin="0,0,0,12">
 <StackPanel>
-<TextBlock FontWeight="SemiBold" Text="MISSING RESOLUTION" Foreground="{DynamicResource LabelAccent}" FontSize="13"/>
-<TextBlock Text="1. Exit the game and stop detection. Check the refresh rate.&#10;2. Open SRE and select the GPU driving your display. Export its list first. Add the missing dimensions or import your own matching backup.&#10;3. Save, restart Windows and use Check profile again." TextWrapping="Wrap" LineHeight="21" Foreground="#B0B0B0" Margin="0,8,0,12"/>
-<WrapPanel Margin="0,0,0,12"><Button Name="Backup" Content="Back up SRE export"/><Button Name="BrowseBackup" Content="Show backup"/></WrapPanel>
+<TextBlock Text="AMD scaled resolutions   /   Experimental" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource LabelAccent}"/>
+<TextBlock Text="Stop detection and close the game first. Use a working custom resolution as the template. This edits the active AMD driver list after confirmation." TextWrapping="Wrap" Foreground="#BBBBBB" Margin="0,8,0,14"/>
+<WrapPanel><Button Name="SmallMode" Content="1740 x 1200    /    1.45 : 1"/><Button Name="ThreeTwo" Content="2400 x 1600    /    3 : 2"/></WrapPanel>
+<UniformGrid Rows="1" Margin="0,14,0,12">
+<StackPanel Margin="0,0,10,0"><TextBlock Text="New resolution"/><TextBox Name="NewMode" Text="1740x1200" Padding="10,7" Background="#242424" Foreground="White" CaretBrush="White" BorderBrush="#444444" Margin="0,6,0,0"/></StackPanel>
+<StackPanel><TextBlock Text="Working scaled resolution"/><TextBox Name="BaseMode" Text="2320x1600" Padding="10,7" Background="#242424" Foreground="White" CaretBrush="White" BorderBrush="#444444" Margin="0,6,0,0"/></StackPanel>
+</UniformGrid>
+<WrapPanel><Button Name="AddMode" Content="Back up and add" Background="{DynamicResource Accent}" Foreground="{DynamicResource Ink}"/><Button Name="UndoMode" Content="Undo last addition"/></WrapPanel>
+<TextBlock Name="ModeResult" Text="Restart Windows after changes. Use Check Hz to verify the result. Undo requires the same driver and an unchanged list." Margin="0,12" Foreground="{DynamicResource LabelAccent}" TextWrapping="Wrap"/>
 <Button Name="Dismiss" HorizontalAlignment="Left" Content="Return to dashboard"/>
 </StackPanel>
 </Border>

@@ -1,4 +1,4 @@
-# StretchPilot · 0.1.0-alpha.7
+# StretchPilot · 0.1.0-alpha.8
 
 A portable, experimental Windows dashboard for one active display. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
 
@@ -18,7 +18,15 @@ Test on a single display first. Dedicated GPU and external monitor support is ex
 
 ## Check a missing mode
 
-Select 3:2 or type the dimensions, then click Check Hz. This lists rates exposed by Windows for the selected dimensions and colour depth. Check profile tests the current desktop rate. A 3:2 mode at a different rate will not automatically lower the refresh rate. If the driver omits the mode, use Recovery for SRE instructions. StretchPilot does not edit driver resolution lists. In VALORANT, 4:3 may produce top and bottom black bars. Try a wider supported mode.
+Select 3:2 or type the dimensions, then click Check Hz. This lists rates exposed by Windows for the selected dimensions and colour depth. Check profile tests the current desktop rate. A 3:2 mode at a different rate will not automatically lower the refresh rate. If a mode is missing, select + Mode for the optional AMD editor. In VALORANT, 4:3 may produce top and bottom black bars. Try a wider supported mode.
+
+## AMD editor (experimental)
+
+Exit the game and stop monitoring. On Display select + Mode. Choose a preset or type even dimensions within your current desktop. Enter a working custom resolution that the active AMD adapter already exposes at the current rate. Select Back up and add, verify the adapter in the confirmation and restart Windows. Enter the new dimensions on Display and use Check Hz and Check profile before playing. No external utility is invoked.
+
+This persistent machine-wide change appends an eight-byte record to an existing DALNonStandardModesBCD1 binary value only. Dimensions use packed decimal. The last four bytes come from one matching reference with default depth and automatic or current rate. There is no timing override. Unsupported tables, missing references and duplicate dimensions are refused. This undocumented format may differ between driver versions. A successful write cannot guarantee driver acceptance, scaling or a particular refresh rate.
+
+Recovery > Undo last addition removes only the last matching appended record. Restart afterward. Local ModeBackups under %LOCALAPPDATA%\StretchPilot contain the original list and adapter identity. Keep them private. A driver update or outside edit may invalidate undo. Do not uninstall or clear data before undoing unwanted additions. The emergency hotkey restores gameplay changes only.
 
 ## Appearance and activity
 
@@ -44,8 +52,8 @@ Exit every previous watcher. Choose either StretchPilot-Setup.exe for a Start me
 1. Check and save the profile. Test with manual watching first. Stop and restore.
 2. In Settings enable Remember monitor permission and start laptop stretch on launch, apply, and confirm. This saves a local fingerprint of the current app location, panel, driver, desktop mode and game profile. A mismatch pauses automatic watching on launch. Approve again only after checking the changes.
 3. Optionally enable Open dashboard at sign-in and Start in tray. UAC remains enabled. Windows can block sign-in launch. Open from Start if needed. No game running at startup is modified.
-4. To remove, disable all sign-in and auto-watch options, apply, exit, then use Windows Installed apps. Local preferences, recovery journals, SRE backups and logs are retained. A portable copy shares these settings. Do not delete recovery data while restoration is pending.
-5. Recovery accepts text exports saved from SRE, verifies the copied bytes and keeps timestamped copies locally. Show backup opens the folder. Import only your own matching file through SRE. No automatic driver writes.
+4. To remove, disable all sign-in and auto-watch options, apply, exit, then use Windows Installed apps. Local preferences, recovery journals, mode backups and logs are retained. A portable copy shares these settings. Do not delete recovery data while restoration is pending.
+5. Use Recovery to undo the latest AMD addition before changing drivers or deleting local backups.
 
 ## Before first use
 
@@ -65,7 +73,7 @@ Settings can redirect minimize to the tray. Open at sign-in creates a current-us
 
 ## Recovery
 
-- Missing mode or preflight -2 means no changes. Stop watching. In [SRE](https://www.monitortests.com/forum/Thread-Scaled-Resolution-Editor-SRE) select the GPU driving the panel. Export the existing list first. Add the missing dimensions or import a known good export for the same GPU. Save and restart. Verify Windows lists the mode and check again. If already present, check refresh rate and GPU selection. No automatic driver edits.
+- Missing mode or preflight -2 means the requested mode is unavailable. Check Hz and review the editor requirements.
 - Black screen or unwanted change? Press Ctrl+Alt+F10. Allow time to restore. If the watcher crashed, restart Windows, close the game, reopen the dashboard and click Stop and restore. If recovery fails, keep recovery.json. Check the internal monitor in Device Manager and restore recommended display settings manually. Never disable the GPU. No independent crash watchdog.
 - A second watcher will refuse the shared session lock. Exit the other watcher first. If no new log appears, check the console and enterprise script policy.
 - Windows accepting a mode does not establish that gameplay is stretched. Check in practice mode. No guarantee of game compatibility or anti-cheat approval.
@@ -76,7 +84,7 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 ## Release checks
 
-Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.7 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.8 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
 
 ## Startup recovery
 After the initial grace window, three consecutive foreground native-mode samples can trigger one additional resolution-only retry within 90 seconds. Monitor and brightness are untouched by the retry. Persistent mismatches still restore the desktop. The Windows smoke test checks six eligibility cases without switching display modes.

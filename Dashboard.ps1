@@ -13,7 +13,7 @@ $view.Add_SourceInitialized({
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','OpenEditor','NewMode','BaseMode','ModeResult','SmallMode','ThreeTwo','AddMode','UndoMode','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -231,7 +231,7 @@ function Show-Rates {
     if($Modes.Text.Trim() -notmatch '^(\d{3,4})x(\d{3,4})$'){$RateInfo.Text='Enter a resolution such as 2400x1600.';return}
     try{
         $available=[StretchV51FocusDisplay]::Rates([int]$Matches[1],[int]$Matches[2])
-        $RateInfo.Text=if($available){"Windows lists $($available -join ', ') Hz. Check profile tests the current rate."}else{'No Windows mode found. See Recovery for driver setup.'}
+        $RateInfo.Text=if($available){"Windows lists $($available -join ', ') Hz. Check profile tests the current rate."}else{'No mode found. Use Add mode for AMD.'}
     }catch{$RateInfo.Text='Could not read refresh rates. Try Check profile.'}
 }
 $Rates.Add_Click({Show-Rates})
@@ -342,25 +342,93 @@ function Render-Activity {
 }
 $Detailed.Add_Click({Save-Appearance;Render-Activity;$Latest.Text='';$script:lastStamp=$null})
 $Warnings.Add_Click({Render-Activity})
-$backupDir=Join-Path $Root 'SRE'
-$Backup.Add_Click({
-    try {
-        $dialog=New-Object Microsoft.Win32.OpenFileDialog
-        $dialog.Filter='SRE export (*.txt)|*.txt'
-        if($dialog.ShowDialog($view) -ne $true){return}
-        $file=Get-Item -LiteralPath $dialog.FileName
-        if($file.Extension -ne '.txt' -or !$file.Length -or $file.Length -gt 1MB){throw 'Select a nonempty SRE text export under 1 MiB.'}
-        [void][IO.Directory]::CreateDirectory($backupDir)
-        $dest=Join-Path $backupDir ("SRE-{0:yyyyMMdd-HHmmss-fff}.txt" -f (Get-Date))
-        [IO.File]::Copy($file.FullName,$dest,$false)
-        if((Get-FileHash -LiteralPath $dest).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash){throw 'Backup verification failed.'}
-        Notice 'Export copied and verified. Use Show backup to find it for manual import in SRE.'
-    }catch{Notice "Backup failed. $_"}
-})
-$BrowseBackup.Add_Click({
-    if(Test-Path $backupDir){Start-Process "$env:WINDIR\explorer.exe" -ArgumentList ('"'+$backupDir+'"')}
-    else{Notice 'Back up a text export from SRE first.'}
-})
+# AMD scaled modes only. Do not create a driver table or infer timings.
+function Get-ModeCode([string]$text){
+    if($text.Trim() -notmatch '^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$'){throw 'Enter dimensions like 1740x1200.'}
+    return ('{0:D4}{1:D4}' -f [int]$Matches[1],[int]$Matches[2])
+}
+function Get-ScaledRecord([string]$table,[string]$reference,[string]$requested,[int]$hz){
+    if($table -notmatch '^(?:[0-9]{16}){1,255}\z'){throw 'Unrecognized AMD table. No change.'}
+    $rows=@([regex]::Matches($table,'.{16}') | ForEach-Object {$_.Value})
+    if($rows -like "$requested*"){throw 'Already in the driver list. Restart Windows and check available Hz.'}
+    $templates=@($rows | Where-Object {$_.StartsWith($reference) -and $_.Substring(8) -in @('00000000',('0000{0:D4}' -f $hz))})
+    if($templates.Count -ne 1){throw 'Choose one working scaled mode already in this AMD table.'}
+    return $requested+$templates[0].Substring(8)
+}
+function Get-AmdTable {
+    if((Running) -or (Test-Game) -or (Test-Path $StateFile) -or [StretchV51FocusDisplay]::RunningGame((Game-Name),$SessionId)){throw 'Exit the game and Stop and restore first.'}
+    $panels=@(Get-PnpDevice -Class Monitor -PresentOnly)
+    if($panels.Count -ne 1 -or $panels[0].Status -ne 'OK'){throw 'Use one healthy display.'}
+    [void][StretchV51FocusDisplay]::VerifyDisplay($panels[0].InstanceId,$false)
+    $gpu=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution})
+    if($gpu.Count -ne 1 -or $gpu[0].PNPDeviceID -notlike 'PCI\VEN_1002*' -or !$gpu[0].DriverVersion){throw 'Requires one active AMD display adapter.'}
+    $id=$gpu[0].PNPDeviceID
+    $driver=[Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Enum\$id",'Driver',$null)
+    if($driver -notmatch '^\{4d36e968-e325-11ce-bfc1-08002be10318\}\\[0-9]{4}\z'){throw 'Cannot verify display driver.'}
+    $path="SYSTEM\CurrentControlSet\Control\Class\$driver"
+    $reg=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path)
+    try{
+        $value='DALNonStandardModesBCD1'
+        $bytes=$reg.GetValue($value)
+        if($bytes -isnot [byte[]] -or !$bytes.Length -or $bytes.Length%8 -or $bytes.Length -gt 2048){throw 'Compatible AMD scaled mode list not found.'}
+        $hex=[BitConverter]::ToString($bytes).Replace('-','')
+        return @{path=$path;value=$value;hex=$hex;identity="$id|$driver|$($gpu[0].DriverVersion)";label=$gpu[0].Name;desktop=[StretchV51FocusDisplay]::Current()}
+    }finally{if($reg){$reg.Dispose()}}
+}
+function Edit-ScaledMode([bool]$undo){
+    try{
+        $t=Get-AmdTable
+        $desktopMode=$t.desktop
+        $folderPath=Join-Path $Root 'ModeBackups'
+        if($undo){
+            $backup=Get-ChildItem -LiteralPath $folderPath -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Where-Object {
+                $prior=Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
+                $prior.identity -eq $t.identity -and ($prior.before+$prior.record) -ceq $t.hex -and $prior.before -cmatch '^(?:[0-9]{16}){1,255}\z' -and $prior.record -cmatch '^[0-9]{16}\z'
+            } | Select-Object -First 1
+            if(!$backup){throw 'No matching backup. Undo requires the same driver and unchanged list.'}
+            $after=$t.hex.Substring(0,$t.hex.Length-16)
+            $operation='Remove the last added scaled mode and restore the previous list'
+        }else{
+            $refCode=Get-ModeCode $BaseMode.Text
+            $code=Get-ModeCode $NewMode.Text
+            $mw=[int]$code.Substring(0,4)
+            $mh=[int]$code.Substring(4)
+            if($mw -lt 640 -or $mh -lt 480 -or $mw -gt $desktopMode[0] -or $mh -gt $desktopMode[1] -or $mw%2 -or $mh%2){throw 'Use even dimensions from 640x480 up to your desktop size.'}
+            if([StretchV51FocusDisplay]::Change($mw,$mh,$desktopMode[2],$desktopMode[3],$true) -eq 0){throw 'Already available. Use this mode on Display.'}
+            if([StretchV51FocusDisplay]::Change([int]$refCode.Substring(0,4),[int]$refCode.Substring(4),$desktopMode[2],$desktopMode[3],$true) -ne 0){throw 'Reference resolution must work at the desktop refresh rate.'}
+            $record=Get-ScaledRecord $t.hex $refCode $code $desktopMode[2]
+            $after=$t.hex+$record
+            $operation="Add ${mw}x${mh} using $($BaseMode.Text) as the reference"
+        }
+        $prompt="$operation on $($t.label)?`n`nThis experimental change edits the AMD driver registry for all users. Restart Windows afterward. The driver may ignore the mode or omit $($desktopMode[2]) Hz. Undo requires an unchanged list and driver."
+        if([Windows.MessageBox]::Show($view,$prompt,'Confirm scaled mode change','YesNo','Warning','No') -ne 'Yes'){return}
+        $again=Get-AmdTable
+        if($again.identity -ne $t.identity -or $again.hex -cne $t.hex -or ($again.desktop -join ',') -ne ($desktopMode -join ',')){throw 'Display changed. Try again.'}
+        if(!$undo){
+            [void][IO.Directory]::CreateDirectory($folderPath)
+            $dest=Join-Path $folderPath ("{0:yyyyMMdd-HHmmss-fffffff}.json" -f (Get-Date))
+            @{identity=$t.identity;before=$t.hex;record=$record} | ConvertTo-Json | Set-Content -LiteralPath $dest -Encoding UTF8
+            $saved=Get-Content -LiteralPath $dest -Raw | ConvertFrom-Json
+            if($saved.before -cne $t.hex -or $saved.record -cne $record -or $saved.identity -ne $t.identity){throw 'Backup verification failed.'}
+        }
+        [byte[]]$payload=for($i=0;$i -lt $after.Length;$i+=2){[Convert]::ToByte($after.Substring($i,2),16)}
+        $key=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($t.path,$true)
+        try{
+            $old=$key.GetValue($t.value)
+            if([BitConverter]::ToString($old).Replace('-','') -cne $t.hex){throw 'Driver list changed.'}
+            $key.SetValue($t.value,$payload,[Microsoft.Win32.RegistryValueKind]::Binary)
+            $key.Flush()
+            if([BitConverter]::ToString($key.GetValue($t.value)).Replace('-','') -cne $after){throw 'Write could not be verified. Inspect the driver list before retrying.'}
+        }finally{if($key){$key.Dispose()}}
+        $ModeResult.Text='Driver list saved. Restart Windows, then use Check Hz and Check profile.'
+        Notice $ModeResult.Text
+    }catch{$ModeResult.Text=$_.Exception.Message;Notice 'Scaled mode request stopped. See Recovery.'}
+}
+$OpenEditor.Add_Click({$NewMode.Text=$Modes.Text;$Nav.SelectedIndex=3})
+$SmallMode.Add_Click({$NewMode.Text='1740x1200'})
+$ThreeTwo.Add_Click({$NewMode.Text='2400x1600'})
+$AddMode.Add_Click({Edit-ScaledMode $false})
+$UndoMode.Add_Click({Edit-ScaledMode $true})
 function Profile-Key {
     $driver=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution} | ForEach-Object {$_.DriverVersion})
     if($driver.Count -ne 1 -or !$driver[0] -or !$script:panelKey){throw 'Cannot identify one display driver.'}
@@ -498,7 +566,7 @@ function Validate-Profile {
         if($w -lt 640 -or $h -lt 480 -or $w -gt $d[0] -or $h -gt $d[1] -or ($w -eq $d[0] -and $h -eq $d[1])){Notice 'Choose a smaller mode of at least 640x480.';return $false}
         if([StretchV51FocusDisplay]::Change($w,$h,$d[2],$d[3],$true) -ne 0){
             Show-Rates
-            Notice "$choice unavailable at $($d[2]) Hz. See Recovery or choose another mode. Display unchanged."
+            Notice "$choice unavailable at $($d[2]) Hz. Try Add mode or choose another resolution."
             return $false
         }
         if($name -eq 'VALORANT' -and $w*20 -lt $h*29){Notice 'Below 1.45:1. Windows accepts this mode, but VALORANT may reset it.';return $true}
@@ -652,6 +720,14 @@ try {
         if($Consent.IsChecked -or $Modes.Text -ne '1280x960' -or $LaptopOptions.Visibility -ne 'Collapsed'){throw 'Game profile failed'}
         Select-Game 'VALORANT'
         if($Modes.Text -or $Consent.IsChecked){throw 'Profile isolation failed'}
+        $sampleCode=Get-ModeCode '1740x1200'
+        if((Get-ScaledRecord '2320160000000000' '23201600' $sampleCode 165) -cne '1740120000000000'){throw 'Scaled dimension encoding failed'}
+        if((Get-ScaledRecord '2320160000000165' '23201600' '24001600' 165) -cne '2400160000000165'){throw 'Rate preservation failed'}
+        foreach($invalid in '2320160000000060','23201600000000001740120000000000','0000','23201600000000002320160000000000'){
+            $blocked=$false
+            try{[void](Get-ScaledRecord $invalid '23201600' $sampleCode 165)}catch{$blocked=$true}
+            if(!$blocked){throw 'Invalid mode table accepted'}
+        }
         $samples=@('2320x1600','1920x1280','1440x1080','1920x1080')
         if((Find-Ratio $samples 3 2) -ne '1920x1280'){throw '3:2 preset failed'}
         if((Find-Ratio $samples 29 20) -ne '2320x1600'){throw '1.45 preset failed'}

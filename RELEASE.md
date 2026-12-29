@@ -1,7 +1,5 @@
-# StretchPilot 0.1.0-alpha.7
+# StretchPilot 0.1.0-alpha.8
 
-Compact Display page with per-game profiles, on-demand discovery, manual executable selection and a simplified author link. Save before switching games. Only the selected game is monitored.
+Experimental built-in AMD scaled mode editor. Two presets and manual entry, a working mode template, verified local backups and conditional undo. No driver edits occur during normal play or startup. Reboot and verify Windows support after edits. See README for restrictions and recovery.
 
-Check Hz lists available refresh rates without changing the display. Adding missing driver modes still requires external tools. VALORANT shows a warning for 4:3 letterboxing.
-
-Unsigned Windows x64 preview for one active display. Stop and restore before upgrading. Back up preferences.json locally for rollback. Never upload logs, game inventories or recovery files.
+Unsigned Windows x64 preview. Test on one active AMD display. Keep backups and diagnostic logs private.
