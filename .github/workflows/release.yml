@@ -28,7 +28,9 @@ jobs:
           Add-Type -TypeDefinition $code
           .\Build.cmd
           if ($LASTEXITCODE) {throw 'Launcher compilation failed'}
-          & .\Dashboard.ps1 -SmokeTest
+          # Exit the WPF process before packaging so its icon handles are released.
+          & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -STA -File .\Dashboard.ps1 -SmokeTest
+          if ($LASTEXITCODE -ne 0) { throw 'Dashboard smoke test failed' }
           Compress-Archive -Path StretchPilot.exe,Pilot.ico,Dashboard.ps1,Engine.ps1,View.xaml,StretchPilot.cmd,LICENSE,README.md,RELEASE.md -DestinationPath StretchPilot.zip
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (!(Test-Path $compiler)) {
