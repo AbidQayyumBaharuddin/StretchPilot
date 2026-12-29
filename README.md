@@ -1,12 +1,25 @@
-# StretchPilot · 1.1.0
+![StretchPilot — two full screens showing native proportions and a horizontally stretched landscape](docs/stretchpilot-banner.png)
 
-StretchPilot applies a saved display resolution when your game starts and restores your desktop when you exit. You can also set VALORANT brightness on a supported laptop. The app uses local Windows controls and has no analytics.
+# StretchPilot
 
-**Windows desktop app** · x64 Windows · Windows PowerShell 5.1 and WPF · Administrator access · One active display
+Pick a resolution for your game. StretchPilot switches to it when the game opens and restores your desktop when you exit. On supported laptops, it can also turn up the brightness for VALORANT and put it back afterward.
 
-[Release builds](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest) · [Release notes](RELEASE.md) · [Recovery](#recovery) · [Apache 2.0](LICENSE)
+**[Download for Windows](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest)** · [Quick start](#quick-start) · [Performance](#performance) · [Troubleshooting](#troubleshooting)
 
-## Install or update
+## Quick start
+
+1. **Close the game.** You can leave Riot Client or Steam open.
+2. From the [latest release](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest), download **StretchPilot-Setup.exe** and **SHA256.txt**. Verify the download using the instructions below, then install.
+3. Open **Display**, select your game and choose a resolution. Use **Scan** or **+ Add** if your game is missing.
+4. Click **Check profile**, then **Save profile**. For VALORANT on a supported built-in screen, enable **VALORANT laptop stretch** before saving if you want that mode.
+5. Press **Start** and wait for **Ready**. Now launch the game as usual.
+
+**To change a setting**, exit the game and click **Stop and restore**. For an emergency stop, press **Ctrl + Alt + F10**.
+
+> The installer is unsigned, so Windows may show an unknown publisher warning. Keep Windows security protections enabled. The portable ZIP is available if you prefer to run without installing.
+
+<details>
+<summary><strong>Verify the download, install or update</strong></summary>
 
 1. Close the game. If upgrading, select **Stop and restore**, verify the desktop has returned and exit the previous app. Keep local preferences and backups.
 2. Download **StretchPilot-Setup.exe** and **SHA256.txt** from the same build. For portable use, download **StretchPilot.zip** instead and extract the entire archive. These builds are unsigned.
@@ -34,56 +47,65 @@ if ($lines.Count -ne 1) { throw 'Checksum mismatch. Do not run the download.' }
 
 Setup runs the launcher with `--verify` after copying files. The launcher compares the dashboard, display engine, view, icon and display bridge with copies embedded at build time. This detects mixed, missing or changed files. It assumes the launcher itself is intact. Direct script execution and tray reconnection do not perform this check. No security policy changes, certificate installation or network lookups are involved.
 
-## Quick start
+</details>
 
-1. Close the game. Steam or Riot Client may stay open.
-2. On Display, choose a game. Scan checks common Riot folders on fixed drives, selected Steam games in default and registered libraries, and local Epic manifests. VALORANT and CS2 are built-in choices. Use + Add to select another game executable. Names support letters A-Z, digits, underscores, dots and hyphens without spaces. The app stores the process name locally and never launches the file. Games with identical executable names share a profile.
-3. Pick a ratio or type a resolution. Check profile validates the current refresh rate. If no exact preset is listed, the app proposes dimensions. Unsupported modes stay blocked. See Recovery for missing driver modes.
-4. For the original VALORANT laptop workflow, enable laptop stretch and optional brightness. Otherwise leave laptop stretch off. Save profile, select Start, wait for Ready, then launch the game.
-5. Exit the game to restore the desktop. Stop and restore before changing profiles. Emergency stop is Ctrl+Alt+F10.
+## Which mode should I use?
 
-## Compatibility
+| Your setup | Choose | What changes |
+| --- | --- | --- |
+| VALORANT on a supported laptop screen | **Laptop stretch** | Resolution and optional brightness. The built-in monitor entry is temporarily disabled. The screen may blink at launch and exit. |
+| Desktop PC, external monitor or another game | **Resolution only** | Windows changes resolution and leaves monitor controls and brightness alone. |
 
-Select **Recovery > Check hardware** with the game and detection stopped. This optional local check reports panel type, brightness read access and the adapter vendor when Windows reports one active controller. The rendering GPU can differ. Desktop CPUs require no vendor selection.
+Save separate profiles for different games. **Version 1.1 monitors one selected game at a time.** Choose the actual game executable, not its launcher.
 
-| Configuration | Use |
+For example, a **2560 × 1600** desktop can switch to **2320 × 1600** for VALORANT at **165 Hz** if Windows supports that mode. Both screens in the banner are full. The wider sun illustrates horizontal stretching, exaggerated for clarity. Some games keep black bars or override scaling, so check the actual gameplay.
+
+## Performance
+
+With detection active, choose **Hide in tray** to unload the dashboard while StretchPilot waits for the game.
+
+| 30-second idle measurement | Result |
+| --- | ---: |
+| Average CPU usage | **0.09%** |
+| Private memory at the end of the test | **79.1 MiB** |
+
+These are results from one laptop running the Alpha 11 tray build with the dashboard closed. They describe idle detection only. CPU use and memory vary by system, and this test did not measure in-game FPS.
+
+**Measure your own PC:** Right-click the StretchPilot tray icon, choose **Measure tray usage (30 seconds)** and leave the dashboard closed. Reopen the tray menu to see your result.
+
+## System requirements
+
+| Component | Requirement |
 | --- | --- |
-| Verified built-in screen | VALORANT laptop stretch or resolution only. Brightness depends on the panel interface. |
-| Single external display, including NVIDIA or Intel | Resolution only. For automatic VALORANT detection leave laptop stretch off and approve the profile in Settings. |
-| Hybrid graphics | Keep the working GPU mode. Recheck the profile after changing the active adapter. |
-| Multiple active screens | Select a single screen before starting. |
-| Custom mode missing | Check hardware for an alternative. Only supported AMD driver tables allow in-app additions. |
+| Windows | 64-bit x64 Windows with administrator access |
+| Runtime | Windows PowerShell 5.1 and Windows Presentation Foundation (WPF) |
+| Display | One active screen. Windows must support the game resolution at your desktop refresh rate. |
+| Graphics | AMD, Intel or NVIDIA display adapters can use Windows modes when supported. The optional custom resolution editor is AMD-only. |
 
-Suggestions rank smaller Windows modes by nearest aspect ratio, then nearest pixel count. With no valid request the target is 1.45:1. The first mode passing the Windows test at the current rate is offered. Selecting it rechecks the profile without saving it or changing the display. Stop and check again after docking or changing screens.
+No specific CPU or GPU model is required. Dedicated GPU and external display configurations have limited testing. **Recovery → Check hardware** looks for a compatible size without changing your display.
 
+## Start automatically with Windows
 
-Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It listens for a process start in your session, checks the live process and attempts one mode change. If the listener is unavailable, detection falls back to 850 ms polling. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Save before switching. Each game keeps its own resolution. VALORANT laptop profiles also store brightness. VALORANT laptop stretch defaults on only for a verified built-in screen. Save profile preserves an explicit choice. Other games use resolution only. Only the selected game is monitored. Alpha 6 preferences load as the first profile. Back up preferences.json before upgrading if you plan to downgrade. Automatic detection follows one approved profile. Approve the new profile after switching games.
-
-Test on a single display first. Dedicated GPU and external monitor support is experimental. Scaling depends on the driver and game. A game can override the mode or retain black bars. Compare gameplay with the same scene at native resolution. Check game exit, emergency stop, and a second launch. Hardware compatibility is unverified.
-
-## Automatic sign-in
-
-After a successful manual test, close the game and select **Stop and restore**. Check your saved game, laptop stretch, resolution and brightness. Open **Settings** and enable all three options.
+Once manual play works, close the game and click **Stop and restore**. In **Settings**, enable these three options and click **Apply settings**.
 
 - Start StretchPilot when I sign in
 - Start quietly in the tray
 - Start game detection when StretchPilot opens
 
-Select **Apply settings** and approve the profile and task. Restart without pressing Start. Allow the 12-second task delay plus app startup. Wait for Ready before launching the game.
+Approve the profile and sign-in task. The installed app can now wait in the tray after sign-in. Give it about 12 seconds plus startup time before launching your game.
 
-**Tray icon visible but detection paused?** Open Activity. If the approval has expired, verify Display, save the intended profile and apply Settings again. If the profile check failed, resolve the display issue first. A driver, display, app path or profile change can require renewed approval.
+## Troubleshooting
 
-## Dashboard guide
+| Problem | What to try |
+| --- | --- |
+| Tray icon appears but detection is paused | Read **Activity**. Verify the saved profile, then reapply **Settings** if the approval changed. |
+| Resolution is missing | Try **Check Hz**, then **Recovery → Check hardware** for a similar size. |
+| VALORANT has black bars at 4:3 | Try 1.45:1 or wider. This is a suggestion, not a guaranteed limit. |
+| Controls are greyed out | Close the game and choose **Stop and restore** before editing. |
+| Screen stays blank or settings do not return | Press **Ctrl + Alt + F10**. If the app crashed, restart Windows, close the game and use **Stop and restore**. Keep the recovery file if this fails. |
 
-Display includes resolution, brightness and session permission. Click a locked setting for guidance. Close the game and select Stop and restore before editing a running profile. The desktop reading is sampled at profile check. A new driver version detected on startup is logged locally. Activity colours warnings amber and successful checks mint. Its filter only affects the display. Copy safe summary counts the last 80 events. Logs rotate at dashboard launch at 1 MiB.
-
-When enabled, the installed app registers a visible StretchPilot-Login task scoped to the current administrator SID. It runs the installed EXE with --login using the interactive token and highest privileges. It stores no password and leaves UAC enabled. Do not grant other users write access to the installation. Portable copies cannot register this task. To remove it, turn off sign-in and apply settings. Uninstall also checks for matching tasks. If cleanup fails, review StretchPilot-Login entries in Task Scheduler. A changed or invalid profile pauses automatic detection. Quiet sign-in shows a tray notification for review. Pending recovery can open the dashboard.
-
-Activity shows newest entries first in both views. The on-disk log remains chronological. The dashboard avoids refreshing unchanged control states and skips log rendering in the tray. Compare resource usage on your own hardware using Measure 30 seconds. The app targets x64 Windows and one active display. Multiple inactive monitor entries are accepted only when the live route can be identified uniquely.
-
-## Check a missing mode
-
-Select 3:2 or type the dimensions, then click Check Hz. This lists rates exposed by Windows for the selected dimensions and colour depth. Check profile tests the current desktop rate. A 3:2 mode at a different rate will not automatically lower the refresh rate. If a mode is missing, select + Mode for the optional AMD editor. In VALORANT, 4:3 may produce top and bottom black bars. Try a wider supported mode.
+<details>
+<summary><strong>Custom AMD resolutions, backups and undo</strong></summary>
 
 ## AMD editor (experimental)
 
@@ -93,13 +115,10 @@ This persistent machine-wide change appends an eight-byte record to an existing 
 
 Recovery > Undo last addition removes only the last matching appended record. Restart afterward. Local ModeBackups under %LOCALAPPDATA%\StretchPilot contain the original list and adapter identity. Keep them private. A driver update or outside edit may invalidate undo. Do not uninstall or clear data before undoing unwanted additions. The emergency hotkey restores gameplay changes only.
 
-## Appearance and activity
+</details>
 
-Settings follows the Windows accent by default. Choose Custom and pick a colour to override it. The app checks for Windows colour changes on activation. Labels switch to light text for dark accents. Appearance and the Detailed switch are saved locally in appearance.json, independently of monitoring permission.
-
-Activity defaults to short, plain-language events. Turn on Detailed for timestamps, technical messages and timing. Warnings only works in both modes. Copy safe summary still exports predefined counts only.
-
-Display offers 16:9, 3:2 and 1.45:1 (29:20) and 4:3 plus manual entry. Below 1.45:1 a compatibility warning appears based on observed fullscreen resets. This is a recommendation, not a universal game restriction. The selected mode must also be available in Windows.
+<details>
+<summary><strong>Recovery and startup behavior</strong></summary>
 
 ## Recovery
 
@@ -111,11 +130,14 @@ Display offers 16:9, 3:2 and 1.45:1 (29:20) and 4:3 plus manual entry. Below 1.4
 ## Startup recovery
 After the initial grace window, three consecutive foreground native-mode samples can trigger one additional resolution-only retry within 90 seconds. Monitor and brightness are untouched by the retry. Persistent mismatches still restore the desktop. The Windows smoke test checks six eligibility cases without switching display modes.
 
-## Measure resource use
+</details>
 
-With the same profile and power settings, keep the client open and the game closed. Enable Use less CPU while waiting for VALORANT before starting detection. In Activity turn on Detailed to check for Event listener active. Measure in Settings with the dashboard open. Then choose Hide in tray and wait five seconds. Right-click the tray icon and choose **Measure tray usage (30 seconds)**. Leave the dashboard closed and reopen the tray menu for the result. This sample covers only the detection process including its tray. Opening the dashboard cancels the tray sample. Repeat three times and compare medians. Detection keeps running while the dashboard exits. Click the icon to reopen the saved profile. If the tray host is unavailable, the dashboard stays loaded. A Settings measurement delays handoff until it finishes. With detection stopped, hiding preserves the dashboard and unsaved edits. Check launch, a second launch, focus switching, game exit and emergency stop separately.
+## Privacy
 
-The listener waits in the compiled bridge for a Windows process event or stop signal. A timeout checks the emergency hotkey without scanning processes. Hybrid detection remains available by turning off the CPU option. Active gameplay checks and recovery intervals are unchanged. Startup attempts to resolve the single live monitor directly and falls back to device enumeration for recovery and unusual paths.
+StretchPilot keeps settings and activity on your PC and sends no analytics. Use **Activity → Copy safe summary** for support. Review it before posting. Keep raw logs, backups and recovery files private because they can contain device details or local paths.
+
+<details>
+<summary><strong>Local files, uninstall and build instructions</strong></summary>
 
 ## Internals and privacy
 
@@ -133,3 +155,7 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 Run Build.cmd on Windows with the .NET Framework x64 compiler. Use Inno Setup 6 to compile Setup.iss. The Windows workflow checks PowerShell syntax, loads the UI, tests the tray and recovery limits, builds the ZIP and installer, verifies installed files, repeats the smoke test and checks silent uninstall. It generates SHA256.txt for both downloads.
 
 A push to main builds test artifacts. The v1.1.0 tag builds the release on Windows. A separate publishing job checks both SHA-256 hashes before publishing the installer, portable archive and checksums. Report security problems privately and keep raw logs out of public issues.
+
+</details>
+
+[Apache 2.0 license](LICENSE) · [Release notes](RELEASE.md)
