@@ -13,7 +13,7 @@ $view.Add_SourceInitialized({
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'Credit','Val','Cs','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -90,27 +90,63 @@ Set-Accent
 $SystemAccent.Add_Click({$script:systemTheme=$true;Set-Accent;Save-Appearance})
 $CustomAccent.Add_Click({$script:systemTheme=$false;Set-Accent;Save-Appearance})
 $view.Add_Activated({if($script:systemTheme){Set-Accent}})
-$Pick.Add_Click({
-    $dialog=[Windows.Forms.ColorDialog]::new()
+function Set-Chip([string]$code){
+    $script:syncColour=$true
     try {
-        $dialog.FullOpen=$true
-        $dialog.Color=[Drawing.ColorTranslator]::FromHtml($script:hex)
-        if($dialog.ShowDialog() -eq [Windows.Forms.DialogResult]::OK){
-            $script:hex='#{0:X2}{1:X2}{2:X2}' -f $dialog.Color.R,$dialog.Color.G,$dialog.Color.B
-            $script:systemTheme=$false
-            $CustomAccent.IsChecked=$true
-            Set-Accent
-            Save-Appearance
-        }
-    }finally{$dialog.Dispose()}
+        $rgb=[Windows.Media.ColorConverter]::ConvertFromString($code)
+        $ToneRed.Value=$rgb.R
+        $ToneGreen.Value=$rgb.G
+        $ToneBlue.Value=$rgb.B
+        $HexBox.Text=$code
+        $PreviewChip.Background=[Windows.Media.SolidColorBrush]::new($rgb)
+    }finally{$script:syncColour=$false}
+}
+foreach($tone in $ToneRed,$ToneGreen,$ToneBlue){
+    $tone.Add_ValueChanged({
+        if(!$script:syncColour){Set-Chip ('#{0:X2}{1:X2}{2:X2}' -f [int]$ToneRed.Value,[int]$ToneGreen.Value,[int]$ToneBlue.Value)}
+    })
+}
+$HexBox.Add_TextChanged({
+    $UseColour.IsEnabled=$HexBox.Text -match '^#[0-9a-f]{6}$'
+    if(!$script:syncColour -and $UseColour.IsEnabled){Set-Chip $HexBox.Text}
 })
+foreach($swatch in '#FFBC09','#FF865A','#FA6388','#BF91FF','#7D98FF','#5AD8EB','#60DCAB','#E5E5E5'){
+    $dot=[Windows.Controls.Button]::new()
+    $dot.Width=36
+    $dot.Height=34
+    $dot.Padding=[Windows.Thickness]::new(0)
+    $dot.Background=[Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString($swatch))
+    $dot.ToolTip=$swatch
+    $dot.Add_Click({Set-Chip $this.ToolTip})
+    [void]$Swatches.Children.Add($dot)
+}
+$Pick.Add_Click({
+    if($Palette.Visibility -eq 'Visible'){$Palette.Visibility='Collapsed'}
+    else{Set-Chip $ColourCode.Text;$Palette.Visibility='Visible'}
+})
+$UseColour.Add_Click({
+    if($HexBox.Text -match '^#[0-9a-f]{6}$'){
+        $script:hex=$HexBox.Text.ToUpperInvariant()
+        $script:systemTheme=$false
+        $CustomAccent.IsChecked=$true
+        Set-Accent
+        Save-Appearance
+        $Palette.Visibility='Collapsed'
+    }
+})
+$Credit.Add_Click({try{Start-Process 'https://github.com/AbidQayyumBaharuddin'}catch{Notice 'Open github.com/AbidQayyumBaharuddin in your browser.'}})
+$Val.Add_Click({$ExeBox.Text='VALORANT'})
+$Cs.Add_Click({$ExeBox.Text='cs2.exe'})
+$Other.Add_Click({$ExeBox.Clear();[void]$ExeBox.Focus();$Hint.Text='Type the game process name from Task Manager, Details.'})
+function Game-Name {return ($ExeBox.Text.Trim() -replace '\.exe$','')}
+$ExeBox.Add_TextChanged({$Consent.IsChecked=$false;Update-Options})
 $pages=@($HomePanel,$ProfilePage,$ActivityPage,$Recovery,$SettingsPage,$AboutPage)
 function Switch-Page {
     for($i=0;$i -lt $pages.Count;$i++){
         $pages[$i].Visibility=if($i -eq $Nav.SelectedIndex){'Visible'}else{'Collapsed'}
     }
     $Scroll.Visibility=if($Nav.SelectedIndex -eq 2){'Collapsed'}else{'Visible'}
-    $TitleText.Text=@('Your game display','Game profile','Activity log','Display recovery','Startup and tray','About StretchPilot')[$Nav.SelectedIndex]
+    $TitleText.Text=@('Your game display','How to play','Activity log','Display recovery','Startup and tray','About StretchPilot')[$Nav.SelectedIndex]
     if($Nav.SelectedIndex -eq 2 -and $script:raw){Render-Activity}
     $Scroll.ScrollToTop()
 }
@@ -135,8 +171,13 @@ function Choose-Ratio($x,$y){
     if(Running){return}
     if(!$script:d){Notice 'Check profile first.';return}
     $nativeMode="$($script:d[0])x$($script:d[1])"
-    $choice=Find-Ratio ($Modes.ItemsSource -ne $nativeMode) $x $y
-    if(!$choice){Notice "No smaller $x : $y mode listed. Check profile or choose Custom.";return}
+    $choice=Find-Ratio (@($Modes.ItemsSource) -ne $nativeMode) $x $y
+    if(!$choice){
+        $units=[math]::Floor([math]::Min($script:d[0]/$x,$script:d[1]/$y))
+        if($units*$x -eq $script:d[0] -and $units*$y -eq $script:d[1]){$units--}
+        if($units % 2){$units--}
+        $choice="$($units*$x)x$($units*$y)"
+    }
     $Modes.Text=$choice
     Update-Options
     [void](Validate-Profile)
@@ -144,7 +185,7 @@ function Choose-Ratio($x,$y){
 $Wide.Add_Click({Choose-Ratio 16 9})
 $Classic.Add_Click({Choose-Ratio 3 2})
 $SquareMode.Add_Click({Choose-Ratio 29 20})
-$Edit.Add_Click({$Nav.SelectedIndex=1})
+$Edit.Add_Click({Choose-Ratio 4 3})
 $Back.Add_Click({$Nav.SelectedIndex=0})
 $Dismiss.Add_Click({$Nav.SelectedIndex=0})
 $script:raw=''
@@ -155,7 +196,8 @@ function Simple-Event([string]$message){
         'Recovery incomplete' {return 'The display still needs attention. Close the game and select Stop and restore.'}
         'Session skipped|aborted' {return 'The game profile stopped. Check Detailed for the reason.'}
         'Display mismatch' {return 'The resolution changed. Checking whether it returns.'}
-        'watcher started|Ready for the next' {return 'Ready. Press Play in Riot Client.'}
+        'service ready|watcher started|Ready for the next' {return 'Ready. Launch the selected game.'}
+        'Game changed resolution' {return 'The game switched resolution. Check its display options.'}
         '^Detected ' {return 'VALORANT opened.'}
         'Brightness verified: (\d+)' {return "Brightness is now $($Matches[1])%."}
         'Stretch verified.*: (\d+)x(\d+)x(\d+)' {return "Display set to $($Matches[1]) x $($Matches[2]) at $($Matches[3]) Hz."}
@@ -256,9 +298,10 @@ $ApplyPrefs.Add_Click({
     try {
         $approval=''
         if($AutoWatch.IsChecked){
-            if(Running){Notice 'Stop watching before changing automatic permissions.';return}
+            if((Game-Name) -ne 'VALORANT' -or !$Consent.IsChecked){Notice 'Automatic start requires VALORANT laptop stretch. Otherwise turn off automatic start.';return}
+            if(Running){Notice 'Stop detection before changing automatic permissions.';return}
             if(!(Validate-Profile)){return}
-            if([Windows.MessageBox]::Show($view,'Allow automatic watching on future launches? During play this can disable your monitor device and change resolution and brightness.','Remember this profile','YesNo','Warning','No') -ne 'Yes'){return}
+            if([Windows.MessageBox]::Show($view,'Allow automatic detection on future launches? During play this can disable your monitor device and change resolution and brightness.','Remember this profile','YesNo','Warning','No') -ne 'Yes'){return}
             $approval=Profile-Key
             Save-Options
         }
@@ -307,12 +350,12 @@ $TrayBtn.Add_Click({Hide-Dashboard})
 $frame=New-Object Windows.Threading.DispatcherFrame
 $view.Add_Closed({$frame.Continue=$false})
 function Save-Options {
-    $obj=@{mode="${w}x$h";brightness=[bool]$Bright.IsChecked;level=[int]$Light.Value}
+    $obj=@{game=(Game-Name);mode="${w}x$h";brightness=[bool]$Bright.IsChecked;level=[int]$Light.Value}
     $obj | ConvertTo-Json | Set-Content -LiteralPath "$settings.tmp" -Encoding UTF8
     Move-Item -LiteralPath "$settings.tmp" -Destination $settings -Force
 }
 $Save.Add_Click({
-    try {if(!(Running) -and (Validate-Profile)){Save-Options;$Hint.Text='Profile saved locally. Review auto-watch in Settings.'}}
+    try {if(!(Running) -and (Validate-Profile)){Save-Options;$Hint.Text='Profile saved locally. Review automatic start in Settings.'}}
     catch {Notice 'Could not save the profile. Check local folder access.'}
 })
 $Copy.Add_Click({
@@ -335,10 +378,13 @@ function Notice([string]$message){
 }
 function Validate-Profile {
     if(Test-Path $StateFile){Notice 'Recovery pending. Close the game and click Stop and restore.';return $false}
-    if(Test-Game){Notice 'Close Valorant before checking. Riot Client can stay open.';return $false}
+    $name=Game-Name
+    if($name -match '\.exe$' -or $name -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\z'){Notice 'Enter a game executable name without spaces or folders.';return $false}
+    $StandardGame=if($name -ne 'VALORANT'){$name}elseif(!$Consent.IsChecked){'VALORANT-Win64-Shipping'}
+    if((Test-Game) -or ($name -eq 'VALORANT' -and (Get-Game))){Notice 'Close the game first. Start StretchPilot before pressing Play.';return $false}
     try {
         $devices=@(Get-PnpDevice -Class Monitor -PresentOnly)
-        if($devices.Count -ne 1){throw 'Use one internal display.'}
+        if($devices.Count -ne 1){throw 'Use one display.'}
         $MonitorId=$devices[0].InstanceId
         Assert-Panel
         $script:panelKey=$MonitorId
@@ -356,15 +402,15 @@ function Validate-Profile {
             Notice "$choice unavailable at $($d[2]) Hz. See Recovery or choose another mode. Display unchanged."
             return $false
         }
-        if($w*20 -lt $h*29){Notice 'Below 1.45:1. Windows accepts this mode, but VALORANT may reset it.';return $true}
+        if($name -eq 'VALORANT' -and $w*20 -lt $h*29){Notice 'Below 1.45:1. Windows accepts this mode, but VALORANT may reset it.';return $true}
         Notice "Profile passed. Windows supports $choice at $($d[2]) Hz."
         return $true
-    } catch {Notice "Check failed. Use one healthy internal display. $_";return $false}
+    } catch {Notice "Check failed. Use one healthy display. Turn off laptop stretch on external monitors. $_";return $false}
 }
 function Launch-Engine($options){
     $script:worker=Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -File `"$folder\Engine.ps1`" $options"
     $Hint.Foreground='#CCCCCC'
-    foreach($item in $Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
+    foreach($item in $ExeBox,$Cs,$Val,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
     $StopBtn.IsEnabled=$true
     $Hint.Text='Starting display service. Check Activity for confirmation.'
 }
@@ -372,7 +418,13 @@ $Check.Add_Click({[void](Validate-Profile)})
 $Start.Add_Click({
     try {
         if((Running) -or !(Validate-Profile)){return}
-        if(!$Consent.IsChecked){Notice 'Monitor access is required for this preview. Leave unchecked for diagnostics only.';return}
+        if(!$Consent.IsChecked -or (Game-Name) -ne 'VALORANT'){
+            $processName=Game-Name
+            if($processName -eq 'VALORANT'){$processName='VALORANT-Win64-Shipping'}
+            Save-Options
+            Launch-Engine "-StandardGame $processName -BaseW $($d[0]) -BaseH $($d[1]) -GameW $w -GameH $h"
+            return
+        }
         $b=if($Bright.IsChecked){[int]$Light.Value}else{-1}
         Save-Options
         $detect=if($script:lightMode){'-EventOnly'}else{''}
@@ -412,7 +464,7 @@ $Measure.Add_Click({
         $script:sampleClock=[Diagnostics.Stopwatch]::StartNew()
         $Measure.IsEnabled=$false
         $Result.Text='Sampling... You can minimize now.'
-    } catch {$Result.Text='Close or start the watcher, then retry.'}
+    } catch {$Result.Text='Close or start the service, then retry.'}
 })
 function Complete-Sample {
     try {
@@ -426,18 +478,21 @@ function Complete-Sample {
 function Show-Recovery {$Nav.SelectedIndex=3}
 function Update-RatioHint {
     $RatioHint.Visibility='Collapsed'
-    if($Modes.Text -match '^\s*(\d{3,4})\s*x\s*(\d{3,4})\s*$' -and ([int]$Matches[1]*20 -lt [int]$Matches[2]*29)){
+    if((Game-Name) -eq 'VALORANT' -and $Modes.Text -match '^\s*(\d{3,4})\s*x\s*(\d{3,4})\s*$' -and ([int]$Matches[1]*20 -lt [int]$Matches[2]*29)){
         $RatioHint.Text='Below 1.45:1. VALORANT may reset this resolution. Try a wider mode.'
         $RatioHint.Visibility='Visible'
     }
 }
 function Update-Options {
     Update-RatioHint
-    $Target.Text=if($Modes.Text){"Game profile   /   $($Modes.Text)"}else{'Select a game resolution in Profile'}
-    $Start.IsEnabled=$Consent.IsChecked -and !(Running) -and ![IO.File]::Exists($StateFile)
+    $Target.Text=if($Consent.IsChecked){"Laptop stretch   /   $($Modes.Text)"}else{"Resolution only   /   $($Modes.Text)"}
+    $Consent.IsEnabled=!(Running) -and (Game-Name) -eq 'VALORANT'
+    $Bright.IsEnabled=!(Running) -and $Consent.IsChecked
+    $Light.IsEnabled=$Bright.IsEnabled -and $Bright.IsChecked
+    $Start.IsEnabled=[bool](Game-Name) -and !(Running) -and ![IO.File]::Exists($StateFile)
     $Light.IsHitTestVisible=!(Running)
     $Light.Focusable=!(Running)
-    $Level.Text=if($Bright.IsChecked){"$([int]$Light.Value)%"}else{'Off'}
+    $Level.Text=if($Bright.IsChecked -and $Consent.IsChecked){"$([int]$Light.Value)%"}else{'Off'}
 }
 $Bright.Add_Click({Update-Options})
 $Light.Add_ValueChanged({Update-Options})
@@ -457,7 +512,7 @@ $timer.Add_Tick({
     if(!$view.IsVisible -or $view.WindowState -eq 'Minimized'){
         if($busy -or $null -eq $script:worker){return}
     }
-    foreach($control in $Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
+    foreach($control in $ExeBox,$Cs,$Val,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
     $Status.Text=if($busy){'SERVICE ACTIVE'}elseif(Test-Path $StateFile){'RECOVERY PENDING'}else{'STANDBY'}
     $StopBtn.IsEnabled=$busy -or (Test-Path $StateFile)
     Update-Options
@@ -471,8 +526,10 @@ $timer.Add_Tick({
             if($Detailed.IsChecked){$Latest.Text=$lastMessage}
             else{$simple=Simple-Event $lastMessage;if($simple){$Latest.Text=$simple}}
             $script:lastStamp=$stamp
-            if($busy){$Hint.Text='Service running. Press Play in Riot Client. See Activity for session details.'}
-            if($busy -and ($script:raw -split 'watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop watching and open Recovery.'}
+            if($busy){
+                $Hint.Text=if($lastMessage -match 'service ready|Ready for the next'){'Ready. Launch the selected game now.'}else{'Service running. See Activity for details.'}
+            }
+            if($busy -and ($script:raw -split 'service ready|watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop detection and open Recovery.'}
         }
     }catch{}
     if($tray.Text -ne "StretchPilot | $($Status.Text)"){$tray.Text="StretchPilot | $($Status.Text)"}
@@ -482,7 +539,7 @@ $timer.Add_Tick({
         $script:worker=$null
     }
 })
-$view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restore before closing, or minimize to keep watching.'}})
+$view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restore before closing, or minimize to continue detection.'}})
 try {
     if($SmokeTest){
         if((Read-Resources).memory -le 0){throw 'Resource counters unavailable'}
@@ -500,7 +557,14 @@ try {
         $Modes.Text='1440x1080'
         $Light.Value=75
         Update-Options
-        if($Start.IsEnabled -or $Level.Text -ne 'Off'){throw 'Invalid default controls'}
+        if((Find-Ratio $samples 4 3) -ne '1440x1080'){throw '4:3 preset failed'}
+        Set-Chip '#128AFF'
+        if($ToneGreen.Value -ne 138){throw 'Palette failed'}
+        $ExeBox.Text='cs2.exe'
+        if((Game-Name) -ne 'cs2' -or $Consent.IsEnabled){throw 'Game selection failed'}
+        $ExeBox.Text='VALORANT'
+        $Consent.IsChecked=$true
+        if($Level.Text -ne 'Off'){throw 'Invalid default controls'}
         $Bright.IsChecked=$true
         Update-Options
         if($Level.Text -ne '75%'){throw 'Brightness display failed'}
@@ -529,6 +593,7 @@ try {
         try {
             $pref=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
             if($pref.mode -notmatch '^[0-9]{3,4}x[0-9]{3,4}$' -or $pref.brightness -isnot [bool] -or [int]$pref.level -notin (1..100)){throw 'invalid'}
+            if($pref.game -is [string] -and $pref.game -match '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\z'){$ExeBox.Text=$pref.game}
             $Modes.Text=$pref.mode
             $Light.Value=[int]$pref.level
             $Bright.IsChecked=$pref.brightness
@@ -551,12 +616,12 @@ try {
     $review=$false
     if($script:approved){
         try {
-            if(!$passed -or (Profile-Key) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
+            if((Game-Name) -ne 'VALORANT' -or !$passed -or (Profile-Key) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
             $Consent.IsChecked=$true
             Update-Options
             $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-            if(!(Running)){throw 'Watcher did not start.'}
-        }catch{$review=$true;$Consent.IsChecked=$false;Notice "Auto-watch paused. $_"}
+            if(!(Running)){throw 'Service did not start.'}
+        }catch{$review=$true;$Consent.IsChecked=$false;Notice "Automatic start paused. $_"}
     }
     $timer.Start()
     $tray.Visible=$true

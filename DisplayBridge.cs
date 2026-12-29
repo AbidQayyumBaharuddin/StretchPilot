@@ -35,7 +35,18 @@ public class StretchV51FocusDisplay {
   [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint pathCount, out uint modeCount);
   [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint pathCount, [Out] PathInfo[] paths, ref uint modeCount, IntPtr modes, IntPtr topology);
   [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref TargetName name);
-  public static string ActivePanel(string expected) {
+  public static bool RunningGame(string name, int session) {
+    bool found=false;
+    foreach(System.Diagnostics.Process game in System.Diagnostics.Process.GetProcessesByName(name)) {
+      try { if(game.SessionId==session) found=true; }
+      catch(InvalidOperationException) {}
+      catch(System.ComponentModel.Win32Exception) {}
+      finally { game.Dispose(); }
+    }
+    return found;
+  }
+  public static string ActivePanel(string expected) { return VerifyDisplay(expected,true); }
+  public static string VerifyDisplay(string expected, bool requireInternal) {
     for (int attempt=0; attempt<3; attempt++) {
       uint count, modes;
       int r=GetDisplayConfigBufferSizes(2, out count, out modes);
@@ -61,7 +72,7 @@ public class StretchV51FocusDisplay {
         if(String.IsNullOrEmpty(name.devicePath) || !name.devicePath.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))
           throw new Exception("Active display is not the verified panel");
         uint t=paths[0].target.technology;
-        if(t!=0x80000000u && t!=11 && t!=6) throw new Exception("Active panel is not reported as internal/embedded: "+t);
+        if(requireInternal && t!=0x80000000u && t!=11 && t!=6) throw new Exception("Active panel is not reported as internal/embedded: "+t);
         return route;
       } finally { Marshal.FreeHGlobal(buffer); }
     }
