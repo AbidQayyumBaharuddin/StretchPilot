@@ -197,3 +197,33 @@ public static class PilotCaption {
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr handle, int id, ref int value, int size);
 }
+
+public sealed class PilotResolution {
+    public string Mode { get; private set; }
+    public string Ratio { get; private set; }
+    private int width, height;
+    public override string ToString() { return Mode; }
+
+    public static PilotResolution[] Ordered(string[] modes) {
+        var result = new System.Collections.Generic.List<PilotResolution>();
+        var seen = new System.Collections.Generic.HashSet<string>();
+        foreach (string value in modes) {
+            if (String.IsNullOrEmpty(value) || !seen.Add(value)) continue;
+            string[] pair = value.Split('x');
+            int w, h;
+            if (pair.Length != 2 || !Int32.TryParse(pair[0], out w) ||
+                !Int32.TryParse(pair[1], out h) || w <= 0 || h <= 0) continue;
+            int a = w, b = h;
+            while (b != 0) { int r = a % b; a = b; b = r; }
+            string label = (w / a) + ":" + (h / a);
+            if (label == "8:5") label = "16:10";
+            if (label == "29:20") label = "1.45:1";
+            result.Add(new PilotResolution { Mode=value, Ratio=label, width=w, height=h });
+        }
+        result.Sort(delegate(PilotResolution x, PilotResolution y) {
+            long left = (long)x.width * y.height, right = (long)y.width * x.height;
+            return left == right ? y.width.CompareTo(x.width) : right.CompareTo(left);
+        });
+        return result.ToArray();
+    }
+}

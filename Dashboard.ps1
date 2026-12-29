@@ -250,6 +250,12 @@ function Switch-Page {
 $Nav.Add_SelectionChanged({Switch-Page})
 $Nav.SelectedIndex=0
 Switch-Page
+function Set-ResolutionGroups([string[]]$sizes){
+    $rows=[PilotResolution]::Ordered($sizes)
+    $groups=[Windows.Data.ListCollectionView]::new($rows)
+    [void]$groups.GroupDescriptions.Add([Windows.Data.PropertyGroupDescription]::new('Ratio'))
+    $Modes.ItemsSource=$groups
+}
 function Find-Ratio($items,[int]$x,[int]$y){
     $best=0
     $result=''
@@ -268,7 +274,7 @@ function Choose-Ratio($x,$y){
     if(Running){return}
     if(!$script:d){Notice 'Check profile first.';return}
     $nativeMode="$($script:d[0])x$($script:d[1])"
-    $choice=Find-Ratio (@($Modes.ItemsSource) -ne $nativeMode) $x $y
+    $choice=Find-Ratio (@($Modes.ItemsSource | ForEach-Object {$_.Mode}) -ne $nativeMode) $x $y
     if(!$choice){
         $units=[math]::Floor([math]::Min($script:d[0]/$x,$script:d[1]/$y))
         if($units*$x -eq $script:d[0] -and $units*$y -eq $script:d[1]){$units--}
@@ -641,7 +647,7 @@ function Validate-Profile {
         $script:d=[StretchV51FocusDisplay]::Current()
         $Desktop.Text="$($d[0]) x $($d[1])   /   $($d[2]) Hz"
         $choice=$Modes.Text.Trim().ToLowerInvariant() -replace '\s',''
-        $Modes.ItemsSource=@([StretchV51FocusDisplay]::Modes() | Sort-Object -Unique)
+        Set-ResolutionGroups @([StretchV51FocusDisplay]::Modes())
         $Modes.Text=$choice
         if(!$choice){$Hint.Text="Choose a resolution, then click Check profile.";$Hint.Foreground="#CCCCCC";return $false}
         if($choice -notmatch '^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$'){Notice 'Pick a game resolution or type width x height without spaces.';return $false}
@@ -821,6 +827,15 @@ try {
             if(!$blocked){throw 'Invalid mode table accepted'}
         }
         $samples=@('2320x1600','1920x1280','1440x1080','1920x1080')
+        Set-ResolutionGroups ($samples + @('1740x1200','2560x1600','1920x1200','2320x1600','2880x1800'))
+        $sections=$Modes.ItemsSource.Groups
+        if(($sections.Name -join ',') -ne '16:9,16:10,3:2,1.45:1,4:3'){throw 'Ratio ordering failed'}
+        if(($sections[1].Items.Mode -join ',') -ne '2880x1800,2560x1600,1920x1200'){throw 'Resolution ordering failed'}
+        if(($sections[3].Items.Mode -join ',') -ne '2320x1600,1740x1200'){throw 'Custom ratio grouping failed'}
+        $Modes.SelectedIndex=5
+        if($Modes.Text -ne '2320x1600'){throw 'Grouped choice failed'}
+        $Modes.Text='1450x1000'
+        if($Modes.Text -ne '1450x1000'){throw 'Manual entry failed'}
         if((Find-Ratio $samples 3 2) -ne '1920x1280'){throw '3:2 preset failed'}
         if((Find-Ratio $samples 29 20) -ne '2320x1600'){throw '1.45 preset failed'}
         if((Find-Ratio $samples 16 9) -ne '1920x1080'){throw '16:9 preset failed'}

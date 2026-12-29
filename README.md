@@ -1,5 +1,7 @@
 # StretchPilot · 0.1.0-alpha.8.1
 
+The resolution menu groups available modes by exact aspect ratio, widest first. Within each group the largest size comes first. For example, 2320x1600 and 1740x1200 appear under 1.45:1 when both are available at the current desktop refresh rate. Type a size directly to check a custom mode.
+
 A portable, experimental Windows dashboard for one active display. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
 
 ## Quick start

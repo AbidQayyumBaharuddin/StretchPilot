@@ -124,7 +124,7 @@
 <TextBox Name="PART_EditableTextBox" Margin="10,8,44,8" Background="Transparent" Foreground="White" CaretBrush="White" BorderThickness="0"/>
 <Popup Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True">
 <Border Background="#222222" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
-<ScrollViewer MaxHeight="190">
+<ScrollViewer MaxHeight="310" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
 <ItemsPresenter/>
 </ScrollViewer>
 </Border>
@@ -205,7 +205,22 @@
 <Button Name="SquareMode" Content="1.45 : 1" FontSize="15" Padding="5,6" FontWeight="SemiBold"/>
 <Button Name="Edit" Content="4 : 3" FontSize="15" Padding="5,6" FontWeight="SemiBold"/></UniformGrid>
 <DockPanel><Button Name="OpenEditor" DockPanel.Dock="Right" Padding="9,6" Content="+ Mode" ToolTip="Add an AMD scaled resolution"/><Button Name="Rates" Content="Check Hz" DockPanel.Dock="Right" Padding="10,6" Margin="8,0,9,0" ToolTip="List Windows refresh rates for this resolution"/>
-<ComboBox Name="Modes" Height="36" IsEditable="True"/></DockPanel>
+<ComboBox Name="Modes" Height="36" IsEditable="True" TextSearch.TextPath="Mode" IsSynchronizedWithCurrentItem="False">
+<ComboBox.GroupStyle>
+<GroupStyle>
+<GroupStyle.HeaderTemplate>
+<DataTemplate>
+<Border Background="#171717" Padding="12,7" BorderBrush="#363636" BorderThickness="0,1,0,0">
+<TextBlock Text="{Binding Name}" Foreground="{DynamicResource LabelAccent}" FontWeight="SemiBold" FontSize="13"/>
+</Border>
+</DataTemplate>
+</GroupStyle.HeaderTemplate>
+</GroupStyle>
+</ComboBox.GroupStyle>
+<ComboBox.ItemTemplate>
+<DataTemplate><TextBlock Text="{Binding Mode}" Margin="14,1,0,1"/></DataTemplate>
+</ComboBox.ItemTemplate>
+</ComboBox></DockPanel>
 <TextBlock Name="RateInfo" Text="Select or type a resolution. Desktop refresh rate is preserved." TextWrapping="Wrap" FontSize="12" Foreground="#BBBBBB" Margin="0,6,5,6"/>
 <TextBlock Name="RatioHint" TextWrapping="Wrap" FontSize="13" Foreground="#FFB876" Margin="0,0,0,6" Visibility="Collapsed"/>
 <StackPanel Name="LaptopOptions">
