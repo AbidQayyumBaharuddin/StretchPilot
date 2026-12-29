@@ -1,8 +1,8 @@
 name: Windows preview
 on:
   push:
-    branches: [main, alpha3, alpha4]
-    tags: ['v0.1.0-alpha.4']
+    branches: [main, alpha3, alpha5]
+    tags: ['v0.1.0-alpha.5']
   workflow_dispatch:
 permissions:
   contents: write
@@ -23,15 +23,12 @@ jobs:
           Add-Type -AssemblyName PresentationFramework
           $window=[Windows.Markup.XamlReader]::Parse((Get-Content View.xaml -Raw))
           if (!$window.FindName('Start')) {throw 'Missing control'}
-          $engine=Get-Content Engine.ps1 -Raw
-          $code=($engine -split 'Add-Type @"',2)[1].Split([string[]]@('"@'),[StringSplitOptions]::None)[0]
-          Add-Type -TypeDefinition $code
           .\Build.cmd
           if ($LASTEXITCODE) {throw 'Launcher compilation failed'}
           # Exit the WPF process before packaging so its icon handles are released.
           & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -STA -File .\Dashboard.ps1 -SmokeTest
           if ($LASTEXITCODE -ne 0) { throw 'Dashboard smoke test failed' }
-          Compress-Archive -Path StretchPilot.exe,Pilot.ico,Dashboard.ps1,Engine.ps1,View.xaml,StretchPilot.cmd,LICENSE,README.md,RELEASE.md -DestinationPath StretchPilot.zip
+          Compress-Archive -Path StretchPilot.exe,DisplayBridge.dll,Pilot.ico,Dashboard.ps1,Engine.ps1,View.xaml,StretchPilot.cmd,LICENSE,README.md,RELEASE.md -DestinationPath StretchPilot.zip
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (!(Test-Path $compiler)) {
             choco install innosetup --yes --no-progress
@@ -47,12 +44,12 @@ jobs:
           Get-FileHash StretchPilot.zip,StretchPilot-Setup.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt -Encoding ASCII
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-alpha4
+          name: StretchPilot-alpha5
           path: |
             StretchPilot.zip
             StretchPilot-Setup.exe
             SHA256.txt
-      - if: github.ref == 'refs/tags/v0.1.0-alpha.4'
+      - if: github.ref == 'refs/tags/v0.1.0-alpha.5'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create v0.1.0-alpha.4 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --draft --prerelease --notes-file RELEASE.md
+        run: gh release create v0.1.0-alpha.5 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --draft --prerelease --notes-file RELEASE.md

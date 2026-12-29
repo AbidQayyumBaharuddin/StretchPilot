@@ -1,7 +1,17 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 4" Width="920" Height="720" MinWidth="690" MinHeight="460" WindowStartupLocation="CenterScreen" Background="#10131B" Foreground="#F5F7FF" FontFamily="Segoe UI" FontSize="14">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 5" Width="1020" Height="690" MinWidth="830" MinHeight="460" WindowStartupLocation="CenterScreen" Background="#0D0D0C" Foreground="#F8F7F3" FontFamily="Segoe UI" FontSize="14">
 <Window.Resources>
+<LinearGradientBrush x:Key="Gold" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFDB67" Offset="0"/><GradientStop Color="#FFBA0B" Offset="1"/></LinearGradientBrush>
+<Style TargetType="Slider">
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
+<Grid Height="24"><Track Name="PART_Track" VerticalAlignment="Center">
+<Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Height="4" CornerRadius="2" Background="#FFC528"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
+<Track.Thumb><Thumb Width="17" Height="17"><Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Fill="#FAFAF7"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+<Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Height="4" CornerRadius="2" Background="#49463F"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
+</Track></Grid>
+<ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".4"/></Trigger></ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter></Style>
 <Style TargetType="Button">
-<Setter Property="Background" Value="#30384D"/>
+<Setter Property="Background" Value="#242320"/>
 <Setter Property="Foreground" Value="White"/>
 <Setter Property="Padding" Value="18,11"/>
 <Setter Property="Margin" Value="0,0,9,0"/>
@@ -9,9 +19,9 @@
 <Setter Property="Template">
 <Setter.Value>
 <ControlTemplate TargetType="Button">
-<Border CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-<ContentPresenter HorizontalAlignment="Center"/>
-</Border>
+<Grid><Border Background="{TemplateBinding Background}" CornerRadius="6" RenderTransformOrigin=".5,.5"><Border.RenderTransform><SkewTransform AngleX="-10"/></Border.RenderTransform></Border><Border Padding="{TemplateBinding Padding}">
+<ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+</Border></Grid>
 <ControlTemplate.Triggers>
 <Trigger Property="IsMouseOver" Value="True">
 <Setter Property="Opacity" Value=".8"/>
@@ -25,22 +35,22 @@
 </Setter>
 </Style>
 <Style TargetType="CheckBox">
-<Setter Property="Foreground" Value="#ECF2FF"/>
+<Setter Property="Foreground" Value="#F7F6F3"/>
 <Setter Property="Cursor" Value="Hand"/>
 <Setter Property="Template">
 <Setter.Value>
 <ControlTemplate TargetType="CheckBox">
 <DockPanel>
-<Border Name="Rail" CornerRadius="11" Width="38" Height="22" Background="#485268" Margin="0,0,12,0">
+<Border Name="Rail" CornerRadius="11" Width="38" Height="22" Background="#514F48" Margin="0,0,12,0">
 <Ellipse Name="Dot" Width="16" Height="16" Margin="3" Fill="White" HorizontalAlignment="Left"/>
 </Border>
 <ContentPresenter VerticalAlignment="Center"/>
 </DockPanel>
 <ControlTemplate.Triggers>
 <Trigger Property="IsChecked" Value="True">
-<Setter TargetName="Rail" Property="Background" Value="#70E6CB"/>
+<Setter TargetName="Rail" Property="Background" Value="#FFC528"/>
 <Setter TargetName="Dot" Property="HorizontalAlignment" Value="Right"/>
-<Setter TargetName="Dot" Property="Fill" Value="#12342F"/>
+<Setter TargetName="Dot" Property="Fill" Value="#181714"/>
 </Trigger>
 <Trigger Property="IsEnabled" Value="False">
 <Setter Property="Opacity" Value=".55"/>
@@ -51,21 +61,19 @@
 </Setter>
 </Style>
 <Style TargetType="ListBoxItem">
-<Setter Property="Foreground" Value="#ACBBD2"/>
+<Setter Property="Foreground" Value="#BDBAB4"/>
 <Setter Property="Cursor" Value="Hand"/>
 <Setter Property="Template">
 <Setter.Value>
 <ControlTemplate TargetType="ListBoxItem">
-<Border Name="Tile" CornerRadius="8" Padding="14,12" Margin="0,2">
-<ContentPresenter/>
-</Border>
+<Grid Margin="5,2"><Border Name="Tile" Background="Transparent" CornerRadius="6" RenderTransformOrigin=".5,.5"><Border.RenderTransform><SkewTransform AngleX="-10"/></Border.RenderTransform></Border><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="2,11"/></Grid>
 <ControlTemplate.Triggers>
 <Trigger Property="IsMouseOver" Value="True">
-<Setter TargetName="Tile" Property="Background" Value="#222C3F"/>
+<Setter TargetName="Tile" Property="Background" Value="#292825"/>
 </Trigger>
 <Trigger Property="IsSelected" Value="True">
-<Setter TargetName="Tile" Property="Background" Value="#173B38"/>
-<Setter Property="Foreground" Value="#80F1D0"/>
+<Setter TargetName="Tile" Property="Background" Value="{StaticResource Gold}"/>
+<Setter Property="Foreground" Value="#100F0D"/>
 </Trigger>
 </ControlTemplate.Triggers>
 </ControlTemplate>
@@ -73,7 +81,7 @@
 </Setter>
 </Style>
 <Style TargetType="ComboBoxItem">
-<Setter Property="Background" Value="#20293A"/>
+<Setter Property="Background" Value="#22211F"/>
 <Setter Property="Foreground" Value="White"/>
 <Setter Property="Padding" Value="12,6"/>
 </Style>
@@ -86,15 +94,15 @@
 <ToggleButton IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" Focusable="False">
 <ToggleButton.Template>
 <ControlTemplate TargetType="ToggleButton">
-<Border Background="#0F1520" BorderBrush="#394860" BorderThickness="1" CornerRadius="7">
-<TextBlock Text="&#8964;" FontSize="18" Margin="0,3,14,0" HorizontalAlignment="Right" Foreground="#70E6CB"/>
+<Border Background="#11110F" BorderBrush="#403F3B" BorderThickness="1" CornerRadius="7">
+<TextBlock Text="&#8964;" FontSize="18" Margin="0,3,14,0" HorizontalAlignment="Right" Foreground="#FFC528"/>
 </Border>
 </ControlTemplate>
 </ToggleButton.Template>
 </ToggleButton>
 <TextBox Name="PART_EditableTextBox" Margin="10,8,44,8" Background="Transparent" Foreground="White" CaretBrush="White" BorderThickness="0"/>
 <Popup Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True">
-<Border Background="#20293A" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+<Border Background="#22211F" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
 <ScrollViewer MaxHeight="190">
 <ItemsPresenter/>
 </ScrollViewer>
@@ -107,129 +115,128 @@
 </Style>
 </Window.Resources>
 <DockPanel>
-<Border Width="196" Background="#161C28" Padding="14,24">
+<Border DockPanel.Dock="Top" BorderBrush="#302F2C" BorderThickness="0,0,0,1" Padding="24,18,24,12">
 <DockPanel>
-<StackPanel DockPanel.Dock="Top">
-<DockPanel Margin="8,0,0,32">
-<Path Fill="#70E6CB" Data="M0,22 L10,0 L17,0 L7,22 Z M12,22 L22,0 L29,0 L19,22 Z"/>
-<TextBlock Text="StretchPilot" FontSize="19" Margin="8,0" FontWeight="SemiBold"/>
-</DockPanel>
+<DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+<StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,18,0">
+<Border Background="{StaticResource Gold}" Padding="5" CornerRadius="6"><Path Fill="#111111" Data="M0,20 L9,0 L17,0 L8,20 Z M10,20 L19,0 L27,0 L18,20 Z"/></Border>
+<TextBlock Text="STRETCHPILOT" FontWeight="Black" FontStyle="Italic" FontSize="18" VerticalAlignment="Center" Margin="9,0,0,0"/>
 </StackPanel>
-<StackPanel DockPanel.Dock="Bottom">
-<Button Name="TrayBtn" Content="Hide in tray"/>
-<TextBlock Text="ALPHA 4    /    LOCAL" Margin="10,16,0,0" FontSize="11" Foreground="#96A8C5"/>
+<ListBox Name="Nav" FontStyle="Italic" FontWeight="Black" FontSize="13" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+<ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+<ListBoxItem Content="DISPLAY"/><ListBoxItem Content="PROFILE"/><ListBoxItem Content="ACTIVITY"/><ListBoxItem Content="RECOVERY"/><ListBoxItem Content="SETTINGS"/><ListBoxItem Content="ABOUT"/>
+</ListBox></DockPanel>
+<Button Name="TrayBtn" DockPanel.Dock="Right" Content="Hide in tray" Padding="16,6"/>
+<StackPanel Orientation="Horizontal"><Border BorderBrush="#FFC528" BorderThickness="0,0,0,3"><TextBlock Text="VALORANT" FontWeight="Bold" VerticalAlignment="Center"/></Border>
+<TextBlock Text="Internal display" Foreground="#AAA69F" Margin="22,0" VerticalAlignment="Center"/>
+<TextBlock Name="Status" Text="STANDBY" Foreground="#FFC528" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel>
+</DockPanel></Border>
+<Border DockPanel.Dock="Bottom" Background="#141412" BorderBrush="#302F2C" BorderThickness="0,1,0,0" Padding="24,14">
+<DockPanel>
+<StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+<Button Name="Check" Content="Check profile" Padding="14,13"/>
+<Button Name="StopBtn" Content="Stop and restore" IsEnabled="False" Padding="14,13"/>
+<Button Name="Start" Content="&#9654;  WATCH" Background="{StaticResource Gold}" Foreground="#111111" FontStyle="Italic" FontWeight="Black" FontSize="18" Padding="26,11"/>
 </StackPanel>
-<ListBox Name="Nav" SelectedIndex="0" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-<ListBoxItem Content="01     Dashboard"/>
-<ListBoxItem Content="02     Profile"/>
-<ListBoxItem Content="03     Activity"/>
-<ListBoxItem Content="04     Recovery"/>
-<ListBoxItem Content="05     Settings"/>
-<ListBoxItem Content="06     About"/>
-</ListBox>
-</DockPanel>
-</Border>
-<DockPanel Margin="26,22">
-<DockPanel DockPanel.Dock="Top" Margin="0,0,0,16">
-<TextBlock Name="TitleText" Text="Dashboard" FontSize="26" FontWeight="SemiBold"/>
-<TextBlock Name="Status" Text="STANDBY" Foreground="#70E6CB" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-</DockPanel>
-<StackPanel DockPanel.Dock="Bottom">
-<TextBlock Name="Hint" MaxHeight="66" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MinHeight="44" Margin="0,12,0,0" Foreground="#FFD698"/>
-<WrapPanel>
-<Button Name="Start" Content="Start watching" Background="#70E6CB" Foreground="#102421"/>
-<Button Name="StopBtn" Content="Stop and restore" IsEnabled="False"/>
-<Button Name="Check" Content="Check profile"/>
-</WrapPanel>
-<TextBlock Text="Emergency stop    Ctrl + Alt + F10" Margin="0,12,0,0" Foreground="#92A4BF" FontSize="12"/>
-</StackPanel>
+<StackPanel Margin="0,0,14,0"><TextBlock Name="Hint" MaxHeight="54" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Foreground="#FFCF45"/>
+<TextBlock Text="ALPHA 5     /     Ctrl + Alt + F10 to stop" FontSize="12" Margin="0,5,0,0" Foreground="#AAA69F"/></StackPanel>
+</DockPanel></Border>
+<DockPanel Margin="28,18,28,10">
+<TextBlock DockPanel.Dock="Top" Name="TitleText" FontWeight="Black" FontSize="26" Margin="0,0,0,16"/>
 <ScrollViewer Name="Scroll" VerticalScrollBarVisibility="Auto">
 <StackPanel>
 <StackPanel Name="HomePanel" Visibility="Collapsed">
-<Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
-<StackPanel>
-<TextBlock FontWeight="SemiBold" Text="VALORANT     /     DESKTOP AT CHECK" Foreground="#A3B8D9" FontSize="13"/>
-<TextBlock Name="Desktop" FontSize="30" FontWeight="SemiBold" Margin="0,8"/>
-<TextBlock Name="Target" Foreground="#70E6CB" FontSize="16"/>
-<TextBlock Text="Set your game resolution and brightness in Profile. Your desktop is restored when the game closes." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
-<Button Name="Edit" HorizontalAlignment="Left" Content="Edit profile"/>
+<UniformGrid Rows="1" Margin="5,0,0,20">
+<Button Name="Wide" Content="16 : 9" Height="54" FontSize="18" FontWeight="Black" FontStyle="Italic"/>
+<Button Name="Classic" Content="4 : 3" FontSize="18" FontWeight="Black" FontStyle="Italic"/>
+<Button Name="SquareMode" Content="5 : 4" FontSize="18" FontWeight="Black" FontStyle="Italic"/>
+<Button Name="Edit" Content="Custom   &#8599;" Background="{StaticResource Gold}" Foreground="#111111" FontSize="18" FontWeight="Black" FontStyle="Italic"/>
+</UniformGrid>
+<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+<StackPanel Margin="0,0,24,0">
+<TextBlock Text="Game display" FontSize="19" FontWeight="Bold"/>
+<TextBlock Name="Target" Foreground="#FFC528" FontWeight="SemiBold" FontSize="18" Margin="0,9"/>
+<TextBlock Text="Aspect presets select the largest listed mode at your refresh rate. Check the result before playing." Foreground="#BDB8AE" TextWrapping="Wrap" LineHeight="21"/>
+<Separator Background="#393732" Margin="0,16"/>
+<CheckBox Name="Consent" Content="Allow temporary monitor disable"/>
+<TextBlock Text="The screen may flicker. Your original settings return when the game closes." Foreground="#BDB8AE" TextWrapping="Wrap" LineHeight="21" Margin="0,10"/>
 </StackPanel>
-</Border>
-<Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
-<StackPanel>
-<TextBlock FontWeight="SemiBold" Text="SESSION PERMISSION" Foreground="#A3B8D9" FontSize="13"/>
-<CheckBox Name="Consent" Content="Allow temporary monitor device disable" Margin="0,14,0,8"/>
-<TextBlock Text="The screen may flicker. Manage automatic watching in Settings. Start watching before you press Play." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
-</StackPanel>
-</Border>
-<TextBlock Name="Latest" MaxHeight="42" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" Foreground="#99B1CA"/>
-</StackPanel>
+<StackPanel Grid.Column="1">
+<Border Background="#161513" BorderBrush="#34322E" BorderThickness="1" CornerRadius="9" Padding="16"><StackPanel>
+<TextBlock Text="Desktop at check" FontWeight="Bold" FontSize="16"/><TextBlock Name="Desktop" FontWeight="Bold" FontSize="18" Margin="0,8,0,0" TextWrapping="Wrap"/>
+</StackPanel></Border>
+<Border Background="#161513" BorderBrush="#34322E" BorderThickness="1" CornerRadius="9" Padding="16" Margin="0,10">
+<StackPanel><TextBlock Text="Latest event" FontWeight="Bold" FontSize="16"/><TextBlock Name="Latest" Margin="0,8,0,0" MaxHeight="60" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Foreground="#BDB8AE"/></StackPanel>
+</Border></StackPanel></Grid></StackPanel>
 <StackPanel Name="ProfilePage" Visibility="Collapsed">
-<Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
+<Border Background="#191816" CornerRadius="14" Padding="20" Margin="0,0,0,12">
 <StackPanel>
-<TextBlock FontWeight="SemiBold" Text="GAME RESOLUTION" Foreground="#A3B8D9" FontSize="13"/>
-<TextBlock Text="Choose a supported mode or enter width x height. The desktop refresh rate is preserved." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<TextBlock FontWeight="SemiBold" Text="GAME RESOLUTION" Foreground="#FFC528" FontSize="13"/>
+<TextBlock Text="Choose a supported mode or enter width x height. The desktop refresh rate is preserved." TextWrapping="Wrap" LineHeight="21" Foreground="#C5C1B9" Margin="0,8,0,12"/>
 <ComboBox Name="Modes" IsEditable="True" Height="40"/>
 <CheckBox Name="Bright" Content="Set brightness during play" Margin="0,14,0,8"/>
 <DockPanel>
 <TextBlock Name="Level" DockPanel.Dock="Right" Width="65" TextAlignment="Right"/>
 <Slider Name="Light" IsEnabled="{Binding IsChecked, ElementName=Bright}" Minimum="1" Maximum="100" Value="100" IsSnapToTickEnabled="True"/>
 </DockPanel>
-<TextBlock Text="Save locally, then return to Dashboard to allow monitor access." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<TextBlock Text="Save locally, then return to Display to allow monitor access." TextWrapping="Wrap" LineHeight="21" Foreground="#C5C1B9" Margin="0,8,0,12"/>
 <WrapPanel>
 <Button Name="Save" HorizontalAlignment="Left" Content="Save profile"/>
-<Button Name="Back" HorizontalAlignment="Left" Content="Dashboard"/>
+<Button Name="Back" HorizontalAlignment="Left" Content="Display"/>
 </WrapPanel>
 </StackPanel>
 </Border>
 </StackPanel>
 <StackPanel Name="ActivityPage" Visibility="Collapsed">
 <CheckBox Name="Warnings" Content="Show only warnings and errors" Margin="0,14,0,8"/>
-<RichTextBox Name="Feed" IsReadOnly="True" Background="#090E16" Foreground="#D2E1F5" FontFamily="Consolas" FontSize="13" BorderThickness="0" VerticalScrollBarVisibility="Auto" Height="270"/>
-<TextBlock Text="Last 80 events. Raw details stay local. Copy only event counts for support." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<RichTextBox Name="Feed" IsReadOnly="True" Background="#10100F" Foreground="#E0DED8" FontFamily="Consolas" FontSize="13" BorderThickness="0" VerticalScrollBarVisibility="Auto" Height="270"/>
+<TextBlock Text="Last 80 events. Raw details stay local. Copy only event counts for support." TextWrapping="Wrap" LineHeight="21" Foreground="#C5C1B9" Margin="0,8,0,12"/>
 <Button Name="Copy" HorizontalAlignment="Left" Content="Copy safe summary"/>
 </StackPanel>
 <StackPanel Name="Recovery" Visibility="Collapsed">
-<Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
+<Border Background="#191816" CornerRadius="14" Padding="20" Margin="0,0,0,12">
 <StackPanel>
-<TextBlock FontWeight="SemiBold" Text="MISSING RESOLUTION" Foreground="#A3B8D9" FontSize="13"/>
-<TextBlock Text="1. Exit the game and stop watching. Check the refresh rate.&#10;2. Open SRE and select the GPU driving your display. Export its list first. Add the missing dimensions or import your own matching backup.&#10;3. Save, restart Windows and use Check profile again." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<TextBlock FontWeight="SemiBold" Text="MISSING RESOLUTION" Foreground="#FFC528" FontSize="13"/>
+<TextBlock Text="1. Exit the game and stop watching. Check the refresh rate.&#10;2. Open SRE and select the GPU driving your display. Export its list first. Add the missing dimensions or import your own matching backup.&#10;3. Save, restart Windows and use Check profile again." TextWrapping="Wrap" LineHeight="21" Foreground="#C5C1B9" Margin="0,8,0,12"/>
 <WrapPanel Margin="0,0,0,12"><Button Name="Backup" Content="Back up SRE export"/><Button Name="BrowseBackup" Content="Show backup"/></WrapPanel>
 <Button Name="Dismiss" HorizontalAlignment="Left" Content="Return to dashboard"/>
 </StackPanel>
 </Border>
-<Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
+<Border Background="#191816" CornerRadius="14" Padding="20" Margin="0,0,0,12">
 <StackPanel>
-<TextBlock FontWeight="SemiBold" Text="INTERRUPTED SESSION" Foreground="#A3B8D9" FontSize="13"/>
-<TextBlock Text="Close the game. Use Stop and restore if recovery is pending. If restoration fails, keep the recovery journal and check Activity." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<TextBlock FontWeight="SemiBold" Text="INTERRUPTED SESSION" Foreground="#FFC528" FontSize="13"/>
+<TextBlock Text="Close the game. Use Stop and restore if recovery is pending. If restoration fails, keep the recovery journal and check Activity." TextWrapping="Wrap" LineHeight="21" Foreground="#C5C1B9" Margin="0,8,0,12"/>
 </StackPanel>
 </Border>
 </StackPanel>
 <StackPanel Name="SettingsPage" Visibility="Collapsed">
-<Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
+<Border Background="#191816" CornerRadius="14" Padding="20" Margin="0,0,0,12">
 <StackPanel>
-<TextBlock FontWeight="SemiBold" Text="WINDOW BEHAVIOUR" Foreground="#A3B8D9" FontSize="13"/>
+<TextBlock FontWeight="SemiBold" Text="WINDOW BEHAVIOUR" Foreground="#FFC528" FontSize="13"/>
 <CheckBox Name="MinTray" Content="Minimize to the system tray" Margin="0,14,0,8"/>
 <CheckBox Name="Login" Content="Open dashboard at sign-in" Margin="0,14,0,8"/>
 <CheckBox Name="HiddenStart" Content="Start in tray at sign-in" Margin="0,14,0,8"/>
+<CheckBox Name="Eco" Content="Lightweight detection on next watch" Margin="0,10,0,6"/>
+<TextBlock Text="Wait for Windows game events. Turn off if launches are missed." Foreground="#BDB8AE"/>
 <CheckBox Name="AutoWatch" Content="Remember monitor permission and watch on launch" Margin="0,12,0,6"/>
-<TextBlock Text="Save your profile first. Auto-watch temporarily disables the verified monitor during play. Windows may request elevation. Driver or profile changes require review." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<TextBlock Text="Save your profile first. Auto-watch temporarily disables the verified monitor during play. Windows may request elevation. Driver or profile changes require review." TextWrapping="Wrap" LineHeight="21" Foreground="#C5C1B9" Margin="0,8,0,12"/>
 <Button Name="ApplyPrefs" HorizontalAlignment="Left" Content="Apply settings"/>
 </StackPanel>
 </Border>
-<Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
+<Border Background="#191816" CornerRadius="14" Padding="20" Margin="0,0,0,12">
 <StackPanel>
-<TextBlock FontWeight="SemiBold" Text="LOCAL DATA" Foreground="#A3B8D9" FontSize="13"/>
-<TextBlock Text="Activity rotates at 1 MiB on dashboard launch. One previous log is kept. No analytics or automatic upload." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<TextBlock FontWeight="SemiBold" Text="RESOURCE CHECK" Foreground="#FFC528" FontSize="13"/>
+<WrapPanel Margin="0,12"><Button Name="Measure" Content="Measure 30 seconds"/><TextBlock Name="Result" VerticalAlignment="Center" Text="Dashboard and watcher only" Foreground="#FFC528"/></WrapPanel>
+<TextBlock Text="Activity rotates at 1 MiB on dashboard launch. One previous log is kept. No analytics or automatic upload." TextWrapping="Wrap" LineHeight="21" Foreground="#C5C1B9" Margin="0,8,0,12"/>
 </StackPanel>
 </Border>
 </StackPanel>
 <StackPanel Name="AboutPage" Visibility="Collapsed">
-<Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
+<Border Background="#191816" CornerRadius="14" Padding="20" Margin="0,0,0,12">
 <StackPanel>
-<TextBlock FontWeight="SemiBold" Text="STRETCHPILOT    /    0.1.0-alpha.4" Foreground="#A3B8D9" FontSize="13"/>
-<TextBlock Text="Open-source display profiles for VALORANT on Windows laptops. Supports one internal screen. This preview uses Windows PowerShell and a C# launcher." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
-<TextBlock Text="Apache License 2.0   &#183;   See LICENSE and README.md in the application folder." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<TextBlock FontWeight="SemiBold" Text="STRETCHPILOT    /    0.1.0-alpha.5" Foreground="#FFC528" FontSize="13"/>
+<TextBlock Text="Open-source display profiles for VALORANT on Windows laptops. Supports one internal screen. This preview uses Windows PowerShell and a C# launcher." TextWrapping="Wrap" LineHeight="21" Foreground="#C5C1B9" Margin="0,8,0,12"/>
+<TextBlock Text="Apache License 2.0   &#183;   See LICENSE and README.md in the application folder." TextWrapping="Wrap" LineHeight="21" Foreground="#C5C1B9" Margin="0,8,0,12"/>
 </StackPanel>
 </Border>
 </StackPanel>

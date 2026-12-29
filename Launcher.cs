@@ -8,7 +8,7 @@ class Launcher {
         var shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         var script = Path.Combine(root, "Dashboard.ps1");
         try {
-            foreach (string name in new[] {"Dashboard.ps1", "Engine.ps1", "View.xaml", "Pilot.ico"}) {
+            foreach (string name in new[] {"Dashboard.ps1", "Engine.ps1", "View.xaml", "Pilot.ico", "DisplayBridge.dll"}) {
                 if (!File.Exists(Path.Combine(root, name))) {
                     MessageBox.Show("Missing " + name + ". Reinstall or extract the complete ZIP.", "StretchPilot");
                     return;
@@ -21,7 +21,7 @@ class Launcher {
             start.Verb = "runas";
             start.WindowStyle = ProcessWindowStyle.Hidden;
             using (var p = Process.Start(start)) {
-                p.WaitForExit();
+                if (!p.WaitForExit(5000)) return;
                 if (p.ExitCode != 0) MessageBox.Show("Startup failed (code " + p.ExitCode + "). Check downloaded script restrictions and extract all files. Run StretchPilot.cmd as administrator for details.", "StretchPilot");
             }
         } catch (System.ComponentModel.Win32Exception e) {

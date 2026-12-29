@@ -1,10 +1,9 @@
-# StretchPilot 0.1.0-alpha.4
+# StretchPilot 0.1.0-alpha.5
+Unsigned x64 Windows preview. Test separately from Alpha 4. Exit previous versions first.
 
-Unsigned Windows x64 preview. Choose the installer or portable ZIP. Stop older watchers before setup. Test manual activation and restoration before enabling automatic watching.
+- Graphite and gold controls, horizontal tabs, display presets and persistent Watch controls
+- Precompiled display bridge and launcher exit after startup
+- Lightweight event detection by default, optional hybrid polling and a local resource check
+- Shared profile and recovery storage. Automatic watching needs fresh approval if moving folders.
 
-- Start menu installation and Windows uninstaller
-- Optional remembered profile permission with display checks on launch
-- SRE export backup and guided manual recovery
-- Launcher messages for missing files and exit codes
-
-PowerShell and interactive administrator approval remain required. Disable sign-in before uninstalling. See README for retained data and limitations.
+Keep DisplayBridge.dll with the app. Windows PowerShell and UAC remain required. Test two launches, focus changes and desktop restoration before enabling sign-in. See README for recovery and uninstall steps.

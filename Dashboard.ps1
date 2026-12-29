@@ -4,24 +4,16 @@ Add-Type -AssemblyName PresentationFramework
 $folder = $PSScriptRoot
 . "$folder\Engine.ps1" -Inspect
 $view = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText("$folder\View.xaml"))
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class PilotCaption {
-    [DllImport("dwmapi.dll")]
-    public static extern int DwmSetWindowAttribute(IntPtr handle, int id, ref int value, int size);
-}
-"@
 $view.Add_SourceInitialized({
     try {
         $handle=([Windows.Interop.WindowInteropHelper]::new($view)).Handle
         [int]$dark=1
-        [int]$colour=0x1B1310
+        [int]$colour=0x0C0D0D
         [void][PilotCaption]::DwmSetWindowAttribute($handle,20,[ref]$dark,4)
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'Measure','Result','Eco','Wide','Classic','SquareMode','Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -56,16 +48,45 @@ function Switch-Page {
     for($i=0;$i -lt $pages.Count;$i++){
         $pages[$i].Visibility=if($i -eq $Nav.SelectedIndex){'Visible'}else{'Collapsed'}
     }
-    $TitleText.Text=([string]$Nav.SelectedItem.Content).Substring(2).Trim()
+    $TitleText.Text=@('Your game display','Game profile','Activity log','Display recovery','Startup and tray','About StretchPilot')[$Nav.SelectedIndex]
+    if($Nav.SelectedIndex -eq 2 -and $script:raw){Render-Activity}
     $Scroll.ScrollToTop()
 }
 $Nav.Add_SelectionChanged({Switch-Page})
 $Nav.SelectedIndex=0
 Switch-Page
+function Find-Ratio($items,[int]$x,[int]$y){
+    $best=0
+    $result=''
+    foreach($mode in $items){
+        if($mode -match '^([0-9]+)x([0-9]+)$'){
+            $mw=[int]$Matches[1]; $mh=[int]$Matches[2]
+            if($mw -ge 640 -and $mh -ge 480 -and $mw*$y -eq $mh*$x -and $mw -gt $best){
+                $best=$mw
+                $result=$mode
+            }
+        }
+    }
+    return $result
+}
+function Choose-Ratio($x,$y){
+    if(Running){return}
+    if(!$script:d){Notice 'Check profile first.';return}
+    $nativeMode="$($script:d[0])x$($script:d[1])"
+    $choice=Find-Ratio ($Modes.ItemsSource -ne $nativeMode) $x $y
+    if(!$choice){Notice "No smaller $x : $y mode listed. Check profile or choose Custom.";return}
+    $Modes.Text=$choice
+    Update-Options
+    [void](Validate-Profile)
+}
+$Wide.Add_Click({Choose-Ratio 16 9})
+$Classic.Add_Click({Choose-Ratio 4 3})
+$SquareMode.Add_Click({Choose-Ratio 5 4})
 $Edit.Add_Click({$Nav.SelectedIndex=1})
 $Back.Add_Click({$Nav.SelectedIndex=0})
 $Dismiss.Add_Click({$Nav.SelectedIndex=0})
 $script:raw=''
+$script:sampleClock=$null
 function Render-Activity {
     $Feed.Document.Blocks.Clear()
     foreach($line in ($script:raw -split '\r?\n')){
@@ -75,7 +96,7 @@ function Render-Activity {
         $row=[Windows.Documents.Paragraph]::new([Windows.Documents.Run]::new($line))
         $row.Margin='6,3,6,3'
         if($bad){$row.Foreground='#FFC489'}
-        elseif($line -match 'verified|Recovery complete|Profile passed'){$row.Foreground='#70E6CB'}
+        elseif($line -match 'verified|Recovery complete|Profile passed'){$row.Foreground='#FFC528'}
         $Feed.Document.Blocks.Add($row)
     }
     $Feed.ScrollToEnd()
@@ -108,6 +129,7 @@ function Profile-Key {
     try {return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($value)))} finally {$hash.Dispose()}
 }
 $script:approved=''
+$script:lightMode=$true
 $script:useTray=$false
 $script:hideLogin=$false
 if(!$SmokeTest){
@@ -117,6 +139,7 @@ if(!$SmokeTest){
     try {
         if(Test-Path $uiFile){
             $prefs=Get-Content $uiFile -Raw | ConvertFrom-Json
+            if($prefs.eco -is [bool]){$script:lightMode=$prefs.eco}
             if($prefs.approved -is [string]){$script:approved=$prefs.approved}
             $script:useTray=($prefs.tray -eq $true)
             $script:hideLogin=($prefs.hidden -eq $true)
@@ -124,6 +147,7 @@ if(!$SmokeTest){
     }catch{Log 'Window preferences unreadable.'}
     $Login.IsChecked=Test-Path $link
 }
+$Eco.IsChecked=$script:lightMode
 $MinTray.IsChecked=$script:useTray
 $HiddenStart.IsChecked=$script:hideLogin
 $AutoWatch.IsChecked=[bool]$script:approved
@@ -150,10 +174,11 @@ $ApplyPrefs.Add_Click({
         }elseif(Test-Path $link){Remove-Item -LiteralPath $link}
         $script:useTray=[bool]$MinTray.IsChecked
         $script:hideLogin=[bool]$HiddenStart.IsChecked
-        @{tray=$script:useTray;hidden=$script:hideLogin;approved=$approval}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
+        $script:lightMode=[bool]$Eco.IsChecked
+        @{eco=$script:lightMode;tray=$script:useTray;hidden=$script:hideLogin;approved=$approval}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
         $script:approved=$approval
         $Hint.Text='Window settings saved.'
-        $Hint.Foreground='#70E6CB'
+        $Hint.Foreground='#FFC528'
     }catch{Notice "Settings failed. $_"}
 })
 $tray.Text='StretchPilot | Click to open'
@@ -203,7 +228,7 @@ $Copy.Add_Click({
 function Running { return ($null -ne $script:worker -and !$script:worker.HasExited) }
 function Notice([string]$message){
     $Hint.Text=$message
-    if ($message -like 'Profile passed*') { $Hint.Foreground='#70E6CB' }
+    if ($message -like 'Profile passed*') { $Hint.Foreground='#FFC528' }
     else { $Hint.Foreground='#FFD698' }
     Log $message
 }
@@ -221,7 +246,7 @@ function Validate-Profile {
         $choice=$Modes.Text.Trim().ToLowerInvariant() -replace '\s',''
         $Modes.ItemsSource=@([StretchV51FocusDisplay]::Modes() | Sort-Object -Unique)
         $Modes.Text=$choice
-        if(!$choice){$Hint.Text="Choose a resolution, then click Check profile.";$Hint.Foreground="#CED8EF";return $false}
+        if(!$choice){$Hint.Text="Choose a resolution, then click Check profile.";$Hint.Foreground="#D8D4CA";return $false}
         if($choice -notmatch '^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$'){Notice 'Pick a game resolution or type width x height without spaces.';return $false}
         $script:w=[int]$Matches[1]
         $script:h=[int]$Matches[2]
@@ -236,7 +261,9 @@ function Validate-Profile {
 }
 function Launch-Engine($options){
     $script:worker=Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -File `"$folder\Engine.ps1`" $options"
-    $Hint.Foreground='#CED8EF'
+    $Hint.Foreground='#D8D4CA'
+    foreach($item in $Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
+    $StopBtn.IsEnabled=$true
     $Hint.Text='Starting display service. Check Activity for confirmation.'
 }
 $Check.Add_Click({[void](Validate-Profile)})
@@ -246,7 +273,8 @@ $Start.Add_Click({
         if(!$Consent.IsChecked){Notice 'Monitor access is required for this preview. Leave unchecked for diagnostics only.';return}
         $b=if($Bright.IsChecked){[int]$Light.Value}else{-1}
         Save-Options
-        Launch-Engine "-AllowPanel -BaseW $($d[0]) -BaseH $($d[1]) -GameW $w -GameH $h -GameBrightness $b"
+        $detect=if($script:lightMode){'-EventOnly'}else{''}
+        Launch-Engine "$detect -AllowPanel -BaseW $($d[0]) -BaseH $($d[1]) -GameW $w -GameH $h -GameBrightness $b"
     }catch{Notice "Start failed. $_"}
 })
 $StopBtn.Add_Click({
@@ -261,10 +289,42 @@ $StopBtn.Add_Click({
         else{Notice 'No saved session needs recovery.'}
     }catch{Notice 'Service is starting or finishing. Retry in a few seconds.'}
 })
+function Read-Resources {
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try {
+        $cpu=$self.TotalProcessorTime.TotalSeconds
+        $bytes=$self.PrivateMemorySize64
+        $idKey=0
+        if(Running){
+            $worker.Refresh()
+            $cpu+=$worker.TotalProcessorTime.TotalSeconds
+            $bytes+=$worker.PrivateMemorySize64
+            $idKey=$worker.Id
+        }
+        return @{seconds=$cpu;memory=$bytes;workerId=$idKey}
+    } finally {$self.Dispose()}
+}
+$Measure.Add_Click({
+    try {
+        $script:baseline=Read-Resources
+        $script:sampleClock=[Diagnostics.Stopwatch]::StartNew()
+        $Measure.IsEnabled=$false
+        $Result.Text='Sampling... You can minimize now.'
+    } catch {$Result.Text='Close or start the watcher, then retry.'}
+})
+function Complete-Sample {
+    try {
+        $end=Read-Resources
+        if($end.workerId -ne $script:baseline.workerId){throw 'Worker changed'}
+        $percent=100*($end.seconds-$script:baseline.seconds)/$script:sampleClock.Elapsed.TotalSeconds/[Environment]::ProcessorCount
+        $Result.Text=('Avg CPU {0:N2}%   /   Private memory now {1:N1} MiB' -f $percent,($end.memory/1MB))
+    } catch {$Result.Text='Session changed. Try again.'}
+    finally {$script:sampleClock=$null;$Measure.IsEnabled=$true}
+}
 function Show-Recovery {$Nav.SelectedIndex=3}
 function Update-Options {
     $Target.Text=if($Modes.Text){"Game profile   /   $($Modes.Text)"}else{'Select a game resolution in Profile'}
-    $Start.IsEnabled=$Consent.IsChecked -and !(Running) -and !(Test-Path $StateFile)
+    $Start.IsEnabled=$Consent.IsChecked -and !(Running) -and ![IO.File]::Exists($StateFile)
     $Light.IsHitTestVisible=!(Running)
     $Light.Focusable=!(Running)
     $Level.Text=if($Bright.IsChecked){"$([int]$Light.Value)%"}else{'Off'}
@@ -273,32 +333,36 @@ $Bright.Add_Click({Update-Options})
 $Light.Add_ValueChanged({Update-Options})
 $Consent.Add_Click({Update-Options})
 $Modes.AddHandler([Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent,[Windows.Controls.TextChangedEventHandler]{
-    $Hint.Foreground='#CED8EF'
+    $Hint.Foreground='#D8D4CA'
     $Hint.Text='Click Check profile to verify the selected mode.'
 })
 Update-Options
 $timer=New-Object Windows.Threading.DispatcherTimer
 $timer.Interval=[TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({
+    if($script:sampleClock -and $script:sampleClock.Elapsed.TotalSeconds -ge 30){Complete-Sample}
     if($showSignal.WaitOne(0)){Show-Dashboard}
     $busy=Running
-    foreach($control in $Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
+    if(!$view.IsVisible -or $view.WindowState -eq 'Minimized'){
+        if($busy -or $null -eq $script:worker){return}
+    }
+    foreach($control in $Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
     $Status.Text=if($busy){'SERVICE ACTIVE'}elseif(Test-Path $StateFile){'RECOVERY PENDING'}else{'STANDBY'}
     $StopBtn.IsEnabled=$busy -or (Test-Path $StateFile)
     Update-Options
     try {
-        $stamp=(Get-Item $LogFile).LastWriteTimeUtc
-        if($stamp -ne $script:lastStamp){
+        $stamp=[IO.File]::GetLastWriteTimeUtc($LogFile)
+        if($stamp -ne $script:lastStamp -and [IO.File]::Exists($LogFile)){
             $lines=Get-Content $LogFile -Tail 80
             $script:raw=$lines -join [Environment]::NewLine
-            Render-Activity
+            if($Nav.SelectedIndex -eq 2){Render-Activity}
             $Latest.Text=($lines | Select-Object -Last 1) -replace '^.{25}',''
             $script:lastStamp=$stamp
             if($busy){$Hint.Text='Service running. Press Play in Riot Client. See Activity for session details.'}
             if($busy -and ($script:raw -split 'watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop watching and open Recovery.'}
         }
     }catch{}
-    $tray.Text="StretchPilot | $($Status.Text)"
+    if($tray.Text -ne "StretchPilot | $($Status.Text)"){$tray.Text="StretchPilot | $($Status.Text)"}
     if(!$busy -and $null -ne $script:worker){
         if(!$view.IsVisible){Show-Dashboard}
         $Hint.Text='Service stopped. Check Activity for errors or recovery details.'
@@ -308,6 +372,12 @@ $timer.Add_Tick({
 $view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restore before closing, or minimize to keep watching.'}})
 try {
     if($SmokeTest){
+        if((Read-Resources).memory -le 0){throw 'Resource counters unavailable'}
+        $samples=@('1280x960','1280x1024','1440x1080','1920x1080')
+        if((Find-Ratio $samples 4 3) -ne '1440x1080'){throw '4:3 preset failed'}
+        if((Find-Ratio $samples 5 4) -ne '1280x1024'){throw '5:4 preset failed'}
+        if((Find-Ratio $samples 16 9) -ne '1920x1080'){throw '16:9 preset failed'}
+        if(Find-Ratio $samples 21 9){throw 'Unsupported preset selected'}
         if(!(Test-LateRetry $false $false $false 55 3 3)){throw 'Late reset missed'}
         if(Test-LateRetry $false $true $false 60 3 3){throw 'Repeat retry allowed'}
         if(Test-LateRetry $false $false $false 91 3 3){throw 'Retry after deadline'}

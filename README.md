@@ -1,8 +1,17 @@
-# StretchPilot · 0.1.0-alpha.4
+# StretchPilot · 0.1.0-alpha.5
 
 A portable, experimental Windows dashboard for one internal laptop display and VALORANT. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
 
-## Alpha 4 setup
+## Alpha 5 resource settings
+
+Build.cmd now compiles DisplayBridge.dll and the launcher together. Keep the DLL beside the EXE. The interface uses local WPF controls, static vector shapes and system fonts. The PowerShell dashboard and watcher remain separate. Startup still uses the normal Windows elevation prompt.
+
+- Display presets pick the largest available smaller mode matching the requested aspect ratio. Custom opens Profile. Check the result before selecting Watch.
+- Lightweight detection defaults on. It uses Windows process events instead of frequent process scans. If an event is late or missed, stop watching, disable Lightweight detection in Settings, apply and restart watching before the next game launch.
+- To compare, keep Riot open, watch without launching the game, select Measure 30 seconds under Settings and hide the window. Reopen after 35 seconds. Repeat under the same conditions with lightweight detection disabled. CPU is process time divided by elapsed time and logical CPU count. Memory is the end sample of private bytes. Both include only the dashboard and its active watcher. These are local readings, not FPS or total system impact.
+- The hidden dashboard checks the reopen signal and worker exit once per second. It skips refreshing logs and controls. Activity paragraphs are created only on the Activity page.
+
+## Alpha 5 setup
 
 Exit every previous watcher. Choose either StretchPilot-Setup.exe for a Start menu entry and Windows uninstall support, or the portable ZIP. The build is unsigned. Review source and verify the corresponding SHA256.txt before running. The installer uses Inno Setup 6. Windows CI builds the launcher and tests a silent install and uninstall. PowerShell remains required.
 
@@ -18,13 +27,13 @@ Save work. Close the game. Disconnect extra displays and virtual screens. Set th
 
 1. Extract all files together. Use StretchPilot.exe from a Windows build. From source, run Build.cmd on x64 Windows to compile it or right-click StretchPilot.cmd and run as administrator. Keep any console open.
 2. Pick a smaller resolution or type e.g. 1440x1080. Check profile tests Windows support without switching modes. The refresh rate and colour depth follow the desktop.
-3. Optional brightness uses the internal WMI interface. Leave it unchecked to preserve brightness. Save profile remembers resolution and brightness locally. Start watching also saves these settings. Monitor permission resets unless explicitly remembered.
-4. Live mode temporarily disables the verified internal monitor device. This can blank the screen or interrupt brightness controls. Only opt in on compatible hardware. Start watching and wait for the watcher started event. Minimize to the taskbar or choose Hide in tray. Click the mint tray icon or launch the app again to reopen. Right-click for stop and exit controls. Riot Client alone does not activate the profile.
+3. Optional brightness uses the internal WMI interface. Leave it unchecked to preserve brightness. Save profile remembers resolution and brightness locally. Watch also saves these settings. Monitor permission resets unless explicitly remembered.
+4. Live mode temporarily disables the verified internal monitor device. This can blank the screen or interrupt brightness controls. Only opt in on compatible hardware. Watch and wait for the watcher started event. Minimize to the taskbar or choose Hide in tray. Click the mint tray icon or launch the app again to reopen. Right-click for stop and exit controls. Riot Client alone does not activate the profile.
 5. Exit the game and wait for Recovery complete. The watcher stays ready. Stop and restore before closing. To revert to an older watcher, close this app after recovery before resuming the previous task.
 
 ## Dashboard guide
 
-Use Profile to set a resolution and save brightness. Return to Dashboard to grant session permission. The desktop reading is sampled at profile check. A new driver version detected on startup is logged locally. Activity colours warnings amber and successful checks mint. Its filter only affects the display. Copy safe summary counts the last 80 events. Logs rotate at dashboard launch at 1 MiB.
+Use Profile to set a resolution and save brightness. Return to Display to grant session permission. The desktop reading is sampled at profile check. A new driver version detected on startup is logged locally. Activity colours warnings amber and successful checks mint. Its filter only affects the display. Copy safe summary counts the last 80 events. Logs rotate at dashboard launch at 1 MiB.
 
 Settings can redirect minimize to the tray. Open at sign-in creates a current-user Startup shortcut to the compiled launcher. Use a trusted, stable folder. Elevation still requires Windows approval and may be blocked at sign-in. Watching at launch requires separate consent. Start in tray applies only to this shortcut. No elevated scheduled task is installed. Use Apply settings to persist. Keep only one preview running at once. Profiles and recovery data are shared with Alpha 2.1.
 
@@ -37,11 +46,11 @@ Settings can redirect minimize to the tray. Open at sign-in creates a current-us
 
 ## Internals and privacy
 
-Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. An isolated worker watches process events and polls while Riot is active. Before changes it verifies the internal display route, tests the mode and saves a recovery journal. It attempts brightness before disabling the monitor, tolerates known loading modes for 30 seconds, handles focus changes and retries restoration. No telemetry. Local files under %LOCALAPPDATA%\StretchPilot include target.txt, preferences.json, window.json, driver-state.txt, activity.log, activity.log.old and potentially recovery.json. Logs can contain paths and device details. Never upload raw logs, journals, exports or screenshots. Copy safe summary copies only counts for six predefined events from the displayed log. Review before posting. Disable sign-in in Settings before moving or uninstalling. If needed remove only the StretchPilot.lnk shortcut in shell:startup. After successful restoration and exit remove the app folder and local data to uninstall.
+Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. An isolated worker watches process events and optionally polls while Riot is active. Before changes it verifies the internal display route, tests the mode and saves a recovery journal. It attempts brightness before disabling the monitor, tolerates known loading modes for 30 seconds, handles focus changes and retries restoration. No telemetry. Local files under %LOCALAPPDATA%\StretchPilot include target.txt, preferences.json, window.json, driver-state.txt, activity.log, activity.log.old and potentially recovery.json. Logs can contain paths and device details. Never upload raw logs, journals, exports or screenshots. Copy safe summary copies only counts for six predefined events from the displayed log. Review before posting. Disable sign-in in Settings before moving or uninstalling. If needed remove only the StretchPilot.lnk shortcut in shell:startup. After successful restoration and exit remove the app folder and local data to uninstall.
 
 ## Release checks
 
-Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.4 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.5 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
 
 ## Startup recovery
 After the initial grace window, three consecutive foreground native-mode samples can trigger one additional resolution-only retry within 90 seconds. Monitor and brightness are untouched by the retry. Persistent mismatches still restore the desktop. The Windows smoke test checks six eligibility cases without switching display modes.

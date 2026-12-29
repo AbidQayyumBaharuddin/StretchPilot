@@ -1,7 +1,7 @@
 [Setup]
 AppId=StretchPilotPreview
 AppName=StretchPilot Preview
-AppVersion=0.1.0-alpha.4
+AppVersion=0.1.0-alpha.5
 DefaultDirName={autopf}\StretchPilot
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -16,6 +16,7 @@ AppMutex=Local\StretchPilotDashboard,Local\ValorantStretchV2
 CloseApplications=no
 WizardStyle=modern
 [Files]
+Source: "DisplayBridge.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "StretchPilot.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Pilot.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Dashboard.ps1"; DestDir: "{app}"; Flags: ignoreversion
