@@ -1,8 +1,8 @@
 name: Windows preview
 on:
   push:
-    branches: [main]
-    tags: ['v0.1.0-alpha.2.1']
+    branches: [main, alpha3]
+    tags: ['v0.1.0-alpha.3']
   workflow_dispatch:
 permissions:
   contents: write
@@ -29,15 +29,15 @@ jobs:
           .\Build.cmd
           if ($LASTEXITCODE) {throw 'Launcher compilation failed'}
           & .\Dashboard.ps1 -SmokeTest
-          Compress-Archive -Path StretchPilot.exe,Dashboard.ps1,Engine.ps1,View.xaml,StretchPilot.cmd,LICENSE,README.md,RELEASE.md -DestinationPath StretchPilot.zip
+          Compress-Archive -Path StretchPilot.exe,Pilot.ico,Dashboard.ps1,Engine.ps1,View.xaml,StretchPilot.cmd,LICENSE,README.md,RELEASE.md -DestinationPath StretchPilot.zip
           (Get-FileHash StretchPilot.zip).Hash | Set-Content SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-alpha2
+          name: StretchPilot-alpha3
           path: |
             StretchPilot.zip
             SHA256.txt
-      - if: github.ref == 'refs/tags/v0.1.0-alpha.2.1'
+      - if: github.ref == 'refs/tags/v0.1.0-alpha.3'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create v0.1.0-alpha.2.1 StretchPilot.zip SHA256.txt --verify-tag --draft --prerelease --notes-file RELEASE.md
+        run: gh release create v0.1.0-alpha.3 StretchPilot.zip SHA256.txt --verify-tag --draft --prerelease --notes-file RELEASE.md

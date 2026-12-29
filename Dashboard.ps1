@@ -1,11 +1,14 @@
 #Requires -RunAsAdministrator
-param([switch]$SmokeTest)
+param([switch]$SmokeTest,[switch]$LoginLaunch)
 Add-Type -AssemblyName PresentationFramework
 $folder = $PSScriptRoot
 . "$folder\Engine.ps1" -Inspect
 $view = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText("$folder\View.xaml"))
-foreach ($n in 'Status','Desktop','Modes','Bright','Level','Light','Consent','Start','Check','StopBtn','HelpBtn','Hint','Feed','Save','Copy','TrayBtn','Recovery','Dismiss'){
-    Set-Variable -Name $n -Value $view.FindName($n)
+foreach ($n in 'TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+    $controlRef=$view.FindName($n)
+    if(!$controlRef){throw "Missing control $n"}
+    Set-Variable -Name $n -Value $controlRef
+
 }
 $targetFile = Join-Path $Root 'target.txt'
 $worker = $null
@@ -25,14 +28,95 @@ if(!$created){
 $showSignal=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$showName)
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $tray=New-Object System.Windows.Forms.NotifyIcon
-$tray.Icon=[Drawing.SystemIcons]::Information
+$iconPath=Join-Path $folder 'Pilot.ico'
+$tray.Icon=[Drawing.Icon]::new($iconPath,32,32)
+$view.Icon=[Windows.Media.Imaging.BitmapFrame]::Create([uri]$iconPath)
+$uiFile=Join-Path $Root 'window.json'
+$link=Join-Path ([Environment]::GetFolderPath('Startup')) 'StretchPilot.lnk'
+$exe=Join-Path $folder 'StretchPilot.exe'
+$pages=@($HomePanel,$ProfilePage,$ActivityPage,$Recovery,$SettingsPage,$AboutPage)
+function Switch-Page {
+    for($i=0;$i -lt $pages.Count;$i++){
+        $pages[$i].Visibility=if($i -eq $Nav.SelectedIndex){'Visible'}else{'Collapsed'}
+    }
+    $TitleText.Text=([string]$Nav.SelectedItem.Content).Substring(2).Trim()
+    $Scroll.ScrollToTop()
+}
+$Nav.Add_SelectionChanged({Switch-Page})
+$Nav.SelectedIndex=0
+Switch-Page
+$Edit.Add_Click({$Nav.SelectedIndex=1})
+$Back.Add_Click({$Nav.SelectedIndex=0})
+$Dismiss.Add_Click({$Nav.SelectedIndex=0})
+$script:raw=''
+function Render-Activity {
+    $Feed.Document.Blocks.Clear()
+    foreach($line in ($script:raw -split '\r?\n')){
+        if(!$line){continue}
+        $bad=$line -match 'error|aborted|failed|unavailable|mismatch|incomplete|pending|unsupported'
+        if($Warnings.IsChecked -and !$bad){continue}
+        $row=[Windows.Documents.Paragraph]::new([Windows.Documents.Run]::new($line))
+        $row.Margin='6,3,6,3'
+        if($bad){$row.Foreground='#FFC489'}
+        elseif($line -match 'verified|Recovery complete|Profile passed'){$row.Foreground='#70E6CB'}
+        $Feed.Document.Blocks.Add($row)
+    }
+    $Feed.ScrollToEnd()
+}
+$Warnings.Add_Click({Render-Activity})
+$script:useTray=$false
+$script:hideLogin=$false
+if(!$SmokeTest){
+    if((Test-Path $LogFile) -and (Get-Item $LogFile).Length -ge 1MB){
+        try {Move-Item -LiteralPath $LogFile -Destination "$LogFile.old" -Force}catch{}
+    }
+    try {
+        if(Test-Path $uiFile){
+            $prefs=Get-Content $uiFile -Raw | ConvertFrom-Json
+            $script:useTray=($prefs.tray -eq $true)
+            $script:hideLogin=($prefs.hidden -eq $true)
+        }
+    }catch{Log 'Window preferences unreadable.'}
+    $Login.IsChecked=Test-Path $link
+}
+$MinTray.IsChecked=$script:useTray
+$HiddenStart.IsChecked=$script:hideLogin
+$ApplyPrefs.Add_Click({
+    try {
+        $shell=New-Object -ComObject WScript.Shell
+        $shortcut=$shell.CreateShortcut($link)
+        if((Test-Path $link) -and ($shortcut.Description -ne 'StretchPilot dashboard startup')){throw 'Existing shortcut belongs to another installation.'}
+        if($Login.IsChecked){
+            if(!(Test-Path $exe)){throw 'Build the launcher first or use the Windows artifact.'}
+            $shortcut.TargetPath=$exe
+            $shortcut.Description='StretchPilot dashboard startup'
+            $shortcut.Arguments='--login'
+            $shortcut.WorkingDirectory=$folder
+            $shortcut.Save()
+        }elseif(Test-Path $link){Remove-Item -LiteralPath $link}
+        $script:useTray=[bool]$MinTray.IsChecked
+        $script:hideLogin=[bool]$HiddenStart.IsChecked
+        @{tray=$script:useTray;hidden=$script:hideLogin}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
+        $Hint.Text='Window settings saved.'
+        $Hint.Foreground='#70E6CB'
+    }catch{Notice "Settings failed. $_"}
+})
 $tray.Text='StretchPilot | Click to open'
 function Show-Dashboard {
     $view.Show()
     $view.WindowState='Normal'
     [void]$view.Activate()
 }
-$tray.Add_Click({Show-Dashboard})
+$tray.Add_MouseClick({if($_.Button -eq 'Left'){Show-Dashboard}})
+$menu=New-Object Windows.Forms.ContextMenuStrip
+$openItem=$menu.Items.Add('Open StretchPilot')
+$openItem.Add_Click({Show-Dashboard})
+$restoreItem=$menu.Items.Add('Stop and restore')
+$restoreItem.Add_Click({Show-Dashboard; if($StopBtn.IsEnabled){$StopBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))}})
+$quitItem=$menu.Items.Add('Exit')
+$quitItem.Add_Click({Show-Dashboard;$view.Close()})
+$tray.ContextMenuStrip=$menu
+$view.Add_StateChanged({if($script:useTray -and $view.WindowState -eq 'Minimized'){Hide-Dashboard}})
 function Hide-Dashboard {
     $tray.Visible=$true
     $view.Hide()
@@ -52,9 +136,9 @@ $Save.Add_Click({
 })
 $Copy.Add_Click({
     try {
-        $summary=@('StretchPilot alpha 2','Recent activity (no raw logs)')
+        $summary=@('StretchPilot alpha 3','Recent activity (no raw logs)')
         foreach($test in 'preflight failed','Stretch verified','Game unfocused','Recovery complete','Recovery incomplete','Session skipped/aborted'){
-            $count=@($Feed.Text -split "\n" | Where-Object {$_ -match $test}).Count
+            $count=@($script:raw -split "\n" | Where-Object {$_ -match $test}).Count
             $summary+="$test = $count"
         }
         [Windows.Clipboard]::SetText(($summary -join [Environment]::NewLine))
@@ -87,7 +171,7 @@ function Validate-Profile {
         $script:h=[int]$Matches[2]
         if($w -lt 640 -or $h -lt 480 -or $w -gt $d[0] -or $h -gt $d[1] -or ($w -eq $d[0] -and $h -eq $d[1])){Notice 'Choose a smaller mode of at least 640x480.';return $false}
         if([StretchV51FocusDisplay]::Change($w,$h,$d[2],$d[3],$true) -ne 0){
-            Notice "$choice unavailable at $($d[2]) Hz. See SRE help or choose another mode. Display unchanged."
+            Notice "$choice unavailable at $($d[2]) Hz. See Recovery or choose another mode. Display unchanged."
             return $false
         }
         Notice "Profile passed. Windows supports $choice at $($d[2]) Hz."
@@ -121,14 +205,9 @@ $StopBtn.Add_Click({
         else{Notice 'No saved session needs recovery.'}
     }catch{Notice 'Service is starting or finishing. Retry in a few seconds.'}
 })
-function Show-Recovery {
-    $Recovery.Visibility='Visible'
-    $view.UpdateLayout()
-    $Recovery.BringIntoView()
-}
-$HelpBtn.Add_Click({Show-Recovery})
-$Dismiss.Add_Click({$Recovery.Visibility='Collapsed'})
+function Show-Recovery {$Nav.SelectedIndex=3}
 function Update-Options {
+    $Target.Text=if($Modes.Text){"Game profile   /   $($Modes.Text)"}else{'Select a game resolution in Profile'}
     $Start.IsEnabled=$Consent.IsChecked -and !(Running) -and !(Test-Path $StateFile)
     $Light.IsHitTestVisible=!(Running)
     $Light.Focusable=!(Running)
@@ -155,11 +234,12 @@ $timer.Add_Tick({
         $stamp=(Get-Item $LogFile).LastWriteTimeUtc
         if($stamp -ne $script:lastStamp){
             $lines=Get-Content $LogFile -Tail 80
-            $Feed.Text=$lines -join [Environment]::NewLine
-            $Feed.ScrollToEnd()
+            $script:raw=$lines -join [Environment]::NewLine
+            Render-Activity
+            $Latest.Text=($lines | Select-Object -Last 1) -replace '^.{25}',''
             $script:lastStamp=$stamp
             if($busy){$Hint.Text='Service running. Press Play in Riot Client. See Activity for session details.'}
-            if($busy -and ($Feed.Text -split 'watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop watching and open Recovery.'}
+            if($busy -and ($script:raw -split 'watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop watching and open Recovery.'}
         }
     }catch{}
     $tray.Text="StretchPilot | $($Status.Text)"
@@ -178,6 +258,13 @@ try {
         $Bright.IsChecked=$true
         Update-Options
         if($Level.Text -ne '75%'){throw 'Brightness display failed'}
+        foreach($index in 0..5){
+            $Nav.SelectedIndex=$index
+            if($pages[$index].Visibility -ne 'Visible'){throw 'Navigation failed'}
+        }
+        $script:raw="Profile passed`npreflight failed"
+        Render-Activity
+        if($Feed.Document.Blocks.Count -ne 2){throw 'Activity rendering failed'}
         Show-Recovery
         if($Recovery.Visibility -ne 'Visible'){throw 'Recovery panel failed'}
         return
@@ -191,15 +278,28 @@ try {
             $Bright.IsChecked=$pref.brightness
         } catch {Log 'Saved profile unreadable. Select settings again.'}
     } elseif(Test-Path $targetFile){$Modes.Text=Get-Content $targetFile -First 1}
-    [void](Validate-Profile)
+    $passed=Validate-Profile
+    try {
+        $driverFile=Join-Path $Root 'driver-state.txt'
+        $drivers=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution} | ForEach-Object {$_.DriverVersion} | Sort-Object)
+        if($drivers.Count){
+            $version=$drivers -join ','
+            if((Test-Path $driverFile) -and (Get-Content $driverFile -First 1) -ne $version){
+                Log 'Display driver version changed. Check the saved profile and review Recovery if missing.'
+                if(!$passed){$Nav.SelectedIndex=3}
+            }
+            Set-Content -LiteralPath $driverFile -Value $version
+        }
+    }catch{Log 'Display driver comparison unavailable.'}
     Update-Options
     $timer.Start()
     $tray.Visible=$true
-    $view.Show()
+    if(!$LoginLaunch -or !$script:hideLogin -or (Test-Path $StateFile)){$view.Show()}
     [Windows.Threading.Dispatcher]::PushFrame($frame)
 } finally {
     $timer.Stop()
     $tray.Visible=$false
+    $menu.Dispose()
     $tray.Dispose()
     $showSignal.Dispose()
     $guard.ReleaseMutex()

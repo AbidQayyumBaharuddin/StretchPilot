@@ -1,4 +1,4 @@
-# StretchPilot · 0.1.0-alpha.2.1
+# StretchPilot · 0.1.0-alpha.3
 
 A portable, experimental Windows dashboard for one internal laptop display and VALORANT. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
 
@@ -9,8 +9,14 @@ Save work. Close the game. Disconnect extra displays and virtual screens. Set th
 1. Extract all files together. Use StretchPilot.exe from a Windows build. From source, run Build.cmd on x64 Windows to compile it or right-click StretchPilot.cmd and run as administrator. Keep any console open.
 2. Pick a smaller resolution or type e.g. 1440x1080. Check profile tests Windows support without switching modes. The refresh rate and colour depth follow the desktop.
 3. Optional brightness uses the internal WMI interface. Leave it unchecked to preserve brightness. Save profile remembers resolution and brightness locally. Start watching also saves these settings. Monitor permission resets each time.
-4. Live mode temporarily disables the verified internal monitor device. This can blank the screen or interrupt brightness controls. Only opt in on compatible hardware. Start watching and wait for the watcher started event. Minimize to the taskbar or choose Hide in tray. Click the blue information icon or launch the app again to reopen. Riot Client alone does not activate the profile.
+4. Live mode temporarily disables the verified internal monitor device. This can blank the screen or interrupt brightness controls. Only opt in on compatible hardware. Start watching and wait for the watcher started event. Minimize to the taskbar or choose Hide in tray. Click the mint tray icon or launch the app again to reopen. Right-click for stop and exit controls. Riot Client alone does not activate the profile.
 5. Exit the game and wait for Recovery complete. The watcher stays ready. Stop and restore before closing. To revert to an older watcher, close this app after recovery before resuming the previous task.
+
+## Dashboard guide
+
+Use Profile to set a resolution and save brightness. Return to Dashboard to grant session permission. The desktop reading is sampled at profile check. A new driver version detected on startup is logged locally. Activity colours warnings amber and successful checks mint. Its filter only affects the display. Copy safe summary counts the last 80 events. Logs rotate at dashboard launch at 1 MiB.
+
+Settings can redirect minimize to the tray. Open at sign-in creates a current-user Startup shortcut to the compiled launcher. Use a trusted, stable folder. Elevation still requires Windows approval and may be blocked at sign-in. It never starts monitoring automatically. Start in tray applies only to this shortcut. No elevated scheduled task is installed. Use Apply settings to persist. Keep only one preview running at once. Profiles and recovery data are shared with Alpha 2.1.
 
 ## Recovery
 
@@ -21,8 +27,8 @@ Save work. Close the game. Disconnect extra displays and virtual screens. Set th
 
 ## Internals and privacy
 
-Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. An isolated worker watches process events and polls while Riot is active. Before changes it verifies the internal display route, tests the mode and saves a recovery journal. It attempts brightness before disabling the monitor, tolerates known loading modes for 30 seconds, handles focus changes and retries restoration. No telemetry. Local files under %LOCALAPPDATA%\StretchPilot include target.txt, preferences.json, activity.log and potentially recovery.json. Logs can contain paths and device details. Never upload raw logs, journals, exports or screenshots. Copy safe summary copies only counts for six predefined events from the displayed log. Review before posting. After successful restoration and exit remove the app folder and local data to uninstall.
+Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. An isolated worker watches process events and polls while Riot is active. Before changes it verifies the internal display route, tests the mode and saves a recovery journal. It attempts brightness before disabling the monitor, tolerates known loading modes for 30 seconds, handles focus changes and retries restoration. No telemetry. Local files under %LOCALAPPDATA%\StretchPilot include target.txt, preferences.json, window.json, driver-state.txt, activity.log, activity.log.old and potentially recovery.json. Logs can contain paths and device details. Never upload raw logs, journals, exports or screenshots. Copy safe summary copies only counts for six predefined events from the displayed log. Review before posting. Disable sign-in in Settings before moving or uninstalling. If needed remove only the StretchPilot.lnk shortcut in shell:startup. After successful restoration and exit remove the app folder and local data to uninstall.
 
 ## Release checks
 
-Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.2.1 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.3 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.

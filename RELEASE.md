@@ -1,11 +1,9 @@
-# StretchPilot 0.1.0-alpha.2.1
-Tray hotfix. Minimize keeps a taskbar button. Hide in tray keeps the dashboard alive. Click the tray icon or launch again to restore the window. Display engine unchanged.
-Preview for x64 Windows laptops. Test in practice mode before relying on it.
+# StretchPilot 0.1.0-alpha.3
+Windows x64 preview. Extract into a fresh folder. Exit previous versions first. This build still uses Windows PowerShell and an unsigned C# launcher.
 
-- Save resolution and brightness. Monitor permission resets on launch.
-- Minimize to the tray and click its icon to reopen.
-- Open Recovery for guided SRE repair. Driver settings remain under your control.
-- Copy a count-only activity summary for troubleshooting.
-- Use the optional Windows launcher or the existing command file.
+- Dashboard, Profile, Activity, Recovery, Settings and About pages
+- Custom icon, tray actions and optional sign-in shortcut
+- Local driver comparison, warning filter and log rotation
+- Unchanged Alpha 2.1 display engine and session permission
 
-Stop the previous watcher and exit before upgrading. Extract into a fresh directory. The launcher is unsigned and requires adjacent files and Windows PowerShell. Sign-in launch is not enabled. Keep the previous working build until recovery has been tested. See README for uninstall and recovery.
+Check profile before enabling monitoring. Test in practice mode. Check focus changes, two successive launches and restoration of the original display and brightness. Disable sign-in before deleting the app. Read README.md for recovery instructions and limitations.
