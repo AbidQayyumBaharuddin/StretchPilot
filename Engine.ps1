@@ -432,6 +432,10 @@ function Wait-ForGameExit {
 # Focus-aware active-session verification. Only the saved native desktop mode
 # is tolerated while the game is unfocused AND the exact panel is still disabled
 # on the original single-display route. No mode writes while out of the game.
+function Test-LateRetry($focusBreak,$lateRetryUsed,$startupPending,$seconds,$nativeSamples,$MismatchChecks) {
+    return (!$focusBreak -and !$lateRetryUsed -and !$startupPending -and $seconds -le 90 -and $nativeSamples -ge $MismatchChecks)
+}
+
 function Watch-Session($Target) {
     $saved = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
     $native = @($saved.mode)
@@ -450,6 +454,9 @@ function Watch-Session($Target) {
     # Only the two observed loading modes, on the same disabled panel and route,
     # qualify. A real route change, device problem or game exit is not exempt.
     $startup = [Diagnostics.Stopwatch]::StartNew()
+    $lateRetryUsed = $false
+    $verifyRetry = $false
+    $nativeSamples = 0
     $startupSeconds = 30
     $startupPending = $true
     $startupModeLogged = ''
@@ -467,6 +474,7 @@ function Watch-Session($Target) {
             $isTarget = (($actual -join ',') -eq ($Target -join ','))
             $isNative = (($actual -join ',') -eq ($native -join ','))
             $isLoading = (($actual -join ',') -eq ($loadingMode -join ','))
+            $nativeSamples = if ($isNative -and $problem -eq 22 -and [StretchV51FocusDisplay]::GameForeground($SessionId) -eq 1) { $nativeSamples + 1 } else { 0 }
             if ($startupPending) {
                 $inGrace = ($startup.Elapsed.TotalSeconds -lt $startupSeconds)
                 $knownStartupMismatch = ($problem -eq 22 -and -not $isTarget -and ($isNative -or $isLoading))
@@ -502,6 +510,8 @@ function Watch-Session($Target) {
                         Log "Startup recovery: one resolution-only reapply result: $r"
                         if ($r -ne 0) { throw "Startup recovery mode rejected ($r); restoring." }
                         $mismatches = 0
+                        $nativeSamples = 0
+                        $verifyRetry = $true
                         $resumeAttempted = $true
                         $check.Restart()
                         continue
@@ -509,6 +519,7 @@ function Watch-Session($Target) {
                 }
             }
             if ($isTarget -and $problem -eq 22) {
+                if ($verifyRetry) { Log 'Windows target mode verified after startup retry.'; $verifyRetry = $false }
                 if ($focusBreak) { Log 'Target mode verified again after focus change; stretch session retained.' }
                 elseif ($mismatches -gt 0) { Log 'Transient mismatch cleared; stretch retained.' }
                 $mismatches = 0; $focusBreak = $false; $resumeAttempted = $false; $returnLogged = $false
@@ -531,7 +542,8 @@ function Watch-Session($Target) {
                     if ($mismatches -ge $MismatchChecks) {
                         # At most one guarded resolution-only retry per unresolved focus break.
                         # Never toggle the monitor or brightness, or repeatedly fight fullscreen.
-                        if ($focusBreak -and -not $resumeAttempted -and $isNative -and $problem -eq 22 -and $foreground -eq 1) {
+                        $lateRetry = Test-LateRetry $focusBreak $lateRetryUsed $startupPending $startup.Elapsed.TotalSeconds $nativeSamples $MismatchChecks
+                        if ((($focusBreak -and !$resumeAttempted) -or $lateRetry) -and $isNative -and $problem -eq 22 -and $foreground -eq 1) {
                             Assert-Continue
                             if (-not (Test-Game)) { $gone = [Diagnostics.Stopwatch]::StartNew(); $check.Restart(); continue }
                             if ([StretchV51FocusDisplay]::ActivePanel($null) -ne $script:SessionRoute -or (Get-PanelProblem) -ne 22) { throw 'Display route or monitor state changed before focus recovery.' }
@@ -539,9 +551,16 @@ function Watch-Session($Target) {
                             $now = [StretchV51FocusDisplay]::Current()
                             if (($now -join ',') -eq ($Target -join ',')) { $mismatches = 0; $check.Restart(); continue }
                             if (($now -join ',') -ne ($native -join ',')) { throw 'Unexpected mode before focus recovery.' }
+                            Assert-Continue
+                            if (!(Test-Game) -or [StretchV51FocusDisplay]::GameForeground($SessionId) -ne 1) { $check.Restart(); continue }
+                            if ($lateRetry) {
+                                $lateRetryUsed = $true
+                                $verifyRetry = $true
+                                Log 'Late startup reset detected. Trying one final resolution change.'
+                            }
                             $resumeAttempted = $true
                             $r = [StretchV51FocusDisplay]::Change([int]$Target[0],[int]$Target[1],[int]$Target[2],[int]$Target[3],$false)
-                            Log "Focus return: one resolution-only reapply result: $r"
+                            Log "Guarded resolution reapply result: $r"
                             if ($r -ne 0) { throw "Focus recovery mode rejected ($r); restoring." }
                             $mismatches = 0
                         } else { throw 'Persistent display mode or monitor-state mismatch; restoring.' }

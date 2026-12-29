@@ -4,6 +4,23 @@ Add-Type -AssemblyName PresentationFramework
 $folder = $PSScriptRoot
 . "$folder\Engine.ps1" -Inspect
 $view = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText("$folder\View.xaml"))
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PilotCaption {
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(IntPtr handle, int id, ref int value, int size);
+}
+"@
+$view.Add_SourceInitialized({
+    try {
+        $handle=([Windows.Interop.WindowInteropHelper]::new($view)).Handle
+        [int]$dark=1
+        [int]$colour=0x1B1310
+        [void][PilotCaption]::DwmSetWindowAttribute($handle,20,[ref]$dark,4)
+        [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
+    } catch { Log 'System title bar retained.' }
+})
 foreach ($n in 'TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
@@ -251,6 +268,12 @@ $timer.Add_Tick({
 $view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restore before closing, or minimize to keep watching.'}})
 try {
     if($SmokeTest){
+        if(!(Test-LateRetry $false $false $false 55 3 3)){throw 'Late reset missed'}
+        if(Test-LateRetry $false $true $false 60 3 3){throw 'Repeat retry allowed'}
+        if(Test-LateRetry $false $false $false 91 3 3){throw 'Retry after deadline'}
+        if(Test-LateRetry $true $false $false 55 3 3){throw 'Focus break retry'}
+        if(Test-LateRetry $false $false $false 55 1 3){throw 'Transient mismatch retry'}
+        if(Test-LateRetry $false $false $true 15 3 3){throw 'Premature retry'}
         $Modes.Text='1440x1080'
         $Light.Value=75
         Update-Options

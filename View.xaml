@@ -1,4 +1,4 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 3" Width="800" Height="762" MinWidth="690" MinHeight="460" WindowStartupLocation="CenterScreen" Background="#10131B" Foreground="#F5F7FF" FontFamily="Segoe UI" FontSize="14">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 3.1" Width="800" Height="762" MinWidth="690" MinHeight="460" WindowStartupLocation="CenterScreen" Background="#10131B" Foreground="#F5F7FF" FontFamily="Segoe UI" FontSize="14">
 <Window.Resources>
 <Style TargetType="Button">
 <Setter Property="Background" Value="#30384D"/>
@@ -225,7 +225,7 @@
 <StackPanel Name="AboutPage" Visibility="Collapsed">
 <Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
 <StackPanel>
-<TextBlock FontWeight="SemiBold" Text="STRETCHPILOT    /    0.1.0-alpha.3" Foreground="#A3B8D9" FontSize="13"/>
+<TextBlock FontWeight="SemiBold" Text="STRETCHPILOT    /    0.1.0-alpha.3.1" Foreground="#A3B8D9" FontSize="13"/>
 <TextBlock Text="Open-source display profiles for VALORANT on Windows laptops. Supports one internal screen. This preview uses Windows PowerShell and a C# launcher." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
 <TextBlock Text="Apache License 2.0   &#183;   See LICENSE and README.md in the application folder." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
 </StackPanel>
