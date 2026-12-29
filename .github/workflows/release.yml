@@ -1,11 +1,11 @@
 name: Windows preview
 on:
   push:
-    branches: [main, alpha3, alpha5, alpha6, alpha7, alpha8, alpha81, alpha82, alpha9, alpha91, alpha10, alpha11]
-    tags: ['v0.1.0-alpha.11']
+    branches: [main, alpha3, alpha5, alpha6, alpha7, alpha8, alpha81, alpha82, alpha9, alpha91, alpha10, alpha11, rc1]
+    tags: ['v1.0.0-rc.1']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
   preview:
     runs-on: windows-latest
@@ -39,17 +39,38 @@ jobs:
           $dest=Join-Path $env:RUNNER_TEMP 'PilotTest'
           $result=Start-Process .\StretchPilot-Setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -Wait -PassThru
           if ($result.ExitCode -or !(Test-Path "$dest\StretchPilot.exe")) { throw 'Install test failed' }
+          foreach ($item in 'Dashboard.ps1','Engine.ps1','DisplayBridge.dll','StretchPilot.exe','Pilot.ico','View.xaml','README.md','RELEASE.md','LICENSE','StretchPilot.cmd') {
+            if ((Get-FileHash $item).Hash -ne (Get-FileHash (Join-Path $dest $item)).Hash) { throw "Installed file mismatch $item" }
+          }
+          & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -STA -File "$dest\Dashboard.ps1" -SmokeTest
+          if ($LASTEXITCODE) { throw 'Installed app smoke test failed' }
           $result=Start-Process "$dest\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
           if ($result.ExitCode -or (Test-Path "$dest\StretchPilot.exe")) { throw 'Uninstall test failed' }
+          if (Test-Path $dest) { if (Get-ChildItem $dest -Force) { throw 'Unexpected uninstall leftovers' } }
           Get-FileHash StretchPilot.zip,StretchPilot-Setup.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt -Encoding ASCII
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-alpha11
+          name: StretchPilot-rc1
           path: |
             StretchPilot.zip
             StretchPilot-Setup.exe
             SHA256.txt
-      - if: github.ref == 'refs/tags/v0.1.0-alpha.11'
+  draft:
+    needs: preview
+    if: github.ref == 'refs/tags/v1.0.0-rc.1'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: StretchPilot-rc1
+      - name: Verify release files
+        run: |
+          tr -d '\r' < SHA256.txt | sha256sum --check -
+          unzip -p StretchPilot.zip RELEASE.md > RELEASE.md
+      - name: Draft release
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release create v0.1.0-alpha.11 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --draft --prerelease --notes-file RELEASE.md
+        run: gh release create v1.0.0-rc.1 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --draft --prerelease --notes-file RELEASE.md

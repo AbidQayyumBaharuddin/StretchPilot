@@ -758,6 +758,7 @@ function Validate-Profile {
         Assert-Panel
         $script:panelKey=$MonitorId
         $script:d=[StretchV51FocusDisplay]::Current()
+        if(!(Test-RestorableMode $d)){Notice 'Desktop mode outside recovery limits. Use 640x480 to 8192x8192 at 24-500 Hz and 16, 24 or 32 bits.';return $false}
         $Desktop.Text="$($d[0]) x $($d[1])   /   $($d[2]) Hz"
         $choice=$Modes.Text.Trim().ToLowerInvariant() -replace '\s',''
         Set-ResolutionGroups @([StretchV51FocusDisplay]::Modes())
@@ -944,6 +945,12 @@ $timer.Add_Tick({
 $view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restore before closing, or minimize to continue detection.'}})
 try {
     if($SmokeTest){
+        foreach($case in '640,480,24,16','2560,1600,165,32','8192,8192,500,24'){
+            if(!(Test-RestorableMode ([int[]]($case.Split(','))))){throw 'Valid desktop rejected'}
+        }
+        foreach($case in '639,480,60,32','640,479,60,32','8193,1080,60,32','1920,1080,501,32','1920,1080,23,32','1920,1080,60,8','1920,1080,60'){
+            if(Test-RestorableMode ([int[]]($case.Split(',')))){throw 'Invalid desktop accepted'}
+        }
         $probe=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset)
         $hostTray=[StretchPilot.ResidentTray]::new($folder,$probe,$true)
         try {
@@ -1107,7 +1114,11 @@ try {
                 if(!(Test-AutoRoute (Game-Name) $script:approvedLaptop)){
                     throw 'Select your game, enable laptop stretch for VALORANT, then apply Settings again.'
                 }
-                if(!$passed -or ([bool]$Consent.IsChecked -ne $script:approvedLaptop) -or (Profile-Key $script:approvedLaptop) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
+                if(!$passed){throw 'Check profile failed. See Activity, then check the display again.'}
+                if([bool]$Consent.IsChecked -ne $script:approvedLaptop){throw 'Laptop stretch differs from your approval. Check Display, then apply Settings again.'}
+                if((Profile-Key $script:approvedLaptop) -cne $script:approved){
+                    throw 'Saved approval no longer matches. Verify the game, resolution, brightness and display. In Settings select Apply settings and confirm the profile.'
+                }
                 $Consent.IsChecked=$script:approvedLaptop
                 Update-Options
                 $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))

@@ -1,7 +1,19 @@
-# StretchPilot 0.1.0-alpha.11
+# StretchPilot 1.0.0-rc.1
 
-During active detection, hiding the dashboard releases its process. Click the tray icon to reconnect or right-click to measure service usage or stop and restore. Save edits before hiding.
+Release candidate for x64 Windows with one active display. The installer and portable ZIP are unsigned. Use the installer for automatic sign-in.
 
-Idle detection now waits in the compiled bridge for lightweight VALORANT and resolution-only profiles. The previous detectors remain available as fallbacks. Startup avoids unnecessary module loading. Resource Check shows dashboard and service private memory separately.
+- Save a display profile for each game and monitor one selected game at a time.
+- Use optional laptop stretch and brightness control for VALORANT on a verified internal panel.
+- Hide the dashboard during detection to release its memory. Right-click the tray icon to measure usage.
+- Review a paused automatic start in Activity. RC 1 distinguishes a failed profile check, a laptop mode change and an outdated approval.
+- Display and worker checks now reject desktop modes outside recovery limits before changing the screen.
 
-Unsigned preview. Compare idle measurements under identical conditions. Verify two launches, sign-in, emergency stop and display restoration. No performance improvement is claimed until measured on hardware.
+## Upgrade and test
+
+Close the game, select Stop and restore, then exit StretchPilot. Install over Alpha 11. Keep your local settings and recovery files. Review Display and reapply Settings if prompted. Wait for Ready before launching the game.
+
+Test two game launches, focus switching, normal exit, emergency stop (Ctrl+Alt+F10), tray reopening and sign-in. Verify your original brightness and desktop mode after each session. Report only a reviewed safe summary.
+
+## Limits
+
+Games and drivers can override scaling. External displays and dedicated GPU configurations need additional testing. The experimental AMD editor changes the driver list for all users and requires a restart. Undo depends on the original backup and an unchanged driver list. The emergency stop covers gameplay changes only. See README.md for recovery after a crash.

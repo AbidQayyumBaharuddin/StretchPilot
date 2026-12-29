@@ -107,6 +107,13 @@ function Set-Brightness([int]$Value) {
     } while ($timer.ElapsedMilliseconds -lt 2500)
     throw "Brightness did not verify at $Value."
 }
+function Test-RestorableMode($mode) {
+    return (@($mode).Count -eq 4 -and
+        [int]$mode[0] -ge 640 -and [int]$mode[0] -le 8192 -and
+        [int]$mode[1] -ge 480 -and [int]$mode[1] -le 8192 -and
+        [int]$mode[2] -ge 24 -and [int]$mode[2] -le 500 -and
+        [int]$mode[3] -in @(16,24,32))
+}
 function Test-Mode($Mode) {
     return (([StretchV51FocusDisplay]::Current() -join ',') -eq ($Mode -join ','))
 }
@@ -141,11 +148,8 @@ function Recover {
     if (-not (Test-Path -LiteralPath $StateFile)) { Log 'No recorded unfinished session.'; return }
     $script:RecoveryFailed = $true
     $s = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
-    if ($s.monitorId -ine $MonitorId -or @($s.mode).Count -ne 4 -or
+    if ($s.monitorId -ine $MonitorId -or !(Test-RestorableMode $s.mode) -or
         $s.disableMonitor -isnot [bool] -or
-        [int]$s.mode[0] -notin (640..8192) -or [int]$s.mode[1] -notin (480..8192) -or
-        [int]$s.mode[2] -lt 24 -or [int]$s.mode[2] -gt 500 -or
-        [int]$s.mode[3] -notin @(16,24,32) -or
         ($null -ne $s.brightness -and ([int]$s.brightness -lt 0 -or [int]$s.brightness -gt 100))) {
         throw 'Recovery file is invalid; preserve it and restore manually.'
     }
@@ -200,6 +204,7 @@ function Begin-Session {
     if (Test-Path -LiteralPath $StateFile) { throw 'Unfinished session exists; recovery required.' }
     $script:SessionRoute = Assert-Panel -PassThru
     $mode = [StretchV51FocusDisplay]::Current()
+    if (!(Test-RestorableMode $mode)) { throw 'Desktop mode outside recovery limits. Display unchanged.' }
     if ($mode[0] -ne $BaseW -or $mode[1] -ne $BaseH) { throw 'Desktop changed. Stop and check again.' }
     $target = @($GameW,$GameH,$mode[2],$mode[3])
     $check = [StretchV51FocusDisplay]::Change($GameW,$GameH,$mode[2],$mode[3],$true)
@@ -517,7 +522,7 @@ function Start-Standard {
             $original=[StretchV51FocusDisplay]::Current()
             $hz=$original[2]
             $depth=$original[3]
-            if ($original[0] -ne $BaseW -or $original[1] -ne $BaseH -or $BaseW -gt 8192 -or $BaseH -gt 8192 -or
+            if (!(Test-RestorableMode $original) -or $original[0] -ne $BaseW -or $original[1] -ne $BaseH -or $BaseW -gt 8192 -or $BaseH -gt 8192 -or
                 $GameW -gt $BaseW -or $GameH -gt $BaseH -or $hz -lt 24 -or $hz -gt 500 -or $depth -notin @(16,24,32) -or
                 [StretchV51FocusDisplay]::Change($GameW,$GameH,$hz,$depth,$true) -ne 0) { throw 'Display preflight failed.' }
             Assert-Continue
