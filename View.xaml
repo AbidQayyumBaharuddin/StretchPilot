@@ -1,4 +1,4 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 10" Width="1020" Height="690" MinWidth="830" MinHeight="530" WindowStartupLocation="CenterScreen" Background="#0B0B0B" Foreground="#F8F8F8" FontFamily="Segoe UI" FontSize="14">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 11" Width="1020" Height="690" MinWidth="830" MinHeight="530" WindowStartupLocation="CenterScreen" Background="#0B0B0B" Foreground="#F8F8F8" FontFamily="Segoe UI" FontSize="14">
 <Window.Resources>
 <SolidColorBrush xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Key="Accent" Color="#FFC56A"/>
 <SolidColorBrush xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Key="Ink" Color="#111111"/>
@@ -142,7 +142,7 @@
 <StackPanel DockPanel.Dock="Top" Margin="8,0,0,26">
 <StackPanel Orientation="Horizontal"><Path Fill="{DynamicResource LabelAccent}" Data="M0,20 L9,0 L17,0 L8,20 Z M10,20 L19,0 L27,0 L18,20 Z" VerticalAlignment="Center"/>
 <TextBlock Text="StretchPilot" FontSize="18" FontWeight="Bold" Margin="7,0,0,0"/></StackPanel>
-<TextBlock Text="WINDOWS   /   10" Foreground="#939393" FontSize="11" Margin="0,10,0,0"/>
+<TextBlock Text="WINDOWS   /   11" Foreground="#939393" FontSize="11" Margin="0,10,0,0"/>
 </StackPanel>
 <StackPanel DockPanel.Dock="Bottom" Margin="7,0">
 <TextBlock Text="Single display" Foreground="#A3A3A3"/>

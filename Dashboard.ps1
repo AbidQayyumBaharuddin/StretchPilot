@@ -1,5 +1,5 @@
 #Requires -RunAsAdministrator
-param([switch]$SmokeTest,[switch]$LoginLaunch)
+param([switch]$SmokeTest,[switch]$LoginLaunch,[switch]$Reopen)
 # Load OS modules from the system PowerShell installation in this process only.
 $env:PSModulePath=Join-Path $PSHOME 'Modules'
 Add-Type -AssemblyName PresentationFramework
@@ -618,7 +618,19 @@ function Set-LoginTask([bool]$enable){
 }
 $script:hideLogin=$true
 if(!$SmokeTest){
-    if((Test-Path $LogFile) -and (Get-Item $LogFile).Length -ge 1MB){
+    $resumeProcess=$null
+    foreach($candidate in [Diagnostics.Process]::GetProcessesByName('powershell')){
+        try {
+            if($candidate.Id -eq $PID -or $candidate.SessionId -ne $SessionId){continue}
+            $panelRoute=[StretchPilot.ResidentTray]::Ready($candidate.Id,$true)
+            if($panelRoute -or [StretchPilot.ResidentTray]::Ready($candidate.Id,$false)){
+                $resumeProcess=$candidate
+                $resumePanel=$panelRoute
+                break
+            }
+        } catch {} finally {if($null -eq $resumeProcess){$candidate.Dispose()}}
+    }
+    if(!$resumeProcess -and (Test-Path $LogFile) -and (Get-Item $LogFile).Length -ge 1MB){
         try {Move-Item -LiteralPath $LogFile -Destination "$LogFile.old" -Force}catch{}
     }
     try {
@@ -877,6 +889,16 @@ $timer.Add_Tick({
     if($showSignal.WaitOne(0)){Show-Dashboard}
     $busy=$null -ne $script:worker -and !$script:worker.HasExited
     if(!$view.IsVisible -or $view.WindowState -eq 'Minimized'){
+        # Leave a normal taskbar minimize alone. Release WPF only with a live tray host.
+        if(!$view.IsVisible -and $busy -and !$script:sampleClock){
+            try {
+                $id=$script:worker.Id
+                if([StretchPilot.ResidentTray]::Ready($id,$true) -or [StretchPilot.ResidentTray]::Ready($id,$false)){
+                    $frame.Continue=$false
+                    return
+                }
+            } catch {}
+        }
         if($busy -or $null -eq $script:worker){return}
     }
     $pending=!$busy -and [IO.File]::Exists($StateFile)
@@ -912,11 +934,23 @@ $timer.Add_Tick({
         $Hint.Text='Service stopped. Check Activity for errors or recovery details.'
         $script:worker.Dispose()
         $script:worker=$null
+        if($resumeProcess -and !$pending){
+            $script:resumeProcess=$null
+            $script:internalScreen=Test-InternalScreen
+            [void](Validate-Profile)
+        }
     }
 })
 $view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restore before closing, or minimize to continue detection.'}})
 try {
     if($SmokeTest){
+        $probe=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset)
+        $hostTray=[StretchPilot.ResidentTray]::new($folder,$probe,$true)
+        try {
+            for($i=0;$i -lt 50 -and ![StretchPilot.ResidentTray]::Ready($PID,$true);$i++){Start-Sleep -Milliseconds 100}
+            if(![StretchPilot.ResidentTray]::Ready($PID,$true) -or [StretchPilot.ResidentTray]::Ready($PID,$false)){throw 'Tray route check failed'}
+        } finally {$hostTray.Dispose();$probe.Dispose()}
+        if([StretchPilot.ResidentTray]::Ready($PID,$true)){throw 'Tray did not exit'}
         if(!(Get-LaptopChoice 'VALORANT' $null $true)){throw 'Laptop default failed'}
         if(Get-LaptopChoice 'VALORANT' @{laptop=$false} $true){throw 'Saved opt-out ignored'}
         if(Get-LaptopChoice 'VALORANT' @{laptop=$true} $false){throw 'External screen inherited laptop mode'}
@@ -1038,35 +1072,48 @@ try {
             if($store.active -and $script:catalog.ContainsKey([string]$store.active)){$lastGame=$store.active}
         } catch {Log 'Saved profile unreadable. Select settings again.'}
     }
-    $script:internalScreen=Test-InternalScreen
+    $script:internalScreen=if($resumeProcess){$resumePanel}else{Test-InternalScreen}
     Select-Game $lastGame
     if(!(Test-Path $settings) -and (Test-Path $targetFile)){$Modes.Text=Get-Content $targetFile -First 1}
-    $passed=Validate-Profile
-    try {
-        $driverFile=Join-Path $Root 'driver-state.txt'
-        $drivers=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution} | ForEach-Object {$_.DriverVersion} | Sort-Object)
-        if($drivers.Count){
-            $version=$drivers -join ','
-            if((Test-Path $driverFile) -and (Get-Content $driverFile -First 1) -ne $version){
-                Log 'Display driver version changed. Check the saved profile and review Recovery if missing.'
-                if(!$passed){$Nav.SelectedIndex=3}
-            }
-            Set-Content -LiteralPath $driverFile -Value $version
-        }
-    }catch{Log 'Display driver comparison unavailable.'}
-    Update-Options
-    $review=$false
-    if($script:approved){
+    if($resumeProcess){
+        $script:worker=$resumeProcess
+        $Consent.IsChecked=$resumePanel
+        $Desktop.Text='Detection active'
+        foreach($item in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$item.IsEnabled=$false}
+        $StopBtn.IsEnabled=$true
+        $Status.Text='SERVICE ACTIVE'
+        $Hint.Text='Connected to detection. Stop and restore before editing.'
+        Update-Options
+        $passed=$true
+        $review=$false
+    }else{
+        $passed=Validate-Profile
         try {
-            if(!(Test-AutoRoute (Game-Name) $script:approvedLaptop)){
-                throw 'Select your game, enable laptop stretch for VALORANT, then apply Settings again.'
+            $driverFile=Join-Path $Root 'driver-state.txt'
+            $drivers=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution} | ForEach-Object {$_.DriverVersion} | Sort-Object)
+            if($drivers.Count){
+                $version=$drivers -join ','
+                if((Test-Path $driverFile) -and (Get-Content $driverFile -First 1) -ne $version){
+                    Log 'Display driver version changed. Check the saved profile and review Recovery if missing.'
+                    if(!$passed){$Nav.SelectedIndex=3}
+                }
+                Set-Content -LiteralPath $driverFile -Value $version
             }
-            if(!$passed -or ([bool]$Consent.IsChecked -ne $script:approvedLaptop) -or (Profile-Key $script:approvedLaptop) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
-            $Consent.IsChecked=$script:approvedLaptop
-            Update-Options
-            $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-            if(!(Running)){throw 'Service did not start.'}
-        }catch{$review=$true;Notice "Automatic start paused. $_"}
+        }catch{Log 'Display driver comparison unavailable.'}
+        Update-Options
+        $review=$false
+        if($script:approved -and !$Reopen){
+            try {
+                if(!(Test-AutoRoute (Game-Name) $script:approvedLaptop)){
+                    throw 'Select your game, enable laptop stretch for VALORANT, then apply Settings again.'
+                }
+                if(!$passed -or ([bool]$Consent.IsChecked -ne $script:approvedLaptop) -or (Profile-Key $script:approvedLaptop) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
+                $Consent.IsChecked=$script:approvedLaptop
+                Update-Options
+                $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+                if(!(Running)){throw 'Service did not start.'}
+            }catch{$review=$true;Notice "Automatic start paused. $_"}
+        }
     }
     $timer.Start()
     $tray.Visible=$true

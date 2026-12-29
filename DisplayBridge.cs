@@ -308,3 +308,119 @@ public sealed class PilotLaunchGate : IDisposable {
         finally { watcher.Dispose(); wake.Dispose(); }
     }
 }
+
+namespace StretchPilot {
+    using System.Diagnostics;
+    using System.Drawing;
+    using System.IO;
+    using System.Threading;
+    using System.Windows.Forms;
+
+    // No PowerShell callbacks on the tray thread. Only the engine changes the display.
+    public sealed class ResidentTray : IDisposable {
+        readonly string root;
+        readonly EventWaitHandle stop;
+        readonly bool laptop;
+        readonly Thread thread;
+        volatile bool closing;
+        const string Prefix = @"Local\StretchPilot11_";
+
+        public ResidentTray(string folder, EventWaitHandle signal, bool panel) {
+            root = folder;
+            stop = signal;
+            laptop = panel;
+            thread = new Thread(Run);
+            thread.IsBackground = true;
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+        }
+        public static bool Ready(int id, bool panel) {
+            EventWaitHandle handle;
+            if (!EventWaitHandle.TryOpenExisting(Prefix + id + (panel ? "L" : "S"), out handle)) return false;
+            using (handle) return handle.WaitOne(0);
+        }
+        static bool DashboardPresent() {
+            Mutex gate;
+            if (!Mutex.TryOpenExisting(@"Local\StretchPilotDashboard", out gate)) return false;
+            gate.Dispose();
+            return true;
+        }
+        void Run() {
+            try { Loop(); }
+            catch (Exception) {
+                // If a detached tray fails, restore through the normal engine path.
+                try { if (!closing && !DashboardPresent()) stop.Set(); } catch { }
+            }
+        }
+        void Loop() {
+            using (var process = Process.GetCurrentProcess())
+            using (var icon = new Icon(Path.Combine(root,"Pilot.ico"),32,32))
+            using (var menu = new ContextMenuStrip())
+            using (var tray = new NotifyIcon())
+            using (var timer = new System.Windows.Forms.Timer())
+            using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset,
+                Prefix + process.Id + (laptop ? "L" : "S"))) {
+                tray.Text = "StretchPilot | Detection active";
+                tray.Icon = icon;
+                tray.ContextMenuStrip = menu;
+                DateTime retry = DateTime.MinValue;
+                Action open = delegate {
+                    if (closing || DateTime.UtcNow < retry) return;
+                    try {
+                        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
+                            "-NoProfile -STA -WindowStyle Hidden -File \"" + Path.Combine(root,"Dashboard.ps1") + "\" -Reopen");
+                        info.UseShellExecute = false;
+                        info.CreateNoWindow = true;
+                        info.WorkingDirectory = root;
+                        using (Process child = Process.Start(info)) { }
+                        retry = DateTime.UtcNow.AddSeconds(3);
+                    } catch {
+                        tray.ShowBalloonTip(5000,"StretchPilot","Open the app from the Start menu.",ToolTipIcon.Info);
+                    }
+                };
+                menu.Items.Add("Open StretchPilot").Click += delegate { open(); };
+                tray.MouseClick += delegate(object sender, MouseEventArgs e) { if(e.Button == MouseButtons.Left) open(); };
+                const string label = "Measure tray usage (30 seconds)";
+                var measure = menu.Items.Add(label);
+                var result = menu.Items.Add("");
+                result.Enabled = false;
+                result.Visible = false;
+                var elapsed = new Stopwatch();
+                double baseline = 0;
+                measure.Click += delegate {
+                    process.Refresh();
+                    baseline = process.TotalProcessorTime.TotalSeconds;
+                    elapsed.Restart();
+                    measure.Enabled = false;
+                    measure.Text = "Measuring... Leave dashboard closed";
+                    result.Visible = false;
+                };
+                menu.Items.Add("Stop, restore and exit").Click += delegate { if (!closing) stop.Set(); };
+                timer.Interval = 750;
+                timer.Tick += delegate {
+                    if (closing) { ready.Reset(); tray.Visible = false; Application.ExitThread(); return; }
+                    bool hidden = !DashboardPresent();
+                    if (tray.Visible != hidden) tray.Visible = hidden;
+                    if (!ready.WaitOne(0)) ready.Set();
+                    if (!elapsed.IsRunning || (hidden && elapsed.Elapsed.TotalSeconds < 30)) return;
+                    elapsed.Stop();
+                    measure.Enabled = true;
+                    measure.Text = label;
+                    if (!hidden) return;
+                    process.Refresh();
+                    double cpu = (process.TotalProcessorTime.TotalSeconds - baseline) * 100 /
+                        (Environment.ProcessorCount * elapsed.Elapsed.TotalSeconds);
+                    result.Text = String.Format("CPU {0:F2}%   /   Private {1:F1} MiB",cpu,process.PrivateMemorySize64/1048576.0);
+                    result.Visible = true;
+                    tray.ShowBalloonTip(8000,"StretchPilot tray usage",result.Text,ToolTipIcon.Info);
+                };
+                timer.Start();
+                Application.Run();
+            }
+        }
+        public void Dispose() {
+            closing = true;
+            thread.Join(1600);
+        }
+    }
+}

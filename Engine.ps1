@@ -548,6 +548,7 @@ if (!$Restore -and ((!$AllowPanel -and !$StandardGame) -or $GameW -lt 640 -or $G
 try{$MonitorId=Resolve-ActiveMonitor}catch{Log 'Use one active display.';exit 1}
 $mutex = [System.Threading.Mutex]::new($false,'Local\ValorantStretchV2')
 $locked = $false
+$resident=$null
 try {
     try { $locked = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { throw 'Another V2/V3/V4/V5 instance is running. Use -Stop before recovery.' }
@@ -566,6 +567,10 @@ try {
             if (Test-Stop) { Log 'Recovery pending; close Valorant and run -Restore.'; return }
         }
         Recover
+    }
+    if(!$ObserveOnly){
+        try {$resident=[StretchPilot.ResidentTray]::new($PSScriptRoot,$script:StopSignal,[bool]$AllowPanel)}
+        catch {Log 'Tray handoff unavailable. Dashboard will remain loaded.'}
     }
     if(($StandardGame -or $EventOnly) -and !$ObserveOnly){
         try{
@@ -609,6 +614,14 @@ finally {
         if ($locked -and -not $ObserveOnly -and -not $script:RecoveryFailed -and (Test-Path -LiteralPath $StateFile) -and -not (Test-Game)) { Recover }
     } finally {
         if ($script:HotkeyArmed) { [StretchV51FocusDisplay]::ReleaseHotkey() }
+        if ($resident) {
+            try {$resident.Dispose()} catch {}
+            if([IO.File]::Exists($StateFile)){
+                try {
+                    Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -ArgumentList "-NoProfile -STA -File `"$PSScriptRoot\Dashboard.ps1`" -Reopen"
+                } catch {Log 'Open the dashboard to review pending recovery.'}
+            }
+        }
         if ($script:StopSignal) { $script:StopSignal.Dispose() }
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()

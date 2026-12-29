@@ -1,4 +1,4 @@
-# StretchPilot · 0.1.0-alpha.10
+# StretchPilot · 0.1.0-alpha.11
 
 The resolution menu groups available modes by exact aspect ratio, narrowest first for the strongest horizontal stretch. A wheel notch moves the open menu by one row without changing the selection. Within each group the largest size comes first. For example, 2320x1600 and 1740x1200 appear under 1.45:1 when both are available at the current desktop refresh rate. Type a size directly to check a custom mode.
 
@@ -14,9 +14,9 @@ VALORANT automatic detection requires explicit laptop stretch approval again if 
 
 Activity verifies Windows display state. Check actual gameplay in the practice range because the game can override scaling after launch.
 
-## Alpha 10 performance test
+## Alpha 11 performance test
 
-With the same profile and power settings, keep the client open and the game closed. Enable Use less CPU while waiting for VALORANT before starting detection. In Activity turn on Detailed to check for Event listener active. Measure for 30 seconds from Settings while hidden in the tray. Record the CPU average and final private memory for the dashboard and service. Repeat three times and compare medians. Measurements cover these two processes only. Check launch, a second launch, focus switching, game exit and emergency stop separately.
+With the same profile and power settings, keep the client open and the game closed. Enable Use less CPU while waiting for VALORANT before starting detection. In Activity turn on Detailed to check for Event listener active. Measure in Settings with the dashboard open. Then choose Hide in tray and wait five seconds. Right-click the tray icon and choose **Measure tray usage (30 seconds)**. Leave the dashboard closed and reopen the tray menu for the result. This sample covers only the detection process including its tray. Opening the dashboard cancels the tray sample. Repeat three times and compare medians. Detection keeps running while the dashboard exits. Click the icon to reopen the saved profile. If the tray host is unavailable, the dashboard stays loaded. A Settings measurement delays handoff until it finishes. With detection stopped, hiding preserves the dashboard and unsaved edits. Check launch, a second launch, focus switching, game exit and emergency stop separately.
 
 The listener waits in the compiled bridge for a Windows process event or stop signal. A timeout checks the emergency hotkey without scanning processes. Hybrid detection remains available by turning off the CPU option. Active gameplay checks and recovery intervals are unchanged. Startup attempts to resolve the single live monitor directly and falls back to device enumeration for recovery and unusual paths.
 
@@ -60,8 +60,8 @@ Build.cmd now compiles DisplayBridge.dll and the launcher together. Keep the DLL
 
 - Display presets pick the largest available smaller mode matching the requested aspect ratio. Type custom dimensions directly in Display.
 - Lightweight detection defaults on. It uses Windows process events instead of frequent process scans. If an event is late or missed, stop watching, disable Lightweight detection in Settings, apply and restart watching before the next game launch.
-- To compare, keep Riot open, watch without launching the game, select Measure 30 seconds under Settings and hide the window. Reopen after 35 seconds. Repeat under the same conditions with lightweight detection disabled. CPU is process time divided by elapsed time and logical CPU count. Memory is the end sample of private bytes. Both include only the dashboard and its active watcher. These are local readings, not FPS or total system impact.
-- The hidden dashboard checks the reopen signal and worker exit once per second. It skips refreshing logs and controls. Activity paragraphs are created only on the Activity page.
+- To compare, keep Riot open, watch without launching the game, select Measure 30 seconds under Settings and leave the window open for 35 seconds. Repeat under the same conditions with lightweight detection disabled. CPU is process time divided by elapsed time and logical CPU count. Memory is the end sample of private bytes. Both include only the dashboard and its active watcher. These are local readings, not FPS or total system impact.
+- The dashboard waits for the service tray to be ready before exiting. The service checks for an open dashboard every 750 ms. Activity paragraphs are created only on the Activity page.
 
 ## Setup
 
@@ -104,7 +104,7 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 ## Release checks
 
-Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.10 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.11 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
 
 ## Startup recovery
 After the initial grace window, three consecutive foreground native-mode samples can trigger one additional resolution-only retry within 90 seconds. Monitor and brightness are untouched by the retry. Persistent mismatches still restore the desktop. The Windows smoke test checks six eligibility cases without switching display modes.

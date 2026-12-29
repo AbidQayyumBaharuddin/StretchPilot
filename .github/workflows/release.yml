@@ -1,8 +1,8 @@
 name: Windows preview
 on:
   push:
-    branches: [main, alpha3, alpha5, alpha6, alpha7, alpha8, alpha81, alpha82, alpha9, alpha91, alpha10]
-    tags: ['v0.1.0-alpha.10']
+    branches: [main, alpha3, alpha5, alpha6, alpha7, alpha8, alpha81, alpha82, alpha9, alpha91, alpha10, alpha11]
+    tags: ['v0.1.0-alpha.11']
   workflow_dispatch:
 permissions:
   contents: write
@@ -44,12 +44,12 @@ jobs:
           Get-FileHash StretchPilot.zip,StretchPilot-Setup.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt -Encoding ASCII
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-alpha10
+          name: StretchPilot-alpha11
           path: |
             StretchPilot.zip
             StretchPilot-Setup.exe
             SHA256.txt
-      - if: github.ref == 'refs/tags/v0.1.0-alpha.10'
+      - if: github.ref == 'refs/tags/v0.1.0-alpha.11'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create v0.1.0-alpha.10 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --draft --prerelease --notes-file RELEASE.md
+        run: gh release create v0.1.0-alpha.11 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --draft --prerelease --notes-file RELEASE.md
