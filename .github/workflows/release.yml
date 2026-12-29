@@ -1,13 +1,13 @@
-name: Windows preview
+name: Windows build and release
 on:
   push:
     branches: [main, alpha3, alpha5, alpha6, alpha7, alpha8, alpha81, alpha82, alpha9, alpha91, alpha10, alpha11, rc1]
-    tags: ['v1.0.0-rc.1']
+    tags: ['v1.0.0']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  preview:
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,27 +50,29 @@ jobs:
           Get-FileHash StretchPilot.zip,StretchPilot-Setup.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt -Encoding ASCII
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-rc1
+          name: StretchPilot-1.0.0
+          if-no-files-found: error
           path: |
             StretchPilot.zip
             StretchPilot-Setup.exe
             SHA256.txt
-  draft:
-    needs: preview
-    if: github.ref == 'refs/tags/v1.0.0-rc.1'
+  publish:
+    needs: build
+    if: github.ref == 'refs/tags/v1.0.0'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: StretchPilot-rc1
+          name: StretchPilot-1.0.0
       - name: Verify release files
         run: |
+          set -euo pipefail
           tr -d '\r' < SHA256.txt | sha256sum --check -
           unzip -p StretchPilot.zip RELEASE.md > RELEASE.md
-      - name: Draft release
+      - name: Publish stable release
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release create v1.0.0-rc.1 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --draft --prerelease --notes-file RELEASE.md
+        run: gh release create v1.0.0 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --title "StretchPilot 1.0.0" --latest --notes-file RELEASE.md

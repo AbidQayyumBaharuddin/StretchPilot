@@ -1,10 +1,10 @@
-# StretchPilot · 1.0.0-rc.1
+# StretchPilot · 1.0.0
 
 StretchPilot applies a saved display resolution when your game starts and restores your desktop when you exit. You can also set VALORANT brightness on a supported laptop. The app uses local Windows controls and has no analytics.
 
-**Release candidate** · x64 Windows · Windows PowerShell 5.1 and WPF · Administrator access · One active display
+**Stable release** · x64 Windows · Windows PowerShell 5.1 and WPF · Administrator access · One active display
 
-[Release builds](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases) · [Release notes](RELEASE.md) · [Recovery](#recovery) · [Apache 2.0](LICENSE)
+[Release builds](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest) · [Release notes](RELEASE.md) · [Recovery](#recovery) · [Apache 2.0](LICENSE)
 
 ## Install or update
 
@@ -103,4 +103,4 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 Run Build.cmd on Windows with the .NET Framework x64 compiler. Use Inno Setup 6 to compile Setup.iss. The Windows workflow checks PowerShell syntax, loads the UI, tests the tray and recovery limits, builds the ZIP and installer, verifies installed files, repeats the smoke test and checks silent uninstall. It generates SHA256.txt for both downloads.
 
-The rc1 branch produces test artifacts. Tagging a verified commit with v1.0.0-rc.1 creates a draft prerelease after checksum verification. Review the draft manually. Test sign-in, two launches, focus changes, emergency stop, unsupported modes and recovery on physical hardware before a stable release. Keep private logs out of issues and report security problems privately.
+A push to main builds test artifacts. The v1.0.0 tag builds the release on Windows. A separate publishing job checks both SHA-256 hashes before publishing the installer, portable archive and checksums. Report security problems privately and keep raw logs out of public issues.
