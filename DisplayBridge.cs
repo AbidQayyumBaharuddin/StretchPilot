@@ -256,7 +256,9 @@ public sealed class PilotLaunchGate : IDisposable {
     volatile bool failed;
     long latestStart;
 
-    public PilotLaunchGate(int sessionId, string processName) {
+    readonly bool multiple;
+    public PilotLaunchGate(int sessionId, string processName) : this(sessionId,processName,new string[0]) {}
+    public PilotLaunchGate(int sessionId, string processName, string[] extras) {
         session = sessionId;
         game = processName;
         if (!String.IsNullOrEmpty(game) && !System.Text.RegularExpressions.Regex.IsMatch(game, @"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\z"))
@@ -264,6 +266,14 @@ public sealed class PilotLaunchGate : IDisposable {
         string names = String.IsNullOrEmpty(game)
             ? "(ProcessName='VALORANT.exe' OR ProcessName='VALORANT-Win64-Shipping.exe')"
             : "ProcessName='" + game + ".exe'";
+        multiple = extras.Length != 0;
+        if (extras.Length > 12) throw new ArgumentException("Too many games.");
+        foreach (var extra in extras) {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(extra, @"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\z"))
+                throw new ArgumentException("Invalid game name.");
+            names += " OR ProcessName='" + extra + ".exe'";
+        }
+        if (multiple) names = "(" + names + ")";
         watcher = new System.Management.ManagementEventWatcher(
             "SELECT * FROM Win32_ProcessStartTrace WHERE SessionID=" + session + " AND " + names);
         watcher.EventArrived += OnStart;
@@ -294,6 +304,7 @@ public sealed class PilotLaunchGate : IDisposable {
             lock(sync) {
                 if(DateTime.UtcNow.ToFileTimeUtc()-latestStart > TimeSpan.FromSeconds(15).Ticks) continue;
             }
+            if (multiple) return 1; // Engine checks all live candidates in this session.
             bool live=String.IsNullOrEmpty(game)
                 ? StretchV51FocusDisplay.GameProcess(session)!=null
                 : StretchV51FocusDisplay.RunningGame(game,session);

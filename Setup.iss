@@ -1,8 +1,8 @@
 [Setup]
 AppId=StretchPilotPreview
 AppName=StretchPilot
-AppVerName=StretchPilot 1.1.0
-AppVersion=1.1.0
+AppVerName=StretchPilot 1.2.0
+AppVersion=1.2.0
 DefaultDirName={autopf}\StretchPilot
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -35,7 +35,7 @@ Source: "RELEASE.md"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{commonprograms}\StretchPilot"; Filename: "{app}\StretchPilot.exe"; IconFilename: "{app}\Pilot.ico"; AppUserModelID: "StretchPilot.Desktop"
 
 [Messages]
-WelcomeLabel1=Install StretchPilot 1.1
+WelcomeLabel1=Install StretchPilot 1.2
 WelcomeLabel2=StretchPilot uses Windows PowerShell to apply game display settings. This unsigned installer needs administrator permission to install under Program Files.%n%nSign-in detection and AMD driver edits are optional. Installation does not change your display mode or Windows security settings.
 FinishedHeadingLabel=StretchPilot is ready
 FinishedLabel=Choose a game and check your display profile before playing.%n%nFor automatic startup, open Settings and enable Start StretchPilot when I sign in.

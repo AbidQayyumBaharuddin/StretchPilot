@@ -7,6 +7,7 @@
 # Run as the same administrator user in the interactive session. Keep old versions stopped.
 [CmdletBinding()]
 param(
+    [string]$ExtraGames,
     [switch]$Restore, [switch]$Inspect, [switch]$AllowPanel, [int]$GameW, [int]$GameH, [int]$BaseW, [int]$BaseH,
     [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,79}\z')][string]$StandardGame,
     [switch]$Stop,
@@ -507,16 +508,18 @@ function Wait-GameStartEvent {
     return $false
 }
 
-function Start-Standard {
+function Start-Standard([switch]$Once) {
     if ($AllowPanel -or $ObserveOnly -or $GameBrightness -ne -1) { throw 'Invalid resolution-only options.' }
     Assert-Panel
-    if (Test-Game) { throw 'Close the game and press Start again.' }
-    Log 'Resolution-only service ready. Launch the selected game.'
+    if(!$Once){
+        if (Test-Game) { throw 'Close the game and press Start again.' }
+        Log 'Resolution-only service ready. Launch the selected game.'
+    }
     while (!(Test-Stop)) {
-        if($script:gate){
+        if(!$Once -and $script:gate){
             if(!(Wait-PilotSignal) -or (Test-Stop)){break}
-        }else{Start-Sleep -Milliseconds 850}
-        if (!(Test-Game)) { continue }
+        }elseif(!$Once){Start-Sleep -Milliseconds 850}
+        if (!(Test-Game)) { if($Once){return}; continue }
         try {
             Assert-Panel
             $original=[StretchV51FocusDisplay]::Current()
@@ -544,8 +547,68 @@ function Start-Standard {
             }
         } catch { Log "Session skipped/aborted: $_" }
         finally { if (Test-Path -LiteralPath $StateFile) { Recover } }
+        if($Once){return}
         while (!(Test-Stop) -and (Test-Game)) { Start-Sleep -Milliseconds 850 }
         if (!(Test-Stop)) { Log 'Ready for the next game.' }
+    }
+}
+function Read-ExtraGames([string]$spec,[string]$primary) {
+    $parts=$spec.Split(',')
+    if($parts.Count -gt 12){throw 'Choose up to 12 additional games.'}
+    $seen=@{}
+    foreach($part in $parts){
+        if($part -notmatch '^([A-Za-z0-9_][A-Za-z0-9_.-]{0,79}):([1-9][0-9]{2,3})x([1-9][0-9]{2,3})\z'){throw 'Invalid extra profile.'}
+        $key=$Matches[1];$width=[int]$Matches[2];$height=[int]$Matches[3]
+        if($key -in @('VALORANT','VALORANT-Win64-Shipping',$primary) -or $key -match '\.exe$' -or $seen.ContainsKey($key) -or
+           $width -lt 640 -or $height -lt 480 -or $width -gt 8192 -or $height -gt 8192){throw 'Duplicate or unsupported profile.'}
+        $seen[$key]=$true
+        [pscustomobject]@{Name=$key;Width=$width;Height=$height}
+    }
+}
+function Test-ExtraRunning([string]$key) {
+    return [StretchV51FocusDisplay]::RunningGame($key,$SessionId)
+}
+function Get-LiveProfiles($extras) {
+    if(Test-Game){[pscustomobject]@{Name=$StandardGame;Width=$GameW;Height=$GameH}}
+    foreach($entry in $extras){
+        if(Test-ExtraRunning $entry.Name){$entry}
+    }
+}
+function Invoke-ResolutionProfile($entry) {
+    # Local scope keeps additional games away from panel and brightness controls.
+    $StandardGame=$entry.Name
+    $GameW=$entry.Width
+    $GameH=$entry.Height
+    $AllowPanel=$false
+    $GameBrightness=-1
+    Start-Standard -Once
+}
+function Start-ProfileGroup {
+    $extras=@(Read-ExtraGames $ExtraGames $StandardGame)
+    $script:gate=[PilotLaunchGate]::new($SessionId,[string]$StandardGame,[string[]]$extras.Name)
+    if(Get-LiveProfiles $extras){throw 'Close all monitored games before starting.'}
+    while(!(Test-Stop)){
+        Log "Multi-game ready. Monitoring $($extras.Count+1) profiles."
+        $signal=$script:gate.Wait($script:StopSignal)
+        if($signal -eq 0){$script:Stopping=$true;return}
+        if($signal -ne 1){throw 'Game listener stopped. Restart detection.'}
+        $live=@(Get-LiveProfiles $extras)
+        if(!$live.Count){continue}
+        if($live.Count -gt 1){Log 'Multiple games detected. Close them before restarting play.'}
+        elseif($live[0].Name){
+            Log "Active profile: $($live[0].Name) / resolution only"
+            Invoke-ResolutionProfile $live[0]
+        }else{
+            Log 'Active profile: VALORANT / laptop stretch'
+            try{$target=Begin-Session;Watch-Session $target}
+            catch{Log "Session skipped/aborted: $_"}
+            finally{if(Test-Path -LiteralPath $StateFile){Recover}}
+        }
+        if(Test-Path -LiteralPath $StateFile){throw 'Recovery pending. Detection paused.'}
+        if(!(Test-Stop) -and (Get-LiveProfiles $extras)){
+            Log 'Waiting for monitored games to close before rearming.'
+            while(!(Test-Stop) -and (Get-LiveProfiles $extras)){Start-Sleep -Milliseconds 850}
+        }
     }
 }
 if ($Inspect) { return }
@@ -577,6 +640,7 @@ try {
         try {$resident=[StretchPilot.ResidentTray]::new($PSScriptRoot,$script:StopSignal,[bool]$AllowPanel)}
         catch {Log 'Tray handoff unavailable. Dashboard will remain loaded.'}
     }
+    if($ExtraGames -and !$ObserveOnly){Start-ProfileGroup;return}
     if(($StandardGame -or $EventOnly) -and !$ObserveOnly){
         try{
             $script:gate=[PilotLaunchGate]::new($SessionId,[string]$StandardGame)

@@ -16,7 +16,7 @@ $view.Add_SourceInitialized({
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'DeviceInfo','ProbeScreen','UseMatch','Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','OpenEditor','NewMode','ModeResult','SmallMode','ThreeTwo','AddMode','UndoMode','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'IncludeGame','GroupInfo','SwitchPanel','DeviceInfo','ProbeScreen','UseMatch','Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','OpenEditor','NewMode','ModeResult','SmallMode','ThreeTwo','AddMode','UndoMode','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -177,6 +177,7 @@ $Games.Add_SelectionChanged({
     $key=$Games.SelectedItem.Tag
     $ExeBox.Text=$key
     $saved=$script:catalog[$key]
+    $IncludeGame.IsChecked=($saved -and $saved.extra -eq $true)
     $Consent.IsChecked=Get-LaptopChoice $key $saved $script:internalScreen
     $Modes.Text=if($saved){$saved.mode}else{''}
     $Light.Value=if($saved){$saved.level}else{100}
@@ -398,6 +399,7 @@ function Simple-Event([string]$message){
         'Session skipped|aborted' {return 'The game profile stopped. Check Detailed for the reason.'}
         'Display mismatch' {return 'The resolution changed. Checking whether it returns.'}
         'Resolution-only service ready' {return 'Ready for resolution only. Laptop stretch is off.'}
+        '^Multi-game ready|^Active profile:|^Waiting for monitored games|^Multiple games detected' {return $message}
         'Laptop stretch service ready' {return 'Laptop stretch ready. Press Play in Riot Client.'}
         'Resolution only applied' {return 'Windows resolution changed. Laptop stretch is off.'}
         'Laptop mode applied' {return 'Laptop mode applied. Check the picture in game.'}
@@ -512,7 +514,7 @@ function Show-StopHelp {
 $view.Add_PreviewMouseDown({
     param($sender,$mouse)
     if($mouse.ChangedButton -ne 'Left'){return}
-    foreach($widget in $Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Bright,$Light,$Save,$Check,$Start,$StopBtn,$UseColour,$Measure,$AutoWatch,$OpenEditor,$AddMode,$UndoMode){
+    foreach($widget in $IncludeGame,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Bright,$Light,$Save,$Check,$Start,$StopBtn,$UseColour,$Measure,$AutoWatch,$OpenEditor,$AddMode,$UndoMode){
         if(!$widget.IsVisible){continue}
         $blocked=$widget -in @($AutoWatch,$OpenEditor,$AddMode,$UndoMode) -and (Running)
         if($widget.IsEnabled -and !$blocked){continue}
@@ -626,11 +628,24 @@ $UndoMode.Add_Click({Edit-ScaledMode $true})
 function Test-AutoRoute([string]$game,[bool]$laptop){
     return (!$laptop -or $game -eq 'VALORANT')
 }
+function Get-ExtraSpec {
+    $main=Game-Name
+    $entries=@(foreach($key in ($script:catalog.Keys | Sort-Object)){
+        $p=$script:catalog[$key]
+        if($key -ne $main -and $key -ne 'VALORANT' -and $p.extra -eq $true){"${key}:$($p.mode)"}
+    })
+    if(!$entries.Count){return ''}
+    $spec=$entries -join ','
+    [void](Read-ExtraGames $spec $main)
+    return $spec
+}
 function Profile-Key([bool]$laptop) {
     $driver=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution -and $_.DriverVersion} | ForEach-Object { $_.PNPDeviceID+'|'+$_.DriverVersion } | Sort-Object -Unique)
     if(!$driver.Count -or !$script:panelKey){throw 'Cannot verify the active graphics driver.'}
     $value=@((Game-Name),$laptop,$folder, $script:panelKey,($driver -join ' ; '),($d -join ','),$w,$h,$Bright.IsChecked,[int]$Light.Value) -join '|'
     if(!$laptop -and (Game-Name) -eq 'VALORANT'){$value+='|resolution-only-v11'}
+    $extraSpec=Get-ExtraSpec
+    if($extraSpec){$value+='|group-v12|'+$extraSpec}
     $hash=[Security.Cryptography.SHA256]::Create()
     try {return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($value)))} finally {$hash.Dispose()}
 }
@@ -746,6 +761,8 @@ $ApplyPrefs.Add_Click({
             $approval=Profile-Key $laptop
             if($approval -cne $script:approved){
                 $scope=if($laptop){'Laptop stretch temporarily disables the monitor entry and can change brightness.'}else{'Resolution only. This will not disable your monitor or adjust brightness. The game may keep black bars.'}
+                $extraSpec=Get-ExtraSpec
+                if($extraSpec){$scope+=" Additional resolution-only games: $extraSpec"}
                 if(!(Show-PilotDialog 'Start game detection automatically?' "When StretchPilot opens it will wait for $(Game-Name). $scope" 'Remember')){return}
             }
             Save-Options
@@ -787,7 +804,7 @@ $TrayBtn.Add_Click({Hide-Dashboard})
 $frame=New-Object Windows.Threading.DispatcherFrame
 $view.Add_Closed({$frame.Continue=$false})
 function Save-Options {
-    $obj=@{game=(Game-Name);laptop=([bool]$Consent.IsChecked -and (Game-Name) -eq 'VALORANT');mode="${w}x$h";brightness=[bool]$Bright.IsChecked;level=[int]$Light.Value}
+    $obj=@{game=(Game-Name);extra=([bool]$IncludeGame.IsChecked -and (Game-Name) -ne 'VALORANT');laptop=([bool]$Consent.IsChecked -and (Game-Name) -eq 'VALORANT');mode="${w}x$h";brightness=[bool]$Bright.IsChecked;level=[int]$Light.Value}
     $script:catalog[$obj.game]=$obj
     @{active=$obj.game;profiles=@($script:catalog.Values)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$settings.tmp" -Encoding UTF8
     Move-Item -LiteralPath "$settings.tmp" -Destination $settings -Force
@@ -849,7 +866,7 @@ function Launch-Engine($options){
     $script:lastBusy=$null
     $script:worker=Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -File `"$folder\Engine.ps1`" $options"
     $Hint.Foreground='#CCCCCC'
-    foreach($item in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
+    foreach($item in $IncludeGame,$ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
     $StopBtn.IsEnabled=$true
     $Hint.Text='Starting display service. Check Activity for confirmation.'
 }
@@ -857,6 +874,12 @@ $Check.Add_Click({[void](Validate-Profile)})
 $Start.Add_Click({
     try {
         if((Running) -or !(Validate-Profile)){return}
+        $extraSpec=Get-ExtraSpec
+        $groupArgs=''
+        if($extraSpec){
+            if(!$script:autoStarting -and !(Show-PilotDialog 'Start automatic switching?' "Main game: $(Game-Name). Extra games change resolution only: $extraSpec. Close all monitored games first." 'Start')){return}
+            $groupArgs=" -ExtraGames $extraSpec"
+        }
         if(!$Consent.IsChecked -or (Game-Name) -ne 'VALORANT'){
             $processName=Game-Name
             if($processName -eq 'VALORANT'){
@@ -864,13 +887,13 @@ $Start.Add_Click({
                 $processName='VALORANT-Win64-Shipping'
             }
             Save-Options
-            Launch-Engine "-StandardGame $processName -BaseW $($d[0]) -BaseH $($d[1]) -GameW $w -GameH $h"
+            Launch-Engine "-StandardGame $processName -BaseW $($d[0]) -BaseH $($d[1]) -GameW $w -GameH $h$groupArgs"
             return
         }
         $b=if($Bright.IsChecked){[int]$Light.Value}else{-1}
         Save-Options
         $detect=if($script:lightMode){'-EventOnly'}else{''}
-        Launch-Engine "$detect -AllowPanel -BaseW $($d[0]) -BaseH $($d[1]) -GameW $w -GameH $h -GameBrightness $b"
+        Launch-Engine "$detect -AllowPanel -BaseW $($d[0]) -BaseH $($d[1]) -GameW $w -GameH $h -GameBrightness $b$groupArgs"
     }catch{Notice "Start failed. $_"}
 })
 $StopBtn.Add_Click({
@@ -929,6 +952,11 @@ function Update-RatioHint {
 function Update-Options {
     $idle=!(Running)
     Update-RatioHint
+    $SwitchPanel.Visibility=if((Game-Name) -and (Game-Name) -ne 'VALORANT'){'Visible'}else{'Collapsed'}
+    $IncludeGame.IsEnabled=$idle
+    $extraCount=@($script:catalog.Keys | Where-Object {$_ -ne (Game-Name) -and $_ -ne 'VALORANT' -and $script:catalog[$_].extra}).Count
+    $GroupInfo.Visibility=if($extraCount){'Visible'}else{'Collapsed'}
+    $GroupInfo.Text="Automatic switching   /   $extraCount additional game(s)"
     $LaptopOptions.Visibility=if((Game-Name) -eq 'VALORANT'){'Visible'}else{'Collapsed'}
     $kind=if($Consent.IsChecked){'Laptop stretch'}else{'Resolution only'}
     $Target.Text=(Game-Name)+'   /   '+$kind
@@ -989,11 +1017,12 @@ $timer.Add_Tick({
             else{$simple=Simple-Event $lastMessage;if($simple){$Latest.Text=$simple}}
             $script:lastStamp=$stamp
             if($busy){
-                $Hint.Text=if($lastMessage -match 'service ready|Ready for the next'){
+                $Hint.Text=if($lastMessage -match '^Multi-game ready|^Active profile:|^Waiting for monitored games|^Multiple games detected'){$lastMessage}
+                elseif($lastMessage -match 'service ready|Ready for the next'){
                     if($Consent.IsChecked){'Laptop stretch ready. Press Play in Riot Client.'}else{'Resolution only ready. Laptop stretch is off.'}
                 }else{'Service running. See Activity for details.'}
             }
-            if($busy -and ($script:raw -split 'service ready|watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop detection and open Recovery.'}
+            if($busy -and ($script:raw -split 'service ready|Multi-game ready|watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop detection and open Recovery.'}
         }
     }catch{}
     if($tray.Text -ne "StretchPilot | $($Status.Text)"){$tray.Text="StretchPilot | $($Status.Text)"}
@@ -1018,6 +1047,32 @@ try {
         foreach($case in '639,480,60,32','640,479,60,32','8193,1080,60,32','1920,1080,501,32','1920,1080,23,32','1920,1080,60,8','1920,1080,60'){
             if(Test-RestorableMode ([int[]]($case.Split(',')))){throw 'Invalid desktop accepted'}
         }
+        $demo=@(Read-ExtraGames 'cs2:1280x960,r5apex:1920x1080' 'VALORANT')
+        if($demo.Count -ne 2 -or $demo[1].Width -ne 1920 -or $demo[0].Height -ne 960){throw 'Profile parsing failed'}
+        foreach($bad in 'cs2:1280x960,CS2:1280x960','VALORANT:1280x960','bad name:1280x960','cs2:300x240','VALORANT-Win64-Shipping:1280x960'){
+            $rejected=$false
+            try{[void](Read-ExtraGames $bad 'game')}catch{$rejected=$true}
+            if(!$rejected){throw 'Invalid profile accepted'}
+        }
+        & {
+            $StandardGame=''
+            $GameW=2320
+            $GameH=1600
+            $AllowPanel=$true
+            $GameBrightness=100
+            $primaryActive=$true
+            function Test-Game {return $primaryActive}
+            function Test-ExtraRunning($key){return $key -eq 'cs2'}
+            function Start-Standard([switch]$Once){
+                if(!$Once -or $AllowPanel -or $GameBrightness -ne -1 -or $GameW -ne 1280 -or $GameH -ne 960 -or $StandardGame -ne 'cs2'){throw 'Extra game isolation failed'}
+                return 'isolated'
+            }
+            if(@(Get-LiveProfiles $demo).Count -ne 2){throw 'Overlap detection failed'}
+            $primaryActive=$false
+            $single=@(Get-LiveProfiles $demo)
+            if($single.Count -ne 1 -or (Invoke-ResolutionProfile $single[0]) -ne 'isolated'){throw 'Wrong game route'}
+            if(!$AllowPanel -or $GameBrightness -ne 100 -or $GameW -ne 2320 -or $StandardGame){throw 'Main profile changed'}
+        }
         $rank=@(Rank-Sizes @('2560x1600','1920x1080','2320x1600','1740x1200','320x240','3840x2160') @(2560,1600,165,32) '1856x1280')
         if($rank.Count -ne 3 -or $rank[0].Size -ne '1740x1200'){throw 'Hardware recommendation failed'}
         $probe=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset)
@@ -1036,6 +1091,10 @@ try {
         try{
             $testGate=[PilotLaunchGate]::new($SessionId,'StretchPilotSmokeTest')
             if($testGate.Wait($testStop) -ne 0){throw 'Idle stop failed'}
+            $testGate.Dispose()
+            $testGate=$null
+            $testGate=[PilotLaunchGate]::new($SessionId,'',[string[]]@('cs2','r5apex'))
+            if($testGate.Wait($testStop) -ne 0){throw 'Group stop failed'}
         } finally {
             if($testGate){$testGate.Dispose()}
             $testStop.Dispose()
@@ -1142,6 +1201,7 @@ try {
                 $entry=Register-Game $key
                 if(!$entry){continue}
                 $script:catalog[$entry.Tag]=@{game=$entry.Tag;mode=[string]$pref.mode;brightness=$pref.brightness;level=[int]$pref.level}
+                $script:catalog[$entry.Tag].extra=($pref.extra -is [bool] -and $pref.extra -and $entry.Tag -ne 'VALORANT')
                 if($pref.laptop -is [bool]){$script:catalog[$entry.Tag].laptop=$pref.laptop}
                 $lastGame=$entry.Tag
             }
@@ -1155,7 +1215,7 @@ try {
         $script:worker=$resumeProcess
         $Consent.IsChecked=$resumePanel
         $Desktop.Text='Detection active'
-        foreach($item in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$item.IsEnabled=$false}
+        foreach($item in $IncludeGame,$ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$item.IsEnabled=$false}
         $StopBtn.IsEnabled=$true
         $Status.Text='SERVICE ACTIVE'
         $Hint.Text='Connected to detection. Stop and restore before editing.'
@@ -1190,9 +1250,10 @@ try {
                 }
                 $Consent.IsChecked=$script:approvedLaptop
                 Update-Options
+                $script:autoStarting=$true
                 $script:approvedResolutionStart=!$script:approvedLaptop -and (Game-Name) -eq 'VALORANT'
                 try {$Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))}
-                finally {$script:approvedResolutionStart=$false}
+                finally {$script:approvedResolutionStart=$false;$script:autoStarting=$false}
                 if(!(Running)){throw 'Service did not start.'}
             }catch{$review=$true;Notice "Automatic start paused. $_"}
         }

@@ -1,4 +1,4 @@
-# StretchPilot · 1.1.0
+# StretchPilot · 1.2.0
 
 StretchPilot applies a saved display resolution when your game starts and restores your desktop when you exit. You can also set VALORANT brightness on a supported laptop. The app uses local Windows controls and has no analytics.
 
@@ -42,6 +42,15 @@ Setup runs the launcher with `--verify` after copying files. The launcher compar
 4. For the original VALORANT laptop workflow, enable laptop stretch and optional brightness. Otherwise leave laptop stretch off. Save profile, select Start, wait for Ready, then launch the game.
 5. Exit the game to restore the desktop. Stop and restore before changing profiles. Emergency stop is Ctrl+Alt+F10.
 
+## Automatic game switching
+
+1. Stop detection and close the games. Select CS2 or another game on Display. Use Scan or + Add for games outside the built-in list. Select the actual game executable, not a launcher.
+2. Choose a resolution, check **Include in automatic switching** and save that profile. Repeat for up to 12 extra games. To remove one, clear the box and save again.
+3. Select your main game last. If you play VALORANT, make it the main game. Keep your usual laptop stretch and brightness settings. Press Start and review the extra game list. For sign-in, apply Settings again to approve the new group.
+4. Wait for **Multi-game ready**. Play one game at a time. After exiting, wait for restoration and the next ready message before launching another. Check Activity for the active profile.
+
+Extra games use resolution only. No extra game can disable the panel or change brightness. A single Windows process event listener covers the group and requires Windows process events even if lightweight detection is off. If the listener fails, detection stops. Remove the extra selections to use the original single-game fallback. Matching is by executable name within the session, so choose distinct game names. Overlapping games cannot take over an active session. Close them all before starting again.
+
 ## Compatibility
 
 Select **Recovery > Check hardware** with the game and detection stopped. This optional local check reports panel type, brightness read access and the adapter vendor when Windows reports one active controller. The rendering GPU can differ. Desktop CPUs require no vendor selection.
@@ -57,7 +66,7 @@ Select **Recovery > Check hardware** with the game and detection stopped. This o
 Suggestions rank smaller Windows modes by nearest aspect ratio, then nearest pixel count. With no valid request the target is 1.45:1. The first mode passing the Windows test at the current rate is offered. Selecting it rechecks the profile without saving it or changing the display. Stop and check again after docking or changing screens.
 
 
-Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It listens for a process start in your session, checks the live process and attempts one mode change. If the listener is unavailable, detection falls back to 850 ms polling. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Save before switching. Each game keeps its own resolution. VALORANT laptop profiles also store brightness. VALORANT laptop stretch defaults on only for a verified built-in screen. Save profile preserves an explicit choice. Other games use resolution only. Only the selected game is monitored. Alpha 6 preferences load as the first profile. Back up preferences.json before upgrading if you plan to downgrade. Automatic detection follows one approved profile. Approve the new profile after switching games.
+Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It listens for a process start in your session, checks the live process and attempts one mode change. In single-game resolution-only mode an unavailable listener falls back to 850 ms polling. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Save before switching. Each game keeps its own resolution. VALORANT laptop profiles also store brightness. VALORANT laptop stretch defaults on only for a verified built-in screen. Save profile preserves an explicit choice. Other games use resolution only. Only the selected game is monitored by default. Alpha 6 preferences load as the first profile. Back up preferences.json before upgrading if you plan to downgrade. Automatic detection follows the approved main profile and any approved extras. Approve the new profile after switching games.
 
 Test on a single display first. Dedicated GPU and external monitor support is experimental. Scaling depends on the driver and game. A game can override the mode or retain black bars. Compare gameplay with the same scene at native resolution. Check game exit, emergency stop, and a second launch. Hardware compatibility is unverified.
 
@@ -132,4 +141,4 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 Run Build.cmd on Windows with the .NET Framework x64 compiler. Use Inno Setup 6 to compile Setup.iss. The Windows workflow checks PowerShell syntax, loads the UI, tests the tray and recovery limits, builds the ZIP and installer, verifies installed files, repeats the smoke test and checks silent uninstall. It generates SHA256.txt for both downloads.
 
-A push to main builds test artifacts. The v1.1.0 tag builds the release on Windows. A separate publishing job checks both SHA-256 hashes before publishing the installer, portable archive and checksums. Report security problems privately and keep raw logs out of public issues.
+A push to main builds test artifacts. The v1.2.0 tag builds the release on Windows. A separate publishing job checks both SHA-256 hashes before publishing the installer, portable archive and checksums. Report security problems privately and keep raw logs out of public issues.
