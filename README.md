@@ -6,6 +6,14 @@ Pick a resolution for your game. StretchPilot switches to it when the game opens
 
 **[Download for Windows](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest)** · [Quick start](#quick-start) · [Performance](#performance) · [Troubleshooting](#troubleshooting)
 
+## Why I built StretchPilot
+
+I like playing VALORANT with a stretched resolution, but when I’m working, I want my laptop back at its native resolution. I also like the screen brighter in-game than I do when I’m reading or writing.
+
+On my laptop, getting that stretch meant opening the graphics control panel to change the resolution and going into Device Manager to disable the built-in monitor entry. After every session, I had to undo those changes before I could get back to work.
+
+I built StretchPilot so I could **press Play in Riot Client, then close the game and get back to work**. With automatic detection set up, I can leave Riot Client open all day. My display settings only change when the game starts.
+
 ## Quick start
 
 1. **Close the game.** You can leave Riot Client or Steam open.
