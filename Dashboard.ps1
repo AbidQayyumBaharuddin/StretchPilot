@@ -159,12 +159,25 @@ function Select-Game([string]$key){
     $Games.SelectedItem=$entry
     $Games.ScrollIntoView($entry)
 }
+function Get-LaptopChoice([string]$game,$saved,[bool]$internal){
+    if($game -ne 'VALORANT' -or !$internal){return $false}
+    if($null -ne $saved -and $saved.laptop -is [bool]){return $saved.laptop}
+    return $true
+}
+function Test-InternalScreen {
+    try{
+        $panel=Resolve-ActiveMonitor
+        [void][StretchV51FocusDisplay]::VerifyDisplay($panel,$true)
+        return $true
+    }catch{return $false}
+}
+$script:internalScreen=$false
 $Games.Add_SelectionChanged({
     if(!$Games.SelectedItem -or (Running)){return}
     $key=$Games.SelectedItem.Tag
     $ExeBox.Text=$key
-    $Consent.IsChecked=$false
     $saved=$script:catalog[$key]
+    $Consent.IsChecked=Get-LaptopChoice $key $saved $script:internalScreen
     $Modes.Text=if($saved){$saved.mode}else{''}
     $Light.Value=if($saved){$saved.level}else{100}
     $Bright.IsChecked=$saved -and $saved.brightness -and $key -eq 'VALORANT'
@@ -617,7 +630,7 @@ if(!$SmokeTest){
                 $script:approvedLaptop=($prefs.laptop -is [bool] -and $prefs.laptop)
             }
             $script:useTray=($prefs.tray -eq $true)
-            $script:hideLogin=($prefs.hidden -eq $true)
+            if($prefs.trayVersion -eq 1 -and $prefs.hidden -is [bool]){$script:hideLogin=$prefs.hidden}
         }
     }catch{Log 'Window preferences unreadable.'}
     try{
@@ -630,6 +643,9 @@ $Eco.IsChecked=$script:lightMode
 $MinTray.IsChecked=$script:useTray
 $HiddenStart.IsChecked=$script:hideLogin
 $AutoWatch.IsChecked=[bool]$script:approved
+$Login.Add_Click({
+    if($Login.IsChecked){$HiddenStart.IsChecked=$true;$AutoWatch.IsChecked=$true}
+})
 $ApplyPrefs.Add_Click({
     try {
         $approval=''
@@ -654,10 +670,10 @@ $ApplyPrefs.Add_Click({
         $script:useTray=[bool]$MinTray.IsChecked
         $script:hideLogin=[bool]$HiddenStart.IsChecked
         $script:lightMode=[bool]$Eco.IsChecked
-        @{eco=$script:lightMode;tray=$script:useTray;hidden=$script:hideLogin;approved=$approval;laptop=$laptop}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
+        @{trayVersion=1;eco=$script:lightMode;tray=$script:useTray;hidden=$script:hideLogin;approved=$approval;laptop=$laptop}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
         $script:approved=$approval
         $script:approvedLaptop=$laptop
-        $Hint.Text=if($Login.IsChecked){'Startup enabled. StretchPilot will open after sign-in.'}else{'Settings saved. Sign-in startup is off.'}
+        $Hint.Text=if($Login.IsChecked -and $script:hideLogin -and $approval){'Ready for sign-in. Game detection will start in the tray.'}elseif($Login.IsChecked){'Startup enabled. StretchPilot will open after sign-in.'}else{'Settings saved. Sign-in startup is off.'}
         $Hint.Foreground='#67DEC3'
     }catch{Notice "Settings failed. $_"}
 })
@@ -686,7 +702,7 @@ $TrayBtn.Add_Click({Hide-Dashboard})
 $frame=New-Object Windows.Threading.DispatcherFrame
 $view.Add_Closed({$frame.Continue=$false})
 function Save-Options {
-    $obj=@{game=(Game-Name);mode="${w}x$h";brightness=[bool]$Bright.IsChecked;level=[int]$Light.Value}
+    $obj=@{game=(Game-Name);laptop=([bool]$Consent.IsChecked -and (Game-Name) -eq 'VALORANT');mode="${w}x$h";brightness=[bool]$Bright.IsChecked;level=[int]$Light.Value}
     $script:catalog[$obj.game]=$obj
     @{active=$obj.game;profiles=@($script:catalog.Values)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$settings.tmp" -Encoding UTF8
     Move-Item -LiteralPath "$settings.tmp" -Destination $settings -Force
@@ -892,6 +908,10 @@ $timer.Add_Tick({
 $view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restore before closing, or minimize to continue detection.'}})
 try {
     if($SmokeTest){
+        if(!(Get-LaptopChoice 'VALORANT' $null $true)){throw 'Laptop default failed'}
+        if(Get-LaptopChoice 'VALORANT' @{laptop=$false} $true){throw 'Saved opt-out ignored'}
+        if(Get-LaptopChoice 'VALORANT' @{laptop=$true} $false){throw 'External screen inherited laptop mode'}
+        if(Get-LaptopChoice 'cs2' @{laptop=$true} $true){throw 'Other game inherited laptop mode'}
         $sampleBox=New-PilotDialog
         if(!$sampleBox.FindName('ConfirmAction') -or !$view.FindResource([Windows.Controls.Button])){throw 'Dialog controls missing'}
         $sampleBox.Close()
@@ -994,11 +1014,13 @@ try {
                 $entry=Register-Game $key
                 if(!$entry){continue}
                 $script:catalog[$entry.Tag]=@{game=$entry.Tag;mode=[string]$pref.mode;brightness=$pref.brightness;level=[int]$pref.level}
+                if($pref.laptop -is [bool]){$script:catalog[$entry.Tag].laptop=$pref.laptop}
                 $lastGame=$entry.Tag
             }
             if($store.active -and $script:catalog.ContainsKey([string]$store.active)){$lastGame=$store.active}
         } catch {Log 'Saved profile unreadable. Select settings again.'}
     }
+    $script:internalScreen=Test-InternalScreen
     Select-Game $lastGame
     if(!(Test-Path $settings) -and (Test-Path $targetFile)){$Modes.Text=Get-Content $targetFile -First 1}
     $passed=Validate-Profile
@@ -1021,16 +1043,20 @@ try {
             if(!(Test-AutoRoute (Game-Name) $script:approvedLaptop)){
                 throw 'Select your game, enable laptop stretch for VALORANT, then apply Settings again.'
             }
-            if(!$passed -or (Profile-Key $script:approvedLaptop) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
+            if(!$passed -or ([bool]$Consent.IsChecked -ne $script:approvedLaptop) -or (Profile-Key $script:approvedLaptop) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
             $Consent.IsChecked=$script:approvedLaptop
             Update-Options
             $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
             if(!(Running)){throw 'Service did not start.'}
-        }catch{$review=$true;$Consent.IsChecked=$false;Notice "Automatic start paused. $_"}
+        }catch{$review=$true;Notice "Automatic start paused. $_"}
     }
     $timer.Start()
     $tray.Visible=$true
-    if($review -or !$passed -or !$LoginLaunch -or !$script:hideLogin -or (Test-Path $StateFile)){$view.Show()}
+    if(!$LoginLaunch -or !$script:hideLogin -or (Test-Path $StateFile)){$view.Show()}
+    elseif($review -or !$passed){
+        $tray.Text='StretchPilot | Review profile'
+        $tray.ShowBalloonTip(8000,'StretchPilot paused','Open StretchPilot from the tray to check the display and approve your profile.',[Windows.Forms.ToolTipIcon]::Info)
+    }
     [Windows.Threading.Dispatcher]::PushFrame($frame)
 } finally {
     $timer.Stop()

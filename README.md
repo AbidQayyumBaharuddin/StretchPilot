@@ -4,6 +4,10 @@ The resolution menu groups available modes by exact aspect ratio, narrowest firs
 
 A portable, experimental Windows dashboard for one active display. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
 
+## Hands-free sign-in
+
+Install the build in Program Files. Stop detection, select VALORANT and verify laptop stretch. In Settings enable sign-in, Start quietly in the tray and automatic detection, then apply and approve once. Apply saves the selected game profile. Sign-in waits about 12 seconds before starting the dashboard in the tray. Wait for detection before pressing Play. Calling the app manually still opens the dashboard. Recheck approval when switching modes, displays or drivers.
+
 ## Upgrading from Alpha 9
 
 VALORANT automatic detection requires explicit laptop stretch approval again if the previous profile was resolution only. Close the game, stop detection, select VALORANT, enable laptop stretch, save the profile and apply Settings with automatic detection enabled. Wait for Laptop stretch ready. Resolution only remains available manually. Other games can still start automatically in resolution-only mode.
@@ -20,7 +24,7 @@ Activity verifies Windows display state. Check actual gameplay in the practice r
 
 ### Compatibility preview
 
-Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It checks for the named process in your session every 850 ms while idle and attempts one mode change. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Save before switching. Each game keeps its own resolution. VALORANT laptop profiles also store brightness. Selecting another game clears temporary monitor permission. Only the selected game is monitored. Alpha 6 preferences load as the first profile. Back up preferences.json before upgrading if you plan to downgrade. Automatic detection follows one approved profile. Approve the new profile after switching games.
+Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It checks for the named process in your session every 850 ms while idle and attempts one mode change. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Save before switching. Each game keeps its own resolution. VALORANT laptop profiles also store brightness. VALORANT laptop stretch defaults on only for a verified built-in screen. Save profile preserves an explicit choice. Other games use resolution only. Only the selected game is monitored. Alpha 6 preferences load as the first profile. Back up preferences.json before upgrading if you plan to downgrade. Automatic detection follows one approved profile. Approve the new profile after switching games.
 
 Test on a single display first. Dedicated GPU and external monitor support is experimental. Scaling depends on the driver and game. A game can override the mode or retain black bars. Compare gameplay with the same scene at native resolution. Check game exit, emergency stop, and a second launch. Hardware compatibility is unverified.
 
@@ -77,7 +81,7 @@ Save work. Close the game. Disconnect extra displays and virtual screens. Set th
 
 Display includes resolution, brightness and session permission. Click a locked setting for guidance. Close the game and select Stop and restore before editing a running profile. The desktop reading is sampled at profile check. A new driver version detected on startup is logged locally. Activity colours warnings amber and successful checks mint. Its filter only affects the display. Copy safe summary counts the last 80 events. Logs rotate at dashboard launch at 1 MiB.
 
-The installed app registers a visible StretchPilot-Login task scoped to the current administrator SID. It runs the installed EXE with --login using the interactive token and highest privileges. It stores no password and leaves UAC enabled. Do not grant other users write access to the installation. Portable copies cannot register this task. To remove it, turn off sign-in and apply settings. Uninstall also checks for matching tasks. If cleanup fails, review StretchPilot-Login entries in Task Scheduler. A changed or invalid profile opens the dashboard for review.
+The installed app registers a visible StretchPilot-Login task scoped to the current administrator SID. It runs the installed EXE with --login using the interactive token and highest privileges. It stores no password and leaves UAC enabled. Do not grant other users write access to the installation. Portable copies cannot register this task. To remove it, turn off sign-in and apply settings. Uninstall also checks for matching tasks. If cleanup fails, review StretchPilot-Login entries in Task Scheduler. A changed or invalid profile pauses automatic detection. Quiet sign-in shows a tray notification for review. Pending recovery can open the dashboard.
 
 Activity shows newest entries first in both views. The on-disk log remains chronological. The dashboard avoids refreshing unchanged control states and skips log rendering in the tray. Compare resource usage on your own hardware using Measure 30 seconds. The app targets x64 Windows and one active display. Multiple inactive monitor entries are accepted only when the live route can be identified uniquely.
 
