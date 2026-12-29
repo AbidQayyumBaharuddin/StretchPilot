@@ -13,7 +13,7 @@ $view.Add_SourceInitialized({
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'Credit','Val','Cs','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -135,9 +135,106 @@ $UseColour.Add_Click({
     }
 })
 $Credit.Add_Click({try{Start-Process 'https://github.com/AbidQayyumBaharuddin'}catch{Notice 'Open github.com/AbidQayyumBaharuddin in your browser.'}})
-$Val.Add_Click({$ExeBox.Text='VALORANT'})
-$Cs.Add_Click({$ExeBox.Text='cs2.exe'})
-$Other.Add_Click({$ExeBox.Clear();[void]$ExeBox.Focus();$Hint.Text='Type the game process name from Task Manager, Details.'})
+$script:catalog=@{}
+function Register-Game([string]$key) {
+    if($key -eq 'VALORANT-Win64-Shipping'){$key='VALORANT'}
+    if($key -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\z' -or $key -match '\.exe$'){return}
+    foreach($entry in $Games.Items){if($entry.Tag -eq $key){return $entry}}
+    $entry=[Windows.Controls.ListBoxItem]::new()
+    $entry.Tag=$key
+    $entry.ToolTip=$key+'.exe'
+    $caption=[Windows.Controls.TextBlock]::new()
+    $caption.Text=switch($key){'cs2'{'Counter-Strike 2'} 'r5apex'{'Apex Legends'} 'FortniteClient-Win64-Shipping'{'Fortnite'} default{$key}}
+    $caption.TextTrimming='CharacterEllipsis'
+    $entry.Content=$caption
+    [void]$Games.Items.Add($entry)
+    return $entry
+}
+function Select-Game([string]$key){
+    $entry=Register-Game $key
+    if(!$entry){Notice 'Choose a game executable with a short name and no spaces.';return}
+    $Games.SelectedItem=$entry
+    $Games.ScrollIntoView($entry)
+}
+$Games.Add_SelectionChanged({
+    if(!$Games.SelectedItem -or (Running)){return}
+    $key=$Games.SelectedItem.Tag
+    $ExeBox.Text=$key
+    $Consent.IsChecked=$false
+    $saved=$script:catalog[$key]
+    $Modes.Text=if($saved){$saved.mode}else{''}
+    $Light.Value=if($saved){$saved.level}else{100}
+    $Bright.IsChecked=$saved -and $saved.brightness -and $key -eq 'VALORANT'
+    Update-Options
+    $Hint.Text='Save changes before switching games. Start monitors the selected game.'
+})
+$Other.Add_Click({
+    $dialog=[Microsoft.Win32.OpenFileDialog]::new()
+    $dialog.Filter='Game executable (*.exe)|*.exe'
+    $dialog.Title='Choose the game itself, not the launcher'
+    if($dialog.ShowDialog($view)){Select-Game ([IO.Path]::GetFileNameWithoutExtension($dialog.FileName))}
+})
+$Scan.Add_Click({
+    if(Running){return}
+    try {
+        $found=@{}
+        $roots=@{}
+        foreach($disk in [IO.DriveInfo]::GetDrives()){
+            if($disk.DriveType -ne 'Fixed' -or !$disk.IsReady){continue}
+            $rootDir=$disk.RootDirectory.FullName
+            foreach($sub in 'SteamLibrary','Steam','Program Files (x86)\Steam','Games\SteamLibrary'){
+                $roots[(Join-Path $rootDir $sub)]=$true
+            }
+            foreach($sub in 'Riot Games','Games\Riot Games'){
+                if([IO.File]::Exists((Join-Path $rootDir "$sub\VALORANT\live\VALORANT.exe"))){$found['VALORANT']=$true}
+            }
+        }
+        $steam=(Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+        if($steam -match '^[a-z]:[\\/]'){
+            $roots[$steam]=$true
+            $manifest=Join-Path $steam 'steamapps\libraryfolders.vdf'
+            if([IO.File]::Exists($manifest)){
+                foreach($row in (Get-Content -LiteralPath $manifest -TotalCount 2000)){
+                    if($row -match '^\s*"path"\s+"([a-z]:[^"]+)"'){$roots[$Matches[1].Replace('\\','\')]=$true}
+                }
+            }
+        }
+        $known=@{
+            'Counter-Strike Global Offensive\game\bin\win64\cs2.exe'='cs2'
+            'Apex Legends\r5apex.exe'='r5apex'
+            'Dota 2 beta\game\bin\win64\dota2.exe'='dota2'
+            'PUBG\TslGame\Binaries\Win64\TslGame.exe'='TslGame'
+            'ELDEN RING\Game\eldenring.exe'='eldenring'
+            'Cyberpunk 2077\bin\x64\Cyberpunk2077.exe'='Cyberpunk2077'
+            'Team Fortress 2\tf_win64.exe'='tf_win64'
+        }
+        foreach($base in $roots.Keys){
+            foreach($rel in $known.Keys){
+                if([IO.File]::Exists("$base\steamapps\common\$rel")){$found[$known[$rel]]=$true}
+            }
+        }
+        $epic=Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests'
+        foreach($meta in (Get-ChildItem -LiteralPath $epic -Filter '*.item' -File -ErrorAction SilentlyContinue | Select-Object -First 200)){
+            try{
+                $data=Get-Content -LiteralPath $meta.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                if($data.InstallLocation -notmatch '^[a-z]:[\\/]' -or $data.LaunchExecutable -notmatch '\.exe$'){continue}
+                $file=Join-Path $data.InstallLocation $data.LaunchExecutable
+                if([IO.File]::Exists($file)){$found[[IO.Path]::GetFileNameWithoutExtension($file)]=$true}
+            }catch{continue}
+        }
+        $count=0
+        foreach($key in ($found.Keys | Sort-Object)){if((Register-Game $key)){$count++}}
+        $Hint.Text="Detected $count games. VALORANT and CS2 are presets. Use + Add for missing games."
+    }catch{$Hint.Text='Scan incomplete. Use + Add to select the game.'}
+})
+function Show-Rates {
+    if($Modes.Text.Trim() -notmatch '^(\d{3,4})x(\d{3,4})$'){$RateInfo.Text='Enter a resolution such as 2400x1600.';return}
+    try{
+        $available=[StretchV51FocusDisplay]::Rates([int]$Matches[1],[int]$Matches[2])
+        $RateInfo.Text=if($available){"Windows lists $($available -join ', ') Hz. Check profile tests the current rate."}else{'No Windows mode found. See Recovery for driver setup.'}
+    }catch{$RateInfo.Text='Could not read refresh rates. Try Check profile.'}
+}
+$Rates.Add_Click({Show-Rates})
 function Game-Name {return ($ExeBox.Text.Trim() -replace '\.exe$','')}
 $ExeBox.Add_TextChanged({$Consent.IsChecked=$false;Update-Options})
 $pages=@($HomePanel,$ProfilePage,$ActivityPage,$Recovery,$SettingsPage,$AboutPage)
@@ -351,7 +448,8 @@ $frame=New-Object Windows.Threading.DispatcherFrame
 $view.Add_Closed({$frame.Continue=$false})
 function Save-Options {
     $obj=@{game=(Game-Name);mode="${w}x$h";brightness=[bool]$Bright.IsChecked;level=[int]$Light.Value}
-    $obj | ConvertTo-Json | Set-Content -LiteralPath "$settings.tmp" -Encoding UTF8
+    $script:catalog[$obj.game]=$obj
+    @{active=$obj.game;profiles=@($script:catalog.Values)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$settings.tmp" -Encoding UTF8
     Move-Item -LiteralPath "$settings.tmp" -Destination $settings -Force
 }
 $Save.Add_Click({
@@ -399,6 +497,7 @@ function Validate-Profile {
         $script:h=[int]$Matches[2]
         if($w -lt 640 -or $h -lt 480 -or $w -gt $d[0] -or $h -gt $d[1] -or ($w -eq $d[0] -and $h -eq $d[1])){Notice 'Choose a smaller mode of at least 640x480.';return $false}
         if([StretchV51FocusDisplay]::Change($w,$h,$d[2],$d[3],$true) -ne 0){
+            Show-Rates
             Notice "$choice unavailable at $($d[2]) Hz. See Recovery or choose another mode. Display unchanged."
             return $false
         }
@@ -410,7 +509,7 @@ function Validate-Profile {
 function Launch-Engine($options){
     $script:worker=Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -File `"$folder\Engine.ps1`" $options"
     $Hint.Foreground='#CCCCCC'
-    foreach($item in $ExeBox,$Cs,$Val,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
+    foreach($item in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
     $StopBtn.IsEnabled=$true
     $Hint.Text='Starting display service. Check Activity for confirmation.'
 }
@@ -479,13 +578,15 @@ function Show-Recovery {$Nav.SelectedIndex=3}
 function Update-RatioHint {
     $RatioHint.Visibility='Collapsed'
     if((Game-Name) -eq 'VALORANT' -and $Modes.Text -match '^\s*(\d{3,4})\s*x\s*(\d{3,4})\s*$' -and ([int]$Matches[1]*20 -lt [int]$Matches[2]*29)){
-        $RatioHint.Text='Below 1.45:1. VALORANT may reset this resolution. Try a wider mode.'
+        $RatioHint.Text=if([int]$Matches[1]*3 -eq [int]$Matches[2]*4){'4:3 may show black bars above and below gameplay. Try 1.45:1.'}else{'Narrow modes may reset during loading.'}
         $RatioHint.Visibility='Visible'
     }
 }
 function Update-Options {
     Update-RatioHint
-    $Target.Text=if($Consent.IsChecked){"Laptop stretch   /   $($Modes.Text)"}else{"Resolution only   /   $($Modes.Text)"}
+    $LaptopOptions.Visibility=if((Game-Name) -eq 'VALORANT'){'Visible'}else{'Collapsed'}
+    $kind=if($Consent.IsChecked){'Laptop stretch'}else{'Resolution only'}
+    $Target.Text=(Game-Name)+'   /   '+$kind
     $Consent.IsEnabled=!(Running) -and (Game-Name) -eq 'VALORANT'
     $Bright.IsEnabled=!(Running) -and $Consent.IsChecked
     $Light.IsEnabled=$Bright.IsEnabled -and $Bright.IsChecked
@@ -499,6 +600,7 @@ $Light.Add_ValueChanged({Update-Options})
 $Consent.Add_Click({Update-Options})
 $Modes.AddHandler([Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent,[Windows.Controls.TextChangedEventHandler]{
     $Hint.Foreground='#CCCCCC'
+    $RateInfo.Text='Select Check Hz for available refresh rates.'
     $Hint.Text='Click Check profile to verify the selected mode.'
     Update-RatioHint
 })
@@ -512,7 +614,7 @@ $timer.Add_Tick({
     if(!$view.IsVisible -or $view.WindowState -eq 'Minimized'){
         if($busy -or $null -eq $script:worker){return}
     }
-    foreach($control in $ExeBox,$Cs,$Val,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
+    foreach($control in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
     $Status.Text=if($busy){'SERVICE ACTIVE'}elseif(Test-Path $StateFile){'RECOVERY PENDING'}else{'STANDBY'}
     $StopBtn.IsEnabled=$busy -or (Test-Path $StateFile)
     Update-Options
@@ -543,6 +645,13 @@ $view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restor
 try {
     if($SmokeTest){
         if((Read-Resources).memory -le 0){throw 'Resource counters unavailable'}
+        Select-Game 'VALORANT'
+        $Consent.IsChecked=$true
+        $script:catalog['cs2']=@{game='cs2';mode='1280x960';brightness=$false;level=100}
+        Select-Game 'cs2'
+        if($Consent.IsChecked -or $Modes.Text -ne '1280x960' -or $LaptopOptions.Visibility -ne 'Collapsed'){throw 'Game profile failed'}
+        Select-Game 'VALORANT'
+        if($Modes.Text -or $Consent.IsChecked){throw 'Profile isolation failed'}
         $samples=@('2320x1600','1920x1280','1440x1080','1920x1080')
         if((Find-Ratio $samples 3 2) -ne '1920x1280'){throw '3:2 preset failed'}
         if((Find-Ratio $samples 29 20) -ne '2320x1600'){throw '1.45 preset failed'}
@@ -573,6 +682,7 @@ try {
             if(($index -eq 2) -ne ($Scroll.Visibility -eq "Collapsed")){throw "Activity scroll isolation failed"}
             if($pages[$index].Visibility -ne 'Visible'){throw 'Navigation failed'}
         }
+        if($RatioHint.Text -notmatch 'black bars'){throw '4:3 guidance failed'}
         if($RatioHint.Visibility -ne 'Visible'){throw 'Narrow ratio warning missing'}
         $Modes.Text='2320x1600'
         Update-RatioHint
@@ -589,16 +699,26 @@ try {
         if($Recovery.Visibility -ne 'Visible'){throw 'Recovery panel failed'}
         return
     }
+    [void](Register-Game 'VALORANT')
+    [void](Register-Game 'cs2')
+    $lastGame='VALORANT'
     if(Test-Path $settings){
         try {
-            $pref=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
-            if($pref.mode -notmatch '^[0-9]{3,4}x[0-9]{3,4}$' -or $pref.brightness -isnot [bool] -or [int]$pref.level -notin (1..100)){throw 'invalid'}
-            if($pref.game -is [string] -and $pref.game -match '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\z'){$ExeBox.Text=$pref.game}
-            $Modes.Text=$pref.mode
-            $Light.Value=[int]$pref.level
-            $Bright.IsChecked=$pref.brightness
+            $store=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+            $records=if($store.profiles){$store.profiles}else{$store}
+            foreach($pref in $records){
+                if($pref.mode -notmatch '^[0-9]{3,4}x[0-9]{3,4}$' -or $pref.brightness -isnot [bool] -or [int]$pref.level -notin (1..100)){continue}
+                $key=if($pref.game){[string]$pref.game}else{'VALORANT'}
+                $entry=Register-Game $key
+                if(!$entry){continue}
+                $script:catalog[$entry.Tag]=@{game=$entry.Tag;mode=[string]$pref.mode;brightness=$pref.brightness;level=[int]$pref.level}
+                $lastGame=$entry.Tag
+            }
+            if($store.active -and $script:catalog.ContainsKey([string]$store.active)){$lastGame=$store.active}
         } catch {Log 'Saved profile unreadable. Select settings again.'}
-    } elseif(Test-Path $targetFile){$Modes.Text=Get-Content $targetFile -First 1}
+    }
+    Select-Game $lastGame
+    if(!(Test-Path $settings) -and (Test-Path $targetFile)){$Modes.Text=Get-Content $targetFile -First 1}
     $passed=Validate-Profile
     try {
         $driverFile=Join-Path $Root 'driver-state.txt'

@@ -1,20 +1,24 @@
-# StretchPilot · 0.1.0-alpha.6
+# StretchPilot · 0.1.0-alpha.7
 
 A portable, experimental Windows dashboard for one active display. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
 
 ## Quick start
 
 1. Close the game. Steam or Riot Client may stay open.
-2. Open Display. Select VALORANT, CS2 or Other game. For Other game enter the process name shown in Task Manager Details, such as game.exe. Use letters A-Z, digits, underscores, dots or hyphens, no paths or spaces. Only the name is saved locally. The app never launches the executable.
+2. On Display, choose a game. Scan checks common Riot folders on fixed drives, selected Steam games in default and registered libraries, and local Epic manifests. VALORANT and CS2 are built-in choices. Use + Add to select another game executable. Names support letters A-Z, digits, underscores, dots and hyphens without spaces. The app stores the process name locally and never launches the file. Games with identical executable names share a profile.
 3. Pick a ratio or type a resolution. Check profile validates the current refresh rate. If no exact preset is listed, the app proposes dimensions. Unsupported modes stay blocked. See Recovery for missing driver modes.
 4. For the original VALORANT laptop workflow, enable laptop stretch and optional brightness. Otherwise leave laptop stretch off. Save profile, select Start, wait for Ready, then launch the game.
 5. Exit the game to restore the desktop. Stop and restore before changing profiles. Emergency stop is Ctrl+Alt+F10.
 
 ### Compatibility preview
 
-Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It checks for the named process in your session every 850 ms while idle and attempts one mode change. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Only one game selection is saved. Automatic start with remembered permission is limited to VALORANT laptop stretch. Turn it off before switching games.
+Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It checks for the named process in your session every 850 ms while idle and attempts one mode change. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Save before switching. Each game keeps its own resolution. VALORANT laptop profiles also store brightness. Selecting another game clears temporary monitor permission. Only the selected game is monitored. Alpha 6 preferences load as the first profile. Back up preferences.json before upgrading if you plan to downgrade. Automatic start with remembered permission is limited to VALORANT laptop stretch. Turn it off before switching games.
 
 Test on a single display first. Dedicated GPU and external monitor support is experimental. Scaling depends on the driver and game. A game can override the mode or retain black bars. Compare gameplay with the same scene at native resolution. Check game exit, emergency stop, and a second launch. Hardware compatibility is unverified.
+
+## Check a missing mode
+
+Select 3:2 or type the dimensions, then click Check Hz. This lists rates exposed by Windows for the selected dimensions and colour depth. Check profile tests the current desktop rate. A 3:2 mode at a different rate will not automatically lower the refresh rate. If the driver omits the mode, use Recovery for SRE instructions. StretchPilot does not edit driver resolution lists. In VALORANT, 4:3 may produce top and bottom black bars. Try a wider supported mode.
 
 ## Appearance and activity
 
@@ -72,7 +76,7 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 ## Release checks
 
-Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.6 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.7 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
 
 ## Startup recovery
 After the initial grace window, three consecutive foreground native-mode samples can trigger one additional resolution-only retry within 90 seconds. Monitor and brightness are untouched by the retry. Persistent mismatches still restore the desktop. The Windows smoke test checks six eligibility cases without switching display modes.

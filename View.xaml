@@ -1,4 +1,4 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 6" Width="1020" Height="690" MinWidth="830" MinHeight="530" WindowStartupLocation="CenterScreen" Background="#0B0B0B" Foreground="#F8F8F8" FontFamily="Segoe UI" FontSize="14">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 7" Width="1020" Height="690" MinWidth="830" MinHeight="530" WindowStartupLocation="CenterScreen" Background="#0B0B0B" Foreground="#F8F8F8" FontFamily="Segoe UI" FontSize="14">
 <Window.Resources>
 <SolidColorBrush xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Key="Accent" Color="#FFC56A"/>
 <SolidColorBrush xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Key="Ink" Color="#111111"/>
@@ -141,12 +141,14 @@
 <StackPanel DockPanel.Dock="Top" Margin="8,0,0,26">
 <StackPanel Orientation="Horizontal"><Path Fill="{DynamicResource LabelAccent}" Data="M0,20 L9,0 L17,0 L8,20 Z M10,20 L19,0 L27,0 L18,20 Z" VerticalAlignment="Center"/>
 <TextBlock Text="StretchPilot" FontSize="18" FontWeight="Bold" Margin="7,0,0,0"/></StackPanel>
-<TextBlock Text="WINDOWS   /   6" Foreground="#939393" FontSize="11" Margin="0,10,0,0"/>
+<TextBlock Text="WINDOWS   /   7" Foreground="#939393" FontSize="11" Margin="0,10,0,0"/>
 </StackPanel>
 <StackPanel DockPanel.Dock="Bottom" Margin="7,0">
 <TextBlock Text="Single display" Foreground="#A3A3A3"/>
 <TextBlock Name="Status" Text="STANDBY" FontWeight="Bold" Foreground="{DynamicResource LabelAccent}" FontSize="12" Margin="0,5,0,14"/>
-<Button Name="Credit" Content="&#8599;   GitHub   /   Abid" ToolTip="github.com/AbidQayyumBaharuddin" FontSize="12" Background="Transparent" Foreground="#BBBBBB"/>
+<Button Name="Credit" ToolTip="github.com/AbidQayyumBaharuddin" Padding="4,7" Margin="0,0,9,4" Background="Transparent" Foreground="#C8C8C8">
+<StackPanel Orientation="Horizontal"><Path Fill="#C8C8C8" Width="16" Height="16" Stretch="Uniform" Data="M12 0 C5.37 0 0 5.37 0 12 C0 17.3 3.44 21.8 8.2 23.4 Q9 23.6 9 22.8 L9 20.5 C5.4 21.3 4.9 19 4.9 19 Q4.3 17.5 3.5 17.2 C2.4 16.4 3.6 16.4 3.6 16.4 Q5 16.5 5.7 17.9 Q6.8 19.6 9 18.7 Q9.2 17.6 9.9 17.1 C6 16.7 4 15 4 11 Q4 8.9 5.5 7.4 Q5 6 5.7 4 C7.2 4 8.5 5 9 5.3 Q12 4.5 15 5.3 Q17 4 18.3 4 Q19 6 18.5 7.4 Q20 9 20 11 C20 15 18 16.7 14.1 17.1 Q15 18 15 19.6 L15 22.8 Q15 23.6 15.8 23.4 C20.56 21.8 24 17.3 24 12 C24 5.37 18.63 0 12 0 Z"/>
+<TextBlock Text="Abid Qayyum" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/></StackPanel></Button>
 <Button Name="TrayBtn" Content="Hide in tray"/>
 </StackPanel>
 <ListBox Name="Nav" FontWeight="SemiBold" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -179,45 +181,44 @@
 <ScrollViewer Name="Scroll" VerticalScrollBarVisibility="Auto">
 <StackPanel>
 <StackPanel Name="HomePanel" Visibility="Collapsed">
-<TextBlock Text="1   Close the game      /      2   Check profile and press Start      /      3   Wait for Ready, then launch the game" TextWrapping="Wrap" Foreground="{DynamicResource LabelAccent}" FontWeight="SemiBold" Margin="0,0,0,16"/>
-<UniformGrid Rows="1" Margin="5,0,0,20">
-<Button Name="Wide" Content="16 : 9" Height="54" FontSize="18" FontWeight="SemiBold"/>
-<Button Name="Classic" Content="3 : 2" FontSize="18" FontWeight="SemiBold"/>
-<Button Name="SquareMode" Content="1.45 : 1" FontSize="18" FontWeight="SemiBold"/>
-<Button Name="Edit" Content="4 : 3" FontSize="18" FontWeight="SemiBold"/></UniformGrid>
-<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
-<StackPanel Margin="0,0,24,0">
-<TextBlock Text="Game" FontSize="17" FontWeight="SemiBold"/>
-<WrapPanel Margin="0,8,0,8"><Button Name="Val" Content="VALORANT"/><Button Name="Cs" Content="CS2"/><Button Name="Other" Content="Other game"/></WrapPanel>
-<TextBox Name="ExeBox" Text="VALORANT" Background="#242424" Foreground="White" CaretBrush="White" BorderBrush="#424242" Padding="10,7" ToolTip="Game process name, for example cs2.exe"/>
-<TextBlock Name="Target" Foreground="{DynamicResource LabelAccent}" FontWeight="SemiBold" Margin="0,10" TextWrapping="Wrap"/>
-<CheckBox Name="Consent" Content="VALORANT laptop stretch" ToolTip="Only for a verified built-in display"/>
-<TextBlock Text="Temporarily disables the built-in monitor entry in Windows. The screen may blink when switching modes at launch and exit. Leave off for resolution only." Foreground="#B0B0B0" TextWrapping="Wrap" LineHeight="20" Margin="0,8,0,14"/>
-<TextBlock FontWeight="SemiBold" Text="GAME RESOLUTION" Foreground="{DynamicResource LabelAccent}" FontSize="13"/>
-<TextBlock Text="Choose a supported mode or enter width x height. The desktop refresh rate is preserved." TextWrapping="Wrap" LineHeight="21" Foreground="#B0B0B0" Margin="0,8,0,12"/>
-<ComboBox Name="Modes" IsEditable="True" Height="40"/>
-<TextBlock Name="RatioHint" TextWrapping="Wrap" Foreground="#FFB876" Margin="0,8,0,0" Visibility="Collapsed"/>
-<CheckBox Name="Bright" Content="Laptop stretch brightness" Margin="0,14,0,8"/>
-<DockPanel>
-<TextBlock Name="Level" DockPanel.Dock="Right" Width="65" TextAlignment="Right"/>
-<Slider Name="Light" IsEnabled="{Binding IsChecked, ElementName=Bright}" Minimum="1" Maximum="100" Value="100" IsSnapToTickEnabled="True"/>
-</DockPanel>
-<Button Name="Save" HorizontalAlignment="Left" Margin="0,12" Content="Save profile"/>
-</StackPanel>
-<StackPanel Grid.Column="1">
-<TextBlock Text="3:2 and 4:3 are experimental. Windows must support the mode. VALORANT may reset it during loading." TextWrapping="Wrap" Foreground="#BBBBBB" LineHeight="21" Margin="0,0,0,15"/>
-<Border Background="#191919" BorderBrush="#323232" BorderThickness="1" CornerRadius="9" Padding="16"><StackPanel>
-<TextBlock Text="Desktop at check" FontWeight="Bold" FontSize="16"/><TextBlock Name="Desktop" FontWeight="Bold" FontSize="18" Margin="0,8,0,0" TextWrapping="Wrap"/>
+<TextBlock Text="Close the game    /    Choose a profile and press Start    /    Launch the game when Ready" TextWrapping="Wrap" Foreground="{DynamicResource LabelAccent}" FontWeight="SemiBold" Margin="0,0,0,12"/>
+<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+<StackPanel Margin="0,0,18,0">
+<DockPanel Margin="0,0,0,7"><Button Name="Other" DockPanel.Dock="Right" Content="+ Add" Padding="9,6" Margin="5,0,0,0" ToolTip="Select the game executable"/><Button Name="Scan" DockPanel.Dock="Right" Content="Scan" Padding="9,6"/><TextBlock Text="Games" VerticalAlignment="Center" FontWeight="SemiBold"/></DockPanel>
+<TextBox Name="ExeBox" Text="VALORANT" Visibility="Collapsed"/>
+<ListBox Name="Games" Background="#161616" BorderThickness="0" Height="155" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+<Border Background="#191919" CornerRadius="8" Padding="12,9" Margin="0,10,0,6"><StackPanel>
+<TextBlock Text="Desktop at check" Foreground="#AAAAAA" FontSize="12"/><TextBlock Name="Desktop" FontWeight="SemiBold" Margin="0,3,0,0" TextWrapping="Wrap"/>
 </StackPanel></Border>
-<Border Background="#191919" BorderBrush="#323232" BorderThickness="1" CornerRadius="9" Padding="16" Margin="0,10">
-<StackPanel><TextBlock Text="Latest event" FontWeight="Bold" FontSize="16"/><TextBlock Name="Latest" Margin="0,8,0,0" MaxHeight="60" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Foreground="#B0B0B0"/></StackPanel>
-</Border></StackPanel></Grid></StackPanel>
+<Border Background="#191919" CornerRadius="8" Padding="12,9"><StackPanel>
+<TextBlock Text="Latest event" Foreground="#AAAAAA" FontSize="12"/><TextBlock Name="Latest" Margin="0,3,0,0" MaxHeight="36" FontSize="13" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+</StackPanel></Border></StackPanel>
+<StackPanel Grid.Column="1">
+<TextBlock Name="Target" FontWeight="SemiBold" FontSize="16" Margin="0,3,0,12" TextTrimming="CharacterEllipsis"/>
+<UniformGrid Rows="1" Margin="0,0,0,10">
+<Button Name="Wide" Content="16 : 9" Height="38" FontSize="15" Padding="5,6" FontWeight="SemiBold"/>
+<Button Name="Classic" Content="3 : 2" FontSize="15" Padding="5,6" FontWeight="SemiBold"/>
+<Button Name="SquareMode" Content="1.45 : 1" FontSize="15" Padding="5,6" FontWeight="SemiBold"/>
+<Button Name="Edit" Content="4 : 3" FontSize="15" Padding="5,6" FontWeight="SemiBold"/></UniformGrid>
+<DockPanel><Button Name="Rates" Content="Check Hz" DockPanel.Dock="Right" Padding="10,6" Margin="8,0,9,0" ToolTip="List Windows refresh rates for this resolution"/>
+<ComboBox Name="Modes" Height="36" IsEditable="True"/></DockPanel>
+<TextBlock Name="RateInfo" Text="Select or type a resolution. Desktop refresh rate is preserved." TextWrapping="Wrap" FontSize="12" Foreground="#BBBBBB" Margin="0,6,5,6"/>
+<TextBlock Name="RatioHint" TextWrapping="Wrap" FontSize="13" Foreground="#FFB876" Margin="0,0,0,6" Visibility="Collapsed"/>
+<StackPanel Name="LaptopOptions">
+<CheckBox Name="Consent" Content="VALORANT laptop stretch" Margin="0,5"/>
+<TextBlock Text="Temporarily disables the built-in monitor entry. The screen may blink at launch and exit. Leave off for resolution only." TextWrapping="Wrap" Foreground="#BBBBBB" FontSize="13" Margin="0,0,8,9"/>
+<CheckBox Name="Bright" Content="Game brightness" Margin="0,0,0,5"/>
+<DockPanel><TextBlock Name="Level" DockPanel.Dock="Right" Width="55" TextAlignment="Right"/>
+<Slider Name="Light" Minimum="1" Maximum="100" Value="100" IsSnapToTickEnabled="True"/></DockPanel>
+</StackPanel>
+<Button Name="Save" HorizontalAlignment="Left" Margin="0,12,0,0" Padding="15,8" Content="Save profile"/>
+</StackPanel></Grid></StackPanel>
 <StackPanel Name="ProfilePage" Visibility="Collapsed">
 <Border Background="#191919" CornerRadius="12" Padding="22"><StackPanel>
 <TextBlock Text="01   Start here, with the game closed" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LabelAccent}"/><TextBlock Text="Leave Riot Client or Steam open. If the game is already running, close it first." Margin="0,6,0,20" TextWrapping="Wrap" LineHeight="22"/>
-<TextBlock Text="02   Set up Display" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LabelAccent}"/><TextBlock Text="Choose VALORANT, CS2 or enter the game executable name from Task Manager, Details. Use the game itself, not its launcher. Select a ratio or type a resolution and click Check profile." Margin="0,6,0,20" TextWrapping="Wrap" LineHeight="22"/>
+<TextBlock Text="02   Set up Display" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LabelAccent}"/><TextBlock Text="Select a game, scan common game folders or use + Add to select its .exe. Save each profile before switching. Only the selected game is monitored. Select a ratio or type a resolution and click Check profile." Margin="0,6,0,20" TextWrapping="Wrap" LineHeight="22"/>
 <TextBlock Text="03   Choose how to stretch" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LabelAccent}"/><TextBlock Text="Use resolution only for a desktop or external display. For VALORANT on a built-in panel, enable laptop stretch to temporarily disable the monitor device. Save your profile." Margin="0,6,0,20" TextWrapping="Wrap" LineHeight="22"/>
-<TextBlock Text="04   Press Start before Play" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LabelAccent}"/><TextBlock Text="Wait for Ready in Activity. Then launch your game normally. Keep StretchPilot open or in the tray. Use full-screen scaling in your GPU settings if you see black bars. Games can override Windows resolution." Margin="0,6,0,20" TextWrapping="Wrap" LineHeight="22"/>
+<TextBlock Text="04   Press Start before Play" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LabelAccent}"/><TextBlock Text="Wait for Ready in Activity. Then launch your game normally. Keep StretchPilot open or in the tray. If 4:3 adds black bars, try 1.45:1. Use full-screen scaling in your GPU settings if you see black bars. Games can override Windows resolution." Margin="0,6,0,20" TextWrapping="Wrap" LineHeight="22"/>
 <TextBlock Text="05   Finish or recover" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LabelAccent}"/><TextBlock Text="Exit the game to restore the desktop. Select Stop and restore before changing profiles. Press Ctrl + Alt + F10 for an emergency stop. If recovery is pending, reconnect the original screen and use Recovery." Margin="0,6,0,20" TextWrapping="Wrap" LineHeight="22"/><Button Name="Back" Content="Go to Display" HorizontalAlignment="Left"/>
 </StackPanel></Border></StackPanel>
 <StackPanel Name="Recovery" Visibility="Collapsed">

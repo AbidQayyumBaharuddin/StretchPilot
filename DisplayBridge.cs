@@ -161,6 +161,18 @@ public class StretchV51FocusDisplay {
         yield return m.dmPelsWidth+"x"+m.dmPelsHeight;
     }
   }
+  public static int[] Rates(int w, int h) {
+    int depth=Current()[3];
+    var rates=new System.Collections.Generic.SortedSet<int>();
+    for(int i=0;i<4096;i++){
+      DEVMODE m=new DEVMODE();
+      m.dmSize=(short)Marshal.SizeOf(typeof(DEVMODE));
+      if(!EnumDisplaySettings(null,i,ref m)) break;
+      if(m.dmPelsWidth==w && m.dmPelsHeight==h && m.dmBitsPerPel==depth && m.dmDisplayFrequency>1)
+        rates.Add(m.dmDisplayFrequency);
+    }
+    return new System.Collections.Generic.List<int>(rates).ToArray();
+  }
   public static int[] Current() {
     DEVMODE dm = new DEVMODE();
     dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));

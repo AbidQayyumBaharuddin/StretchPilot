@@ -1,7 +1,7 @@
-# StretchPilot 0.1.0-alpha.6
+# StretchPilot 0.1.0-alpha.7
 
-Display now includes profile controls, 3:2 and 4:3 checks, a Start button and launch instructions. Guide explains setup and recovery. Settings includes colour swatches, RGB and hex entry.
+Compact Display page with per-game profiles, on-demand discovery, manual executable selection and a simplified author link. Save before switching games. Only the selected game is monitored.
 
-Experimental resolution-only detection for CS2 and named game processes supports one active display, including external displays. Games may override resolution. Only VALORANT laptop stretch can disable the verified internal monitor and set brightness. No universal aspect ratio cutoff is enforced.
+Check Hz lists available refresh rates without changing the display. Adding missing driver modes still requires external tools. VALORANT shows a warning for 4:3 letterboxing.
 
-Unsigned Windows x64 preview. Exit the previous version after restoration. Read README before testing. Keep logs and recovery files private.
+Unsigned Windows x64 preview for one active display. Stop and restore before upgrading. Back up preferences.json locally for rollback. Never upload logs, game inventories or recovery files.
