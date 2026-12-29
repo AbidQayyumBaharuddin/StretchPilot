@@ -51,6 +51,20 @@ function Test-Game {
     if ($StandardGame) { return [StretchV51FocusDisplay]::RunningGame($StandardGame,$SessionId) }
     return [bool](Get-Game)
 }
+# Ignore inactive monitor entries only when one live target matches exactly.
+function Resolve-ActiveMonitor {
+    $devices=@(Get-PnpDevice -Class Monitor -PresentOnly)
+    if($devices.Count -eq 1){return $devices[0].InstanceId}
+    $live=@(foreach($device in $devices){
+        if(!$device.InstanceId){continue}
+        try{
+            [void][StretchV51FocusDisplay]::VerifyDisplay($device.InstanceId,$false)
+            $device.InstanceId
+        }catch{continue}
+    })
+    if($live.Count -ne 1){throw 'Use one active display and disconnect virtual screens.'}
+    return $live[0]
+}
 function Get-PanelProblem { [StretchV51FocusDisplay]::Problem($MonitorId) }
 function Assert-Panel([switch]$PassThru) {
     $route = [StretchV51FocusDisplay]::VerifyDisplay($MonitorId,(!$StandardGame))
@@ -498,9 +512,7 @@ function Start-Standard {
 }
 if ($Inspect) { return }
 if (!$Restore -and ((!$AllowPanel -and !$StandardGame) -or $GameW -lt 640 -or $GameH -lt 480)) { throw 'Use the dashboard.' }
-$panels = @(Get-PnpDevice -Class Monitor -PresentOnly)
-if ($panels.Count -ne 1) { Log 'Connect one display.'; exit 1 }
-$MonitorId = $panels[0].InstanceId
+try{$MonitorId=Resolve-ActiveMonitor}catch{Log 'Use one active display.';exit 1}
 $mutex = [System.Threading.Mutex]::new($false,'Local\ValorantStretchV2')
 $locked = $false
 try {

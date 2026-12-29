@@ -18,7 +18,9 @@ class Launcher {
             if (args.Length == 1 && args[0] == "--login") start.Arguments += " -LoginLaunch";
             start.WorkingDirectory = root;
             start.UseShellExecute = true;
-            start.Verb = "runas";
+            var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            if (!new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+                start.Verb = "runas";
             start.WindowStyle = ProcessWindowStyle.Hidden;
             using (var p = Process.Start(start)) {
                 if (!p.WaitForExit(5000)) return;

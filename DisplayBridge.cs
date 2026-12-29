@@ -194,6 +194,8 @@ public class StretchV51FocusDisplay {
   }
 }
 public static class PilotCaption {
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    public static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr handle, int id, ref int value, int size);
 }

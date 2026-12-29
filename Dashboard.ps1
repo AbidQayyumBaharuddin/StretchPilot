@@ -1,8 +1,11 @@
 #Requires -RunAsAdministrator
 param([switch]$SmokeTest,[switch]$LoginLaunch)
+# Load OS modules from the system PowerShell installation in this process only.
+$env:PSModulePath=Join-Path $PSHOME 'Modules'
 Add-Type -AssemblyName PresentationFramework
 $folder = $PSScriptRoot
 . "$folder\Engine.ps1" -Inspect
+if(!$SmokeTest){[void][PilotCaption]::SetCurrentProcessExplicitAppUserModelID('StretchPilot.Desktop')}
 $view = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText("$folder\View.xaml"))
 $view.Add_SourceInitialized({
     try {
@@ -243,7 +246,7 @@ function Switch-Page {
         $pages[$i].Visibility=if($i -eq $Nav.SelectedIndex){'Visible'}else{'Collapsed'}
     }
     $Scroll.Visibility=if($Nav.SelectedIndex -eq 2){'Collapsed'}else{'Visible'}
-    $TitleText.Text=@('Your game display','How to play','Activity log','Display recovery','Startup and tray','About StretchPilot')[$Nav.SelectedIndex]
+    $TitleText.Text=@('Your game display','How to play','Activity log','Display recovery','Startup and detection','About StretchPilot')[$Nav.SelectedIndex]
     if($Nav.SelectedIndex -eq 2 -and $script:raw){Render-Activity}
     $Scroll.ScrollToTop()
 }
@@ -335,7 +338,9 @@ function Simple-Event([string]$message){
 }
 function Render-Activity {
     $Feed.Document.Blocks.Clear()
-    foreach($line in ($script:raw -split '\r?\n')){
+    [string[]]$recent=$script:raw -split '\r?\n'
+    [array]::Reverse($recent)
+    foreach($line in $recent){
         if(!$line){continue}
         $bad=$line -match 'error|aborted|failed|unavailable|mismatch|incomplete|pending|unsupported|Below 1.45'
         if($Warnings.IsChecked -and !$bad){continue}
@@ -360,7 +365,7 @@ function Render-Activity {
     if(!$Feed.Document.Blocks.Count){
         $Feed.Document.Blocks.Add([Windows.Documents.Paragraph]::new([Windows.Documents.Run]::new('No matching events.')))
     }
-    $Feed.ScrollToEnd()
+    $Feed.ScrollToVerticalOffset(0)
 }
 $Detailed.Add_Click({Save-Appearance;Render-Activity;$Latest.Text='';$script:lastStamp=$null})
 $Warnings.Add_Click({Render-Activity})
@@ -535,17 +540,63 @@ $SmallMode.Add_Click({$NewMode.Text='1740x1200'})
 $ThreeTwo.Add_Click({$NewMode.Text='2400x1600'})
 $AddMode.Add_Click({Edit-ScaledMode $false})
 $UndoMode.Add_Click({Edit-ScaledMode $true})
-function Profile-Key {
-    $driver=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution} | ForEach-Object {$_.DriverVersion})
-    if($driver.Count -ne 1 -or !$driver[0] -or !$script:panelKey){throw 'Cannot identify one display driver.'}
-    $value=@($folder,$script:panelKey,$driver[0],($d -join ','),$w,$h,$Bright.IsChecked,[int]$Light.Value) -join '|'
+function Profile-Key([bool]$laptop) {
+    $driver=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution -and $_.DriverVersion} | ForEach-Object { $_.PNPDeviceID+'|'+$_.DriverVersion } | Sort-Object -Unique)
+    if(!$driver.Count -or !$script:panelKey){throw 'Cannot verify the active graphics driver.'}
+    $value=@((Game-Name),$laptop,$folder, $script:panelKey,($driver -join ' ; '),($d -join ','),$w,$h,$Bright.IsChecked,[int]$Light.Value) -join '|'
     $hash=[Security.Cryptography.SHA256]::Create()
     try {return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($value)))} finally {$hash.Dispose()}
 }
 $script:approved=''
+$script:approvedLaptop=$false
 $script:lightMode=$true
 $script:useTray=$false
-$script:hideLogin=$false
+# One opt-in task per interactive administrator. Portable copies cannot register.
+$loginSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$taskName="StretchPilot-Login-$loginSid"
+$taskMarker='StretchPilot interactive sign-in v1'
+$installRoot=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'StretchPilot'
+function Test-Installed {
+    if($folder -ine $installRoot -or ![Environment]::Is64BitProcess){return $false}
+    foreach($file in @($installRoot,$exe,"$folder\Engine.ps1","$folder\View.xaml","$folder\Dashboard.ps1","$folder\DisplayBridge.dll","$folder\Pilot.ico")){
+        if(!(Test-Path -LiteralPath $file) -or ((Get-Item -LiteralPath $file -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+    }
+    return $true
+}
+function Get-LoginTask {
+    $task=Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
+    if($task -and ($task.Description -ne $taskMarker -or @($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ine "$installRoot\StretchPilot.exe" -or $task.Actions[0].Arguments -ne '--login')){
+        throw 'The startup task belongs to another configuration. Check Task Scheduler.'
+    }
+    return $task
+}
+function Set-LoginTask([bool]$enable){
+    $old=Get-LoginTask
+    $legacy=$false
+    if(Test-Path -LiteralPath $link){
+        $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
+        $legacy=$shortcut.Description -eq 'StretchPilot dashboard startup' -and $shortcut.TargetPath -ieq $exe -and $shortcut.Arguments -eq '--login'
+        if(!$legacy){throw 'A different startup shortcut exists. Review it before changing sign-in.'}
+    }
+    if($enable){
+        if(!(Test-Installed)){throw 'Use the installer in Program Files to enable sign-in.'}
+        if(!$old){
+            if(!(Show-PilotDialog 'Start when you sign in?' 'Windows will run the installed StretchPilot as administrator at your sign-in using Task Scheduler. You can turn this off here. Your game profile still needs separate approval.' 'Enable')){return $false}
+            $action=New-ScheduledTaskAction -Execute $exe -Argument '--login' -WorkingDirectory $folder
+            $trigger=New-ScheduledTaskTrigger -AtLogOn -User $loginSid
+            $trigger.Delay='PT12S'
+            $principal=New-ScheduledTaskPrincipal -UserId $loginSid -LogonType Interactive -RunLevel Highest
+            $options=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+            Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Description $taskMarker -Action $action -Trigger $trigger -Settings $options -Principal $principal -ErrorAction Stop | Out-Null
+        }elseif($old.State -eq 'Disabled'){Enable-ScheduledTask -InputObject $old -ErrorAction Stop | Out-Null}
+        if(!(Get-LoginTask)){throw 'Windows did not register startup.'}
+    }elseif($old){
+        Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
+    }
+    if($legacy){Remove-Item -LiteralPath $link}
+    return $true
+}
+$script:hideLogin=$true
 if(!$SmokeTest){
     if((Test-Path $LogFile) -and (Get-Item $LogFile).Length -ge 1MB){
         try {Move-Item -LiteralPath $LogFile -Destination "$LogFile.old" -Force}catch{}
@@ -554,12 +605,19 @@ if(!$SmokeTest){
         if(Test-Path $uiFile){
             $prefs=Get-Content $uiFile -Raw | ConvertFrom-Json
             if($prefs.eco -is [bool]){$script:lightMode=$prefs.eco}
-            if($prefs.approved -is [string]){$script:approved=$prefs.approved}
+            if($prefs.approved -is [string]){
+                $script:approved=$prefs.approved
+                $script:approvedLaptop=($prefs.laptop -is [bool] -and $prefs.laptop)
+            }
             $script:useTray=($prefs.tray -eq $true)
             $script:hideLogin=($prefs.hidden -eq $true)
         }
     }catch{Log 'Window preferences unreadable.'}
-    $Login.IsChecked=Test-Path $link
+    try{
+        $existing=Get-LoginTask
+        $Login.IsChecked=($existing -and $existing.State -ne 'Disabled') -or (Test-Path -LiteralPath $link)
+        if(!$existing -and (Test-Path -LiteralPath $link)){$Login.Content='Start at sign-in (Apply to upgrade startup)'}
+    }catch{Log 'Startup status unavailable.'}
 }
 $Eco.IsChecked=$script:lightMode
 $MinTray.IsChecked=$script:useTray
@@ -569,30 +627,25 @@ $ApplyPrefs.Add_Click({
     try {
         $approval=''
         if($AutoWatch.IsChecked){
-            if((Game-Name) -ne 'VALORANT' -or !$Consent.IsChecked){Show-PilotDialog 'Check automatic start' 'Choose VALORANT and enable laptop stretch on Display, or turn off automatic start.';return}
             if(Running){Show-StopHelp;return}
             if(!(Validate-Profile)){return}
-            if(!(Show-PilotDialog 'Remember this profile?' 'StretchPilot will start detection when it opens. During play it can temporarily disable the monitor entry and change resolution and brightness.' 'Remember')){return}
-            $approval=Profile-Key
+            $laptop=[bool]$Consent.IsChecked -and (Game-Name) -eq 'VALORANT'
+            $approval=Profile-Key $laptop
+            if($approval -cne $script:approved){
+                $scope=if($laptop){'Laptop stretch temporarily disables the monitor entry and can change brightness.'}else{'Only the display resolution will change.'}
+                if(!(Show-PilotDialog 'Start game detection automatically?' "When StretchPilot opens it will wait for $(Game-Name). $scope" 'Remember')){return}
+            }
             Save-Options
-        }
-        $shell=New-Object -ComObject WScript.Shell
-        $shortcut=$shell.CreateShortcut($link)
-        if((Test-Path $link) -and ($shortcut.Description -ne 'StretchPilot dashboard startup')){throw 'Existing shortcut belongs to another installation.'}
-        if($Login.IsChecked){
-            if(!(Test-Path $exe)){throw 'Build the launcher first or use the Windows artifact.'}
-            $shortcut.TargetPath=$exe
-            $shortcut.Description='StretchPilot dashboard startup'
-            $shortcut.Arguments='--login'
-            $shortcut.WorkingDirectory=$folder
-            $shortcut.Save()
-        }elseif(Test-Path $link){Remove-Item -LiteralPath $link}
+        }else{$laptop=$false}
+        if(!(Set-LoginTask ([bool]$Login.IsChecked))){return}
+        $Login.Content='Start StretchPilot when I sign in'
         $script:useTray=[bool]$MinTray.IsChecked
         $script:hideLogin=[bool]$HiddenStart.IsChecked
         $script:lightMode=[bool]$Eco.IsChecked
-        @{eco=$script:lightMode;tray=$script:useTray;hidden=$script:hideLogin;approved=$approval}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
+        @{eco=$script:lightMode;tray=$script:useTray;hidden=$script:hideLogin;approved=$approval;laptop=$laptop}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
         $script:approved=$approval
-        $Hint.Text='Window settings saved.'
+        $script:approvedLaptop=$laptop
+        $Hint.Text=if($Login.IsChecked){'Startup enabled. StretchPilot will open after sign-in.'}else{'Settings saved. Sign-in startup is off.'}
         $Hint.Foreground='#67DEC3'
     }catch{Notice "Settings failed. $_"}
 })
@@ -655,9 +708,7 @@ function Validate-Profile {
     $StandardGame=if($name -ne 'VALORANT'){$name}elseif(!$Consent.IsChecked){'VALORANT-Win64-Shipping'}
     if((Test-Game) -or ($name -eq 'VALORANT' -and (Get-Game))){Notice 'Close the game first. Start StretchPilot before pressing Play.';return $false}
     try {
-        $devices=@(Get-PnpDevice -Class Monitor -PresentOnly)
-        if($devices.Count -ne 1){throw 'Use one display.'}
-        $MonitorId=$devices[0].InstanceId
+        $MonitorId=Resolve-ActiveMonitor
         Assert-Panel
         $script:panelKey=$MonitorId
         $script:d=[StretchV51FocusDisplay]::Current()
@@ -681,6 +732,7 @@ function Validate-Profile {
     } catch {Notice "Check failed. Use one healthy display. Turn off laptop stretch on external monitors. $_";return $false}
 }
 function Launch-Engine($options){
+    $script:lastBusy=$null
     $script:worker=Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -File `"$folder\Engine.ps1`" $options"
     $Hint.Foreground='#CCCCCC'
     foreach($item in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
@@ -788,10 +840,15 @@ $timer.Add_Tick({
     if(!$view.IsVisible -or $view.WindowState -eq 'Minimized'){
         if($busy -or $null -eq $script:worker){return}
     }
-    foreach($control in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
-    $Status.Text=if($busy){'SERVICE ACTIVE'}elseif(Test-Path $StateFile){'RECOVERY PENDING'}else{'STANDBY'}
-    $StopBtn.IsEnabled=$busy -or (Test-Path $StateFile)
-    Update-Options
+    $pending=!$busy -and [IO.File]::Exists($StateFile)
+    if($script:lastBusy -ne $busy -or $script:lastPending -ne $pending){
+        $script:lastBusy=$busy
+        $script:lastPending=$pending
+        foreach($control in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
+        $Status.Text=if($busy){'SERVICE ACTIVE'}elseif($pending){'RECOVERY PENDING'}else{'STANDBY'}
+        $StopBtn.IsEnabled=$busy -or $pending
+        Update-Options
+    }
     try {
         $stamp=[IO.File]::GetLastWriteTimeUtc($LogFile)
         if($stamp -ne $script:lastStamp -and [IO.File]::Exists($LogFile)){
@@ -826,6 +883,9 @@ try {
         $blocked=$false
         try{[void](Find-ModeRecord '2320160000000165' '17401200' @(2560,1600,165,32) @('1920x1080') -Fixture)}catch{$blocked=$true}
         if(!$blocked){throw 'Unlisted reference accepted'}
+        $testTrigger=New-ScheduledTaskTrigger -AtLogOn -User $loginSid
+        $testTrigger.Delay='PT12S'
+        if(!$testTrigger.Delay){throw 'Sign-in trigger failed'}
         if((Read-Resources).memory -le 0){throw 'Resource counters unavailable'}
         Select-Game 'VALORANT'
         $Consent.IsChecked=$true
@@ -894,7 +954,7 @@ try {
         Render-Activity
         if($Feed.Document.Blocks.Count -ne 2){throw 'Activity rendering failed'}
         $Detailed.IsChecked=$true
-        $script:raw="Timing: display preflight 40 ms"
+        $script:raw="Older message`nTiming: display preflight 40 ms"
         Render-Activity
         if(!$Feed.Document.Blocks.FirstBlock.Inlines.FirstInline.Text.StartsWith('Timing:')){throw 'Detailed view failed'}
         if((Simple-Event 'Brightness verified: 100') -ne 'Brightness is now 100%.'){throw 'Simple activity failed'}
@@ -939,8 +999,8 @@ try {
     $review=$false
     if($script:approved){
         try {
-            if((Game-Name) -ne 'VALORANT' -or !$passed -or (Profile-Key) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
-            $Consent.IsChecked=$true
+            if(!$passed -or ($script:approvedLaptop -and (Game-Name) -ne 'VALORANT') -or (Profile-Key $script:approvedLaptop) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
+            $Consent.IsChecked=$script:approvedLaptop
             Update-Options
             $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
             if(!(Running)){throw 'Service did not start.'}

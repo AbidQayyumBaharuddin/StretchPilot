@@ -1,4 +1,4 @@
-# StretchPilot · 0.1.0-alpha.8.2
+# StretchPilot · 0.1.0-alpha.9
 
 The resolution menu groups available modes by exact aspect ratio, narrowest first for the strongest horizontal stretch. A wheel notch moves the open menu by one row without changing the selection. Within each group the largest size comes first. For example, 2320x1600 and 1740x1200 appear under 1.45:1 when both are available at the current desktop refresh rate. Type a size directly to check a custom mode.
 
@@ -14,7 +14,7 @@ A portable, experimental Windows dashboard for one active display. Requires Wind
 
 ### Compatibility preview
 
-Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It checks for the named process in your session every 850 ms while idle and attempts one mode change. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Save before switching. Each game keeps its own resolution. VALORANT laptop profiles also store brightness. Selecting another game clears temporary monitor permission. Only the selected game is monitored. Alpha 6 preferences load as the first profile. Back up preferences.json before upgrading if you plan to downgrade. Automatic start with remembered permission is limited to VALORANT laptop stretch. Turn it off before switching games.
+Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It checks for the named process in your session every 850 ms while idle and attempts one mode change. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Save before switching. Each game keeps its own resolution. VALORANT laptop profiles also store brightness. Selecting another game clears temporary monitor permission. Only the selected game is monitored. Alpha 6 preferences load as the first profile. Back up preferences.json before upgrading if you plan to downgrade. Automatic detection follows one approved profile. Approve the new profile after switching games.
 
 Test on a single display first. Dedicated GPU and external monitor support is experimental. Scaling depends on the driver and game. A game can override the mode or retain black bars. Compare gameplay with the same scene at native resolution. Check game exit, emergency stop, and a second launch. Hardware compatibility is unverified.
 
@@ -40,7 +40,7 @@ Display offers 16:9, 3:2 and 1.45:1 (29:20) and 4:3 plus manual entry. Below 1.4
 
 ## VALORANT laptop resource settings
 
-Build.cmd now compiles DisplayBridge.dll and the launcher together. Keep the DLL beside the EXE. The interface uses local WPF controls, static vector shapes and system fonts. The PowerShell dashboard and watcher remain separate. Startup still uses the normal Windows elevation prompt.
+Build.cmd now compiles DisplayBridge.dll and the launcher together. Keep the DLL beside the EXE. The interface uses local WPF controls, static vector shapes and system fonts. The PowerShell dashboard and watcher remain separate. Manual launch may request elevation. Installed copies can use the optional sign-in task.
 
 - Display presets pick the largest available smaller mode matching the requested aspect ratio. Type custom dimensions directly in Display.
 - Lightweight detection defaults on. It uses Windows process events instead of frequent process scans. If an event is late or missed, stop watching, disable Lightweight detection in Settings, apply and restart watching before the next game launch.
@@ -52,8 +52,8 @@ Build.cmd now compiles DisplayBridge.dll and the launcher together. Keep the DLL
 Exit every previous watcher. Choose either StretchPilot-Setup.exe for a Start menu entry and Windows uninstall support, or the portable ZIP. The build is unsigned. Review source and verify the corresponding SHA256.txt before running. The installer uses Inno Setup 6. Windows CI builds the launcher and tests a silent install and uninstall. PowerShell remains required.
 
 1. Check and save the profile. Test with manual watching first. Stop and restore.
-2. In Settings enable Remember monitor permission and start laptop stretch on launch, apply, and confirm. This saves a local fingerprint of the current app location, panel, driver, desktop mode and game profile. A mismatch pauses automatic watching on launch. Approve again only after checking the changes.
-3. Optionally enable Open dashboard at sign-in and Start in tray. UAC remains enabled. Windows can block sign-in launch. Open from Start if needed. No game running at startup is modified.
+2. After upgrading, select your game, re-enable laptop stretch and brightness if wanted, check the profile and save it. In Settings enable Start game detection when StretchPilot opens. Confirm the profile again after any game, adapter, driver or display change.
+3. To launch at Windows sign-in, install under Program Files using the administrator account you use for gaming. Select Start StretchPilot when I sign in and optionally Start quietly in the tray. Apply settings and approve the task. This replaces the old matching Startup shortcut. Sign out and back in to test. Allow about 12 seconds plus app startup before launching a game. Check Activity for Ready. Windows policy can prevent task creation.
 4. To remove, disable all sign-in and auto-watch options, apply, exit, then use Windows Installed apps. Local preferences, recovery journals, mode backups and logs are retained. A portable copy shares these settings. Do not delete recovery data while restoration is pending.
 5. Use Recovery to undo the latest AMD addition before changing drivers or deleting local backups.
 
@@ -71,7 +71,9 @@ Save work. Close the game. Disconnect extra displays and virtual screens. Set th
 
 Display includes resolution, brightness and session permission. Click a locked setting for guidance. Close the game and select Stop and restore before editing a running profile. The desktop reading is sampled at profile check. A new driver version detected on startup is logged locally. Activity colours warnings amber and successful checks mint. Its filter only affects the display. Copy safe summary counts the last 80 events. Logs rotate at dashboard launch at 1 MiB.
 
-Settings can redirect minimize to the tray. Open at sign-in creates a current-user Startup shortcut to the compiled launcher. Use a trusted, stable folder. Elevation still requires Windows approval and may be blocked at sign-in. Watching at launch requires separate consent. Start in tray applies only to this shortcut. No elevated scheduled task is installed. Use Apply settings to persist. Keep only one preview running at once. Profiles and recovery data are shared with Alpha 2.1.
+The installed app registers a visible StretchPilot-Login task scoped to the current administrator SID. It runs the installed EXE with --login using the interactive token and highest privileges. It stores no password and leaves UAC enabled. Do not grant other users write access to the installation. Portable copies cannot register this task. To remove it, turn off sign-in and apply settings. Uninstall also checks for matching tasks. If cleanup fails, review StretchPilot-Login entries in Task Scheduler. A changed or invalid profile opens the dashboard for review.
+
+Activity shows newest entries first in both views. The on-disk log remains chronological. The dashboard avoids refreshing unchanged control states and skips log rendering in the tray. Compare resource usage on your own hardware using Measure 30 seconds. The app targets x64 Windows and one active display. Multiple inactive monitor entries are accepted only when the live route can be identified uniquely.
 
 ## Recovery
 
@@ -86,7 +88,7 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 ## Release checks
 
-Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.8.2 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.9 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
 
 ## Startup recovery
 After the initial grace window, three consecutive foreground native-mode samples can trigger one additional resolution-only retry within 90 seconds. Monitor and brightness are untouched by the retry. Persistent mismatches still restore the desktop. The Windows smoke test checks six eligibility cases without switching display modes.
