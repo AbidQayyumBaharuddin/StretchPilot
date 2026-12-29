@@ -1,8 +1,8 @@
 name: Windows build and release
 on:
   push:
-    branches: [main, alpha3, alpha5, alpha6, alpha7, alpha8, alpha81, alpha82, alpha9, alpha91, alpha10, alpha11, rc1]
-    tags: ['v1.0.0']
+    branches: [main, alpha3, alpha5, alpha6, alpha7, alpha8, alpha81, alpha82, alpha9, alpha91, alpha10, alpha11, rc1, compatibility]
+    tags: ['v1.1.0']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,6 +25,19 @@ jobs:
           if (!$window.FindName('Start')) {throw 'Missing control'}
           .\Build.cmd
           if ($LASTEXITCODE) {throw 'Launcher compilation failed'}
+          function Confirm-Package([string]$dir,[int]$expected) {
+            $test=Start-Process (Join-Path $dir 'StretchPilot.exe') -ArgumentList '--verify' -Wait -PassThru
+            if ($test.ExitCode -ne $expected) { throw 'Unexpected file check result' }
+          }
+          Confirm-Package $PWD.Path 0
+          $probe=Join-Path $env:RUNNER_TEMP 'Probe'
+          New-Item -ItemType Directory $probe | Out-Null
+          Copy-Item StretchPilot.exe,Dashboard.ps1,Engine.ps1,DisplayBridge.dll,View.xaml,Pilot.ico -Destination $probe
+          Confirm-Package $probe 0
+          Add-Content "$probe\View.xaml" 'changed'
+          Confirm-Package $probe 2
+          Remove-Item "$probe\View.xaml"
+          Confirm-Package $probe 2
           # Exit the WPF process before packaging so its icon handles are released.
           & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -STA -File .\Dashboard.ps1 -SmokeTest
           if ($LASTEXITCODE -ne 0) { throw 'Dashboard smoke test failed' }
@@ -50,7 +63,7 @@ jobs:
           Get-FileHash StretchPilot.zip,StretchPilot-Setup.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt -Encoding ASCII
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-1.0.0
+          name: StretchPilot-1.1.0
           if-no-files-found: error
           path: |
             StretchPilot.zip
@@ -58,14 +71,14 @@ jobs:
             SHA256.txt
   publish:
     needs: build
-    if: github.ref == 'refs/tags/v1.0.0'
+    if: github.ref == 'refs/tags/v1.1.0'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: StretchPilot-1.0.0
+          name: StretchPilot-1.1.0
       - name: Verify release files
         run: |
           set -euo pipefail
@@ -75,4 +88,4 @@ jobs:
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release create v1.0.0 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --title "StretchPilot 1.0.0" --latest --notes-file RELEASE.md
+        run: gh release create v1.1.0 StretchPilot.zip StretchPilot-Setup.exe SHA256.txt --verify-tag --title "StretchPilot 1.1.0" --latest --notes-file RELEASE.md

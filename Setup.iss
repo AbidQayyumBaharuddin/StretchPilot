@@ -1,8 +1,8 @@
 [Setup]
 AppId=StretchPilotPreview
 AppName=StretchPilot
-AppVerName=StretchPilot 1.0.0
-AppVersion=1.0.0
+AppVerName=StretchPilot 1.1.0
+AppVersion=1.1.0
 DefaultDirName={autopf}\StretchPilot
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -16,6 +16,10 @@ UninstallDisplayIcon={app}\StretchPilot.exe
 AppMutex=Local\StretchPilotDashboard,Local\ValorantStretchV2
 CloseApplications=no
 WizardStyle=modern
+UsePreviousAppDir=no
+DisableWelcomePage=no
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 Source: "DisplayBridge.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "StretchPilot.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -31,6 +35,8 @@ Source: "RELEASE.md"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{commonprograms}\StretchPilot"; Filename: "{app}\StretchPilot.exe"; IconFilename: "{app}\Pilot.ico"; AppUserModelID: "StretchPilot.Desktop"
 
 [Messages]
+WelcomeLabel1=Install StretchPilot 1.1
+WelcomeLabel2=StretchPilot uses Windows PowerShell to apply game display settings. This unsigned installer needs administrator permission to install under Program Files.%n%nSign-in detection and AMD driver edits are optional. Installation does not change your display mode or Windows security settings.
 FinishedHeadingLabel=StretchPilot is ready
 FinishedLabel=Choose a game and check your display profile before playing.%n%nFor automatic startup, open Settings and enable Start StretchPilot when I sign in.
 FinishedLabelNoIcons=Choose a game and check your display profile before playing.%n%nYou can enable automatic startup in Settings.
@@ -39,6 +45,18 @@ FinishedLabelNoIcons=Choose a game and check your display profile before playing
 Filename: "{app}\StretchPilot.exe"; Description: "Run StretchPilot now"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  if CurStep = ssPostInstall then begin
+    if not Exec(ExpandConstant('{app}\StretchPilot.exe'), '--verify', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      RaiseException('Could not start the installation check.');
+    if ResultCode <> 0 then
+      RaiseException('Installation check failed. Reinstall the complete package.');
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Service, RootFolder, Tasks, Entry, Def, Act: Variant;

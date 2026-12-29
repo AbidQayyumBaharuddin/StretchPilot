@@ -16,7 +16,7 @@ $view.Add_SourceInitialized({
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','OpenEditor','NewMode','ModeResult','SmallMode','ThreeTwo','AddMode','UndoMode','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'DeviceInfo','ProbeScreen','UseMatch','Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','OpenEditor','NewMode','ModeResult','SmallMode','ThreeTwo','AddMode','UndoMode','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -243,11 +243,77 @@ $Scan.Add_Click({
         $Hint.Text="Detected $count games. VALORANT and CS2 are presets. Use + Add for missing games."
     }catch{$Hint.Text='Scan incomplete. Use + Add to select the game.'}
 })
+function Rank-Sizes($sizes,$desktop,[string]$choice) {
+    $aspect=1.45
+    $area=$desktop[0]*$desktop[1]
+    if($choice -match '^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$'){
+        $aspect=[int]$Matches[1]/[double]$Matches[2]
+        $area=[int]$Matches[1]*[int]$Matches[2]
+    }
+    $ranked=foreach($size in $sizes){
+        if($size -notmatch '^([0-9]{3,4})x([0-9]{3,4})$'){continue}
+        $x=[int]$Matches[1];$y=[int]$Matches[2]
+        if($x -lt 640 -or $y -lt 480 -or $x -gt $desktop[0] -or $y -gt $desktop[1]){continue}
+        if($x -eq $desktop[0] -and $y -eq $desktop[1]){continue}
+        [pscustomobject]@{Size=$size;Width=$x;Height=$y;RatioGap=[math]::Abs($x/[double]$y-$aspect);AreaGap=[math]::Abs($x*$y-$area)}
+    }
+    $ranked | Sort-Object RatioGap,AreaGap,Size
+}
+function Read-Compatibility {
+    $UseMatch.Visibility='Collapsed'
+    $script:suggestion=$null
+    if((Running) -or (Test-Path $StateFile)){Show-StopHelp;return}
+    try {
+        $MonitorId=Resolve-ActiveMonitor
+        [void][StretchV51FocusDisplay]::VerifyDisplay($MonitorId,$false)
+        if((Get-PanelProblem) -ne 0){throw 'Display unavailable'}
+        $desktop=[StretchV51FocusDisplay]::Current()
+        if(!(Test-RestorableMode $desktop)){throw 'Unsupported desktop'}
+        $internal=$false
+        try{[void][StretchV51FocusDisplay]::VerifyDisplay($MonitorId,$true);$internal=$true}catch{}
+        $script:internalScreen=$internal
+        $kind=if($internal){'Internal screen. VALORANT laptop mode available.'}else{'External or unidentified panel. Turn off laptop stretch on Display.'}
+        $brightness='Brightness control unavailable.'
+        if($internal){try{$level=Get-Brightness;if($null -ne $level){$brightness='Brightness reading available.'}}catch{}}
+        $adapter='Windows display modes only. Adapter could not be identified uniquely.'
+        try{
+            $controllers=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution})
+            if($controllers.Count -eq 1){
+                $adapter=switch -Wildcard ($controllers[0].PNPDeviceID){
+                    'PCI\VEN_1002*' {'AMD. The optional editor checks driver support before writing.'}
+                    'PCI\VEN_10DE*' {'NVIDIA. Choose a Windows mode or configure a missing mode in NVIDIA settings if available.'}
+                    'PCI\VEN_8086*' {'Intel. Choose a Windows mode or check Intel display settings for other sizes.'}
+                    default {'Use Windows display modes.'}
+                }
+            }
+        }catch{}
+        $choice=$Modes.Text.Trim()
+        $rows=Rank-Sizes @([StretchV51FocusDisplay]::Modes()) $desktop $choice
+        $match='No smaller mode passed the Windows test.'
+        foreach($row in $rows){
+            if([StretchV51FocusDisplay]::Change($row.Width,$row.Height,$desktop[2],$desktop[3],$true) -ne 0){continue}
+            $script:suggestion=$row.Size
+            $UseMatch.Content="Select $($row.Size)"
+            $UseMatch.Visibility='Visible'
+            $match="Closest tested size to the requested ratio at $($desktop[2]) Hz. Check gameplay for black bars."
+            break
+        }
+        $DeviceInfo.Text="$kind $brightness`n$adapter`n$match"
+    } catch {$DeviceInfo.Text='Check one active, healthy display. Disconnect extra or virtual displays and verify your desktop mode.'}
+}
+$ProbeScreen.Add_Click({Read-Compatibility})
+$UseMatch.Add_Click({
+    if((Running) -or (Test-Path $StateFile)){Show-StopHelp;return}
+    if(!$script:suggestion){return}
+    $Modes.Text=$script:suggestion
+    $Nav.SelectedIndex=0
+    [void](Validate-Profile)
+})
 function Show-Rates {
     if($Modes.Text.Trim() -notmatch '^(\d{3,4})x(\d{3,4})$'){$RateInfo.Text='Enter a resolution such as 2400x1600.';return}
     try{
         $available=[StretchV51FocusDisplay]::Rates([int]$Matches[1],[int]$Matches[2])
-        $RateInfo.Text=if($available){"Windows lists $($available -join ', ') Hz. Check profile tests the current rate."}else{'No mode found. Use Add mode for AMD.'}
+        $RateInfo.Text=if($available){"Windows lists $($available -join ', ') Hz. Check profile tests the current rate."}else{'No mode found. Choose Recovery > Check hardware.'}
     }catch{$RateInfo.Text='Could not read refresh rates. Try Check profile.'}
 }
 $Rates.Add_Click({Show-Rates})
@@ -558,12 +624,13 @@ $ThreeTwo.Add_Click({$NewMode.Text='2400x1600'})
 $AddMode.Add_Click({Edit-ScaledMode $false})
 $UndoMode.Add_Click({Edit-ScaledMode $true})
 function Test-AutoRoute([string]$game,[bool]$laptop){
-    return (($game -eq 'VALORANT') -eq $laptop)
+    return (!$laptop -or $game -eq 'VALORANT')
 }
 function Profile-Key([bool]$laptop) {
     $driver=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution -and $_.DriverVersion} | ForEach-Object { $_.PNPDeviceID+'|'+$_.DriverVersion } | Sort-Object -Unique)
     if(!$driver.Count -or !$script:panelKey){throw 'Cannot verify the active graphics driver.'}
     $value=@((Game-Name),$laptop,$folder, $script:panelKey,($driver -join ' ; '),($d -join ','),$w,$h,$Bright.IsChecked,[int]$Light.Value) -join '|'
+    if(!$laptop -and (Game-Name) -eq 'VALORANT'){$value+='|resolution-only-v11'}
     $hash=[Security.Cryptography.SHA256]::Create()
     try {return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($value)))} finally {$hash.Dispose()}
 }
@@ -672,13 +739,13 @@ $ApplyPrefs.Add_Click({
             if(!(Validate-Profile)){return}
             $laptop=[bool]$Consent.IsChecked -and (Game-Name) -eq 'VALORANT'
             if(!(Test-AutoRoute (Game-Name) $laptop)){
-                Show-PilotDialog 'Laptop stretch is off' 'To start VALORANT stretch automatically, enable VALORANT laptop stretch on Display, then apply settings again. Resolution only is available with manual Start.'
+                Show-PilotDialog 'Check game profile' 'Laptop stretch requires VALORANT. Select resolution only for other games.'
                 $Nav.SelectedIndex=0
                 return
             }
             $approval=Profile-Key $laptop
             if($approval -cne $script:approved){
-                $scope=if($laptop){'Laptop stretch temporarily disables the monitor entry and can change brightness.'}else{'Only the display resolution will change.'}
+                $scope=if($laptop){'Laptop stretch temporarily disables the monitor entry and can change brightness.'}else{'Resolution only. This will not disable your monitor or adjust brightness. The game may keep black bars.'}
                 if(!(Show-PilotDialog 'Start game detection automatically?' "When StretchPilot opens it will wait for $(Game-Name). $scope" 'Remember')){return}
             }
             Save-Options
@@ -770,7 +837,7 @@ function Validate-Profile {
         if($w -lt 640 -or $h -lt 480 -or $w -gt $d[0] -or $h -gt $d[1] -or ($w -eq $d[0] -and $h -eq $d[1])){Notice 'Choose a smaller mode of at least 640x480.';return $false}
         if([StretchV51FocusDisplay]::Change($w,$h,$d[2],$d[3],$true) -ne 0){
             Show-Rates
-            Notice "$choice unavailable at $($d[2]) Hz. Try Add mode or choose another resolution."
+            Notice "$choice unavailable at $($d[2]) Hz. Use Recovery > Check hardware for alternatives."
             return $false
         }
         if($name -eq 'VALORANT' -and $w*20 -lt $h*29){Notice 'Below 1.45:1. Windows accepts this mode, but VALORANT may reset it.';return $true}
@@ -793,7 +860,7 @@ $Start.Add_Click({
         if(!$Consent.IsChecked -or (Game-Name) -ne 'VALORANT'){
             $processName=Game-Name
             if($processName -eq 'VALORANT'){
-                if(!(Show-PilotDialog 'Start without laptop stretch?' 'This changes only the Windows resolution. For stretched gameplay on a laptop, cancel and enable VALORANT laptop stretch first.' 'Resolution only')){return}
+                if(!$script:approvedResolutionStart -and !(Show-PilotDialog 'Start without laptop stretch?' 'This changes only the Windows resolution. For stretched gameplay on a laptop, cancel and enable VALORANT laptop stretch first.' 'Resolution only')){return}
                 $processName='VALORANT-Win64-Shipping'
             }
             Save-Options
@@ -951,6 +1018,8 @@ try {
         foreach($case in '639,480,60,32','640,479,60,32','8193,1080,60,32','1920,1080,501,32','1920,1080,23,32','1920,1080,60,8','1920,1080,60'){
             if(Test-RestorableMode ([int[]]($case.Split(',')))){throw 'Invalid desktop accepted'}
         }
+        $rank=@(Rank-Sizes @('2560x1600','1920x1080','2320x1600','1740x1200','320x240','3840x2160') @(2560,1600,165,32) '1856x1280')
+        if($rank.Count -ne 3 -or $rank[0].Size -ne '1740x1200'){throw 'Hardware recommendation failed'}
         $probe=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset)
         $hostTray=[StretchPilot.ResidentTray]::new($folder,$probe,$true)
         try {
@@ -979,7 +1048,7 @@ try {
         $blocked=$false
         try{[void](Find-ModeRecord '2320160000000165' '17401200' @(2560,1600,165,32) @('1920x1080') -Fixture)}catch{$blocked=$true}
         if(!$blocked){throw 'Unlisted reference accepted'}
-        if((Test-AutoRoute 'VALORANT' $false) -or !(Test-AutoRoute 'VALORANT' $true) -or (Test-AutoRoute 'cs2' $true) -or !(Test-AutoRoute 'cs2' $false)){throw 'Startup route guard failed'}
+        if(!(Test-AutoRoute 'VALORANT' $false) -or !(Test-AutoRoute 'VALORANT' $true) -or (Test-AutoRoute 'cs2' $true) -or !(Test-AutoRoute 'cs2' $false)){throw 'Startup route guard failed'}
         if((Simple-Event 'Resolution-only service ready.') -notmatch 'stretch is off'){throw 'Wrong startup status'}
         $testTrigger=New-ScheduledTaskTrigger -AtLogOn -User $loginSid
         $testTrigger.Delay='PT12S'
@@ -1112,7 +1181,7 @@ try {
         if($script:approved -and !$Reopen){
             try {
                 if(!(Test-AutoRoute (Game-Name) $script:approvedLaptop)){
-                    throw 'Select your game, enable laptop stretch for VALORANT, then apply Settings again.'
+                    throw 'Select your game and verify laptop mode, then apply Settings again.'
                 }
                 if(!$passed){throw 'Check profile failed. See Activity, then check the display again.'}
                 if([bool]$Consent.IsChecked -ne $script:approvedLaptop){throw 'Laptop stretch differs from your approval. Check Display, then apply Settings again.'}
@@ -1121,7 +1190,9 @@ try {
                 }
                 $Consent.IsChecked=$script:approvedLaptop
                 Update-Options
-                $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+                $script:approvedResolutionStart=!$script:approvedLaptop -and (Game-Name) -eq 'VALORANT'
+                try {$Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))}
+                finally {$script:approvedResolutionStart=$false}
                 if(!(Running)){throw 'Service did not start.'}
             }catch{$review=$true;Notice "Automatic start paused. $_"}
         }

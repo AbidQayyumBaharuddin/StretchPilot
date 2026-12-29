@@ -1,8 +1,8 @@
-# StretchPilot · 1.0.0
+# StretchPilot · 1.1.0
 
 StretchPilot applies a saved display resolution when your game starts and restores your desktop when you exit. You can also set VALORANT brightness on a supported laptop. The app uses local Windows controls and has no analytics.
 
-**Stable release** · x64 Windows · Windows PowerShell 5.1 and WPF · Administrator access · One active display
+**Windows desktop app** · x64 Windows · Windows PowerShell 5.1 and WPF · Administrator access · One active display
 
 [Release builds](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest) · [Release notes](RELEASE.md) · [Recovery](#recovery) · [Apache 2.0](LICENSE)
 
@@ -18,6 +18,22 @@ StretchPilot applies a saved display resolution when your game starts and restor
 
 4. Run the installer and leave **Run StretchPilot now** selected. Install under Program Files for optional sign-in. Portable users can run StretchPilot.exe from the extracted folder. Keep the app files together and restrict write access to trusted administrators.
 
+## Offline installation check
+
+The installer and launcher are unsigned. A matching checksum compares the download with the release file. It cannot establish who published it. If Windows or an administrator blocks the app, leave the protection in place and review the source or contact your administrator. Prefer the installer over manually unblocking files from the portable archive.
+
+Download SHA256.txt and the package from the same release. Run this in the download folder, changing the filename to StretchPilot.zip for portable use.
+
+```powershell
+$file = 'StretchPilot-Setup.exe'
+$actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+$lines = @(Get-Content .\SHA256.txt -ErrorAction Stop | Where-Object { $_ -eq "$actual  $file" })
+if ($lines.Count -ne 1) { throw 'Checksum mismatch. Do not run the download.' }
+'Checksum matches.'
+```
+
+Setup runs the launcher with `--verify` after copying files. The launcher compares the dashboard, display engine, view, icon and display bridge with copies embedded at build time. This detects mixed, missing or changed files. It assumes the launcher itself is intact. Direct script execution and tray reconnection do not perform this check. No security policy changes, certificate installation or network lookups are involved.
+
 ## Quick start
 
 1. Close the game. Steam or Riot Client may stay open.
@@ -27,6 +43,19 @@ StretchPilot applies a saved display resolution when your game starts and restor
 5. Exit the game to restore the desktop. Stop and restore before changing profiles. Emergency stop is Ctrl+Alt+F10.
 
 ## Compatibility
+
+Select **Recovery > Check hardware** with the game and detection stopped. This optional local check reports panel type, brightness read access and the adapter vendor when Windows reports one active controller. The rendering GPU can differ. Desktop CPUs require no vendor selection.
+
+| Configuration | Use |
+| --- | --- |
+| Verified built-in screen | VALORANT laptop stretch or resolution only. Brightness depends on the panel interface. |
+| Single external display, including NVIDIA or Intel | Resolution only. For automatic VALORANT detection leave laptop stretch off and approve the profile in Settings. |
+| Hybrid graphics | Keep the working GPU mode. Recheck the profile after changing the active adapter. |
+| Multiple active screens | Select a single screen before starting. |
+| Custom mode missing | Check hardware for an alternative. Only supported AMD driver tables allow in-app additions. |
+
+Suggestions rank smaller Windows modes by nearest aspect ratio, then nearest pixel count. With no valid request the target is 1.45:1. The first mode passing the Windows test at the current rate is offered. Selecting it rechecks the profile without saving it or changing the display. Stop and check again after docking or changing screens.
+
 
 Resolution only works with a single healthy, identifiable Windows monitor and one active display path. It listens for a process start in your session, checks the live process and attempts one mode change. If the listener is unavailable, detection falls back to 850 ms polling. It skips a changed desktop size, does not disable devices or adjust brightness, and keeps a local recovery journal. Save before switching. Each game keeps its own resolution. VALORANT laptop profiles also store brightness. VALORANT laptop stretch defaults on only for a verified built-in screen. Save profile preserves an explicit choice. Other games use resolution only. Only the selected game is monitored. Alpha 6 preferences load as the first profile. Back up preferences.json before upgrading if you plan to downgrade. Automatic detection follows one approved profile. Approve the new profile after switching games.
 
@@ -103,4 +132,4 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 Run Build.cmd on Windows with the .NET Framework x64 compiler. Use Inno Setup 6 to compile Setup.iss. The Windows workflow checks PowerShell syntax, loads the UI, tests the tray and recovery limits, builds the ZIP and installer, verifies installed files, repeats the smoke test and checks silent uninstall. It generates SHA256.txt for both downloads.
 
-A push to main builds test artifacts. The v1.0.0 tag builds the release on Windows. A separate publishing job checks both SHA-256 hashes before publishing the installer, portable archive and checksums. Report security problems privately and keep raw logs out of public issues.
+A push to main builds test artifacts. The v1.1.0 tag builds the release on Windows. A separate publishing job checks both SHA-256 hashes before publishing the installer, portable archive and checksums. Report security problems privately and keep raw logs out of public issues.

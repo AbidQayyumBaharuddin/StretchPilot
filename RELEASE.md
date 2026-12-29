@@ -1,26 +1,17 @@
-# StretchPilot 1.0.0
+# StretchPilot 1.1.0
 
-StretchPilot applies your chosen display resolution when a game starts and restores your desktop when it closes.
+## Installation and file checks
 
-## Download
+Use **StretchPilot-Setup.exe** for sign-in support or extract **StretchPilot.zip** completely for portable use. Compare the downloaded file with SHA256.txt before running it. Both packages remain unsigned. The installer explains permissions and checks the installed files. The launcher checks its companion files locally before opening the dashboard. No account, signing service or new background process is required.
 
-- **StretchPilot-Setup.exe** installs the app and supports optional automatic detection at sign-in.
-- **StretchPilot.zip** is the portable build. Extract the entire folder and run StretchPilot.exe.
-- **SHA256.txt** contains checksums for both unsigned downloads.
+## Display compatibility
 
-Requires x64 Windows, Windows PowerShell 5.1, WPF, administrator access and a single active display.
+Close the game and stop detection. Enter the desired size on Display and select **Recovery > Check hardware**. Select the suggested size to validate it without applying it. Save the profile only if you want to keep it.
 
-## Get started
+VALORANT can now start automatically in resolution-only mode with explicit approval. Use this for a single external screen or desktop. No monitor disabling or brightness adjustment occurs in that mode. Laptop users who already use laptop stretch should leave it enabled.
 
-1. Close the game. If upgrading, select **Stop and restore** and exit StretchPilot before installing. Existing settings are retained.
-2. Select a game and resolution. For VALORANT on a supported internal panel, check laptop stretch and optional brightness.
-3. Select **Check profile**, **Save profile** and **Start**. Wait for Ready before launching your game.
-4. For automatic detection, enable sign-in and game detection in Settings, then apply and approve the profile.
+## Upgrade
 
-Hide the dashboard in the tray to release its memory. Right-click the tray icon to measure usage. Press **Ctrl+Alt+F10** to stop detection and request restoration.
+Exit the game, select Stop and restore and exit StretchPilot. Install over 1.0.0. Existing profiles remain local. Verify your selected game and screen before pressing Start.
 
-## Compatibility
-
-Game and driver scaling can vary. External displays and dedicated GPU configurations remain experimental. Laptop stretch temporarily disables the built-in monitor entry in Windows. The screen may blink at launch and exit.
-
-The optional AMD editor makes persistent changes for all users. Undo depends on a matching backup and unchanged driver list. The emergency shortcut covers gameplay changes only. See README.md for recovery steps and privacy guidance.
+Requires x64 Windows, Windows PowerShell 5.1, WPF, administrator access and one active display. Windows mode support does not guarantee game scaling. The experimental AMD editor remains AMD-only. Ctrl+Alt+F10 requests restoration of the game session. See README.md for recovery after a crash.
