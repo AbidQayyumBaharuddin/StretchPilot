@@ -1,4 +1,4 @@
-![StretchPilot — two full screens showing native proportions and a horizontally stretched landscape](docs/stretchpilot-banner.png)
+![StretchPilot — Native and stretched views of an FPS training range with a rifle and centered crosshair](docs/stretchpilot-banner.png)
 
 # StretchPilot
 
@@ -58,7 +58,7 @@ Setup runs the launcher with `--verify` after copying files. The launcher compar
 
 Save separate profiles for different games. **Version 1.1 monitors one selected game at a time.** Choose the actual game executable, not its launcher.
 
-For example, a **2560 × 1600** desktop can switch to **2320 × 1600** for VALORANT at **165 Hz** if Windows supports that mode. Both screens in the banner are full. The wider sun illustrates horizontal stretching, exaggerated for clarity. Some games keep black bars or override scaling, so check the actual gameplay.
+For example, a **2560 × 1600** desktop can switch to **2320 × 1600** for VALORANT at **165 Hz** if Windows supports that mode. Both screens in the banner are full. The wider target illustrates horizontal stretching, exaggerated for clarity. Some games keep black bars or override scaling, so check the actual gameplay.
 
 ## Performance
 
