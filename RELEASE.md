@@ -1,4 +1,5 @@
-# StretchPilot 0.1.0-alpha.5
+# StretchPilot 0.1.0-alpha.5.1
+Alpha 5.1 uses a slate navigation rail and a single scrollable log with fixed filter and summary controls. Timestamps are compact in the UI. Local logs retain full timestamps.
 Unsigned x64 Windows preview. Test separately from Alpha 4. Exit previous versions first.
 
 - Graphite and gold controls, horizontal tabs, display presets and persistent Watch controls

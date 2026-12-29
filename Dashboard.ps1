@@ -8,7 +8,7 @@ $view.Add_SourceInitialized({
     try {
         $handle=([Windows.Interop.WindowInteropHelper]::new($view)).Handle
         [int]$dark=1
-        [int]$colour=0x0C0D0D
+        [int]$colour=0x18120E
         [void][PilotCaption]::DwmSetWindowAttribute($handle,20,[ref]$dark,4)
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
@@ -48,6 +48,7 @@ function Switch-Page {
     for($i=0;$i -lt $pages.Count;$i++){
         $pages[$i].Visibility=if($i -eq $Nav.SelectedIndex){'Visible'}else{'Collapsed'}
     }
+    $Scroll.Visibility=if($Nav.SelectedIndex -eq 2){'Collapsed'}else{'Visible'}
     $TitleText.Text=@('Your game display','Game profile','Activity log','Display recovery','Startup and tray','About StretchPilot')[$Nav.SelectedIndex]
     if($Nav.SelectedIndex -eq 2 -and $script:raw){Render-Activity}
     $Scroll.ScrollToTop()
@@ -93,11 +94,22 @@ function Render-Activity {
         if(!$line){continue}
         $bad=$line -match 'error|aborted|failed|unavailable|mismatch|incomplete|pending|unsupported'
         if($Warnings.IsChecked -and !$bad){continue}
-        $row=[Windows.Documents.Paragraph]::new([Windows.Documents.Run]::new($line))
+        $row=[Windows.Documents.Paragraph]::new()
+        $message=$line
+        if($line -match '^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)\.\d+\s+(.*)$'){
+            $message=$Matches[2]
+            $timeRun=[Windows.Documents.Run]::new($Matches[1]+'   ')
+            $timeRun.Foreground='#8FA2BA'
+            $row.Inlines.Add($timeRun)
+        }
+        $row.Inlines.Add([Windows.Documents.Run]::new($message))
         $row.Margin='6,3,6,3'
-        if($bad){$row.Foreground='#FFC489'}
-        elseif($line -match 'verified|Recovery complete|Profile passed'){$row.Foreground='#FFC528'}
+        if($bad){$row.Foreground='#FFAA8F'}
+        elseif($line -match 'verified|Recovery complete|Profile passed'){$row.Foreground='#67DEC3'}
         $Feed.Document.Blocks.Add($row)
+    }
+    if(!$Feed.Document.Blocks.Count){
+        $Feed.Document.Blocks.Add([Windows.Documents.Paragraph]::new([Windows.Documents.Run]::new('No matching events.')))
     }
     $Feed.ScrollToEnd()
 }
@@ -178,7 +190,7 @@ $ApplyPrefs.Add_Click({
         @{eco=$script:lightMode;tray=$script:useTray;hidden=$script:hideLogin;approved=$approval}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
         $script:approved=$approval
         $Hint.Text='Window settings saved.'
-        $Hint.Foreground='#FFC528'
+        $Hint.Foreground='#67DEC3'
     }catch{Notice "Settings failed. $_"}
 })
 $tray.Text='StretchPilot | Click to open'
@@ -216,7 +228,7 @@ $Save.Add_Click({
 })
 $Copy.Add_Click({
     try {
-        $summary=@('StretchPilot alpha 3','Recent activity (no raw logs)')
+        $summary=@('StretchPilot alpha 5.1','Recent activity (no raw logs)')
         foreach($test in 'preflight failed','Stretch verified','Game unfocused','Recovery complete','Recovery incomplete','Session skipped/aborted'){
             $count=@($script:raw -split "\n" | Where-Object {$_ -match $test}).Count
             $summary+="$test = $count"
@@ -228,7 +240,7 @@ $Copy.Add_Click({
 function Running { return ($null -ne $script:worker -and !$script:worker.HasExited) }
 function Notice([string]$message){
     $Hint.Text=$message
-    if ($message -like 'Profile passed*') { $Hint.Foreground='#FFC528' }
+    if ($message -like 'Profile passed*') { $Hint.Foreground='#67DEC3' }
     else { $Hint.Foreground='#FFD698' }
     Log $message
 }
@@ -393,6 +405,7 @@ try {
         if($Level.Text -ne '75%'){throw 'Brightness display failed'}
         foreach($index in 0..5){
             $Nav.SelectedIndex=$index
+            if(($index -eq 2) -ne ($Scroll.Visibility -eq "Collapsed")){throw "Activity scroll isolation failed"}
             if($pages[$index].Visibility -ne 'Visible'){throw 'Navigation failed'}
         }
         $script:raw="Profile passed`npreflight failed"
