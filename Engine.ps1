@@ -53,6 +53,10 @@ function Test-Game {
 }
 # Ignore inactive monitor entries only when one live target matches exactly.
 function Resolve-ActiveMonitor {
+    if(![IO.File]::Exists($StateFile)){
+        try{return [StretchV51FocusDisplay]::ActiveMonitorId()}catch{ # Nonstandard paths use the original resolver.
+        }
+    }
     $devices=@(Get-PnpDevice -Class Monitor -PresentOnly)
     if($devices.Count -eq 1){return $devices[0].InstanceId}
     $live=@(foreach($device in $devices){
@@ -429,7 +433,34 @@ function Watch-Session($Target) {
 # EventOnly is optional for comparison. If registration fails, fail closed.
 $EventSource = "ValorantStretchV5.Start.$PID"
 $subscribed = $false
+$script:gate=$null
+function Enable-LegacyEvents {
+    Register-WmiEvent -Namespace 'root\cimv2' -Query $query -SourceIdentifier $EventSource -ErrorAction Stop | Out-Null
+    $script:subscribed=$true
+}
+function Wait-PilotSignal {
+    try{$signalResult=$script:gate.Wait($script:StopSignal)}catch{$signalResult=2}
+    if($signalResult -eq 0){
+        $script:Stopping=$true
+        Log 'Stop requested. Restoring if needed.'
+        return $false
+    }
+    if($signalResult -eq 2){
+        Log 'Event listener unavailable. Switching to fallback detection.'
+        try{$script:gate.Dispose()}catch{Log 'Listener cleanup failed.'}
+        $script:gate=$null
+        if(!$StandardGame){Enable-LegacyEvents}
+    }
+    return $true
+}
 function Wait-GameStartEvent {
+    if($script:gate){
+        while($script:gate){
+            if(!(Wait-PilotSignal)){return $false}
+            if(Test-Stop){return $false}
+            if(Test-Game){Log 'Detected VALORANT via event listener.';return $true}
+        }
+    }
     $riotCheck = [Diagnostics.Stopwatch]::StartNew()
     $riotOpen = (-not $EventOnly) -and [StretchV51FocusDisplay]::RiotRunning($SessionId)
     while (-not (Test-Stop)) {
@@ -477,7 +508,9 @@ function Start-Standard {
     if (Test-Game) { throw 'Close the game and press Start again.' }
     Log 'Resolution-only service ready. Launch the selected game.'
     while (!(Test-Stop)) {
-        Start-Sleep -Milliseconds 850
+        if($script:gate){
+            if(!(Wait-PilotSignal) -or (Test-Stop)){break}
+        }else{Start-Sleep -Milliseconds 850}
         if (!(Test-Game)) { continue }
         try {
             Assert-Panel
@@ -534,11 +567,17 @@ try {
         }
         Recover
     }
+    if(($StandardGame -or $EventOnly) -and !$ObserveOnly){
+        try{
+            $script:gate=[PilotLaunchGate]::new($SessionId,[string]$StandardGame)
+            Log 'Event listener active. Idle process polling off.'
+        }
+        catch{Log 'Event listener unavailable. Using previous detection.'}
+    }
     if ($StandardGame) { Start-Standard; return }
     # Register before checking for an already-running game to close the subscription gap.
     $query = "SELECT * FROM Win32_ProcessStartTrace WHERE SessionID = $SessionId AND (ProcessName = 'VALORANT.exe' OR ProcessName = 'VALORANT-Win64-Shipping.exe')"
-    Register-WmiEvent -Namespace 'root\cimv2' -Query $query -SourceIdentifier $EventSource -ErrorAction Stop | Out-Null
-    $subscribed = $true
+    if(!$script:gate){Enable-LegacyEvents}
     # Never alter a game already initialized when the watcher starts.
     if (Test-Game) { throw 'Close VALORANT and press Start again.' }
     Log 'Laptop stretch service ready. Press Play in Riot Client.'
@@ -561,6 +600,7 @@ try {
 } catch { Log "ERROR: $_"; throw }
 finally {
     try {
+        if($script:gate){try{$script:gate.Dispose()}catch{Log 'Event cleanup failed.'}}
         if ($subscribed) {
             Unregister-Event -SourceIdentifier $EventSource -ErrorAction SilentlyContinue
             Get-Event -SourceIdentifier $EventSource -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue

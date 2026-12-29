@@ -634,10 +634,16 @@ if(!$SmokeTest){
         }
     }catch{Log 'Window preferences unreadable.'}
     try{
-        $existing=Get-LoginTask
-        $Login.IsChecked=($existing -and $existing.State -ne 'Disabled') -or (Test-Path -LiteralPath $link)
+        # Read task status without importing ScheduledTasks on every sign-in.
+        $scheduler=New-Object -ComObject Schedule.Service
+        $scheduler.Connect()
+        $existing=$null
+        try{$existing=$scheduler.GetFolder('\').GetTask($taskName)}catch{
+            if($_.Exception.HResult -ne -2147024894){Log 'Sign-in task status unavailable.'}
+        }
+        $Login.IsChecked=($existing -and $existing.Enabled) -or (Test-Path -LiteralPath $link)
         if(!$existing -and (Test-Path -LiteralPath $link)){$Login.Content='Start at sign-in (Apply to upgrade startup)'}
-    }catch{Log 'Startup status unavailable.'}
+    }catch{Log 'Startup status unavailable.'}finally{$existing=$null;$scheduler=$null}
 }
 $Eco.IsChecked=$script:lightMode
 $MinTray.IsChecked=$script:useTray
@@ -803,7 +809,8 @@ function Read-Resources {
     $self=[Diagnostics.Process]::GetCurrentProcess()
     try {
         $cpu=$self.TotalProcessorTime.TotalSeconds
-        $bytes=$self.PrivateMemorySize64
+        $dashboardBytes=$self.PrivateMemorySize64
+        $bytes=$dashboardBytes
         $idKey=0
         if(Running){
             $worker.Refresh()
@@ -811,7 +818,7 @@ function Read-Resources {
             $bytes+=$worker.PrivateMemorySize64
             $idKey=$worker.Id
         }
-        return @{seconds=$cpu;memory=$bytes;workerId=$idKey}
+        return @{seconds=$cpu;memory=$bytes;dashboard=$dashboardBytes;workerId=$idKey}
     } finally {$self.Dispose()}
 }
 $Measure.Add_Click({
@@ -827,7 +834,7 @@ function Complete-Sample {
         $end=Read-Resources
         if($end.workerId -ne $script:baseline.workerId){throw 'Worker changed'}
         $percent=100*($end.seconds-$script:baseline.seconds)/$script:sampleClock.Elapsed.TotalSeconds/[Environment]::ProcessorCount
-        $Result.Text=('Avg CPU {0:N2}%   /   Private memory now {1:N1} MiB' -f $percent,($end.memory/1MB))
+        $Result.Text=("Avg CPU {0:N2}%   /   Private memory {1:N1} MiB`nDashboard {2:N1} MiB   /   Service {3:N1} MiB" -f $percent,($end.memory/1MB),($end.dashboard/1MB),(($end.memory-$end.dashboard)/1MB))
     } catch {$Result.Text='Session changed. Try again.'}
     finally {$script:sampleClock=$null;$Measure.IsEnabled=$true}
 }
@@ -840,16 +847,17 @@ function Update-RatioHint {
     }
 }
 function Update-Options {
+    $idle=!(Running)
     Update-RatioHint
     $LaptopOptions.Visibility=if((Game-Name) -eq 'VALORANT'){'Visible'}else{'Collapsed'}
     $kind=if($Consent.IsChecked){'Laptop stretch'}else{'Resolution only'}
     $Target.Text=(Game-Name)+'   /   '+$kind
-    $Consent.IsEnabled=!(Running) -and (Game-Name) -eq 'VALORANT'
-    $Bright.IsEnabled=!(Running) -and $Consent.IsChecked
+    $Consent.IsEnabled= $idle -and (Game-Name) -eq 'VALORANT'
+    $Bright.IsEnabled= $idle -and $Consent.IsChecked
     $Light.IsEnabled=$Bright.IsEnabled -and $Bright.IsChecked
-    $Start.IsEnabled=[bool](Game-Name) -and !(Running) -and ![IO.File]::Exists($StateFile)
-    $Light.IsHitTestVisible=!(Running)
-    $Light.Focusable=!(Running)
+    $Start.IsEnabled=[bool](Game-Name) -and $idle -and ![IO.File]::Exists($StateFile)
+    $Light.IsHitTestVisible= $idle
+    $Light.Focusable=$idle
     $Level.Text=if($Bright.IsChecked -and $Consent.IsChecked){"$([int]$Light.Value)%"}else{'Off'}
 }
 $Bright.Add_Click({Update-Options})
@@ -867,7 +875,7 @@ $timer.Interval=[TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({
     if($script:sampleClock -and $script:sampleClock.Elapsed.TotalSeconds -ge 30){Complete-Sample}
     if($showSignal.WaitOne(0)){Show-Dashboard}
-    $busy=Running
+    $busy=$null -ne $script:worker -and !$script:worker.HasExited
     if(!$view.IsVisible -or $view.WindowState -eq 'Minimized'){
         if($busy -or $null -eq $script:worker){return}
     }
@@ -902,6 +910,7 @@ $timer.Add_Tick({
     if(!$busy -and $null -ne $script:worker){
         if(!$view.IsVisible){Show-Dashboard}
         $Hint.Text='Service stopped. Check Activity for errors or recovery details.'
+        $script:worker.Dispose()
         $script:worker=$null
     }
 })
@@ -912,6 +921,15 @@ try {
         if(Get-LaptopChoice 'VALORANT' @{laptop=$false} $true){throw 'Saved opt-out ignored'}
         if(Get-LaptopChoice 'VALORANT' @{laptop=$true} $false){throw 'External screen inherited laptop mode'}
         if(Get-LaptopChoice 'cs2' @{laptop=$true} $true){throw 'Other game inherited laptop mode'}
+        $testStop=[Threading.ManualResetEvent]::new($true)
+        $testGate=$null
+        try{
+            $testGate=[PilotLaunchGate]::new($SessionId,'StretchPilotSmokeTest')
+            if($testGate.Wait($testStop) -ne 0){throw 'Idle stop failed'}
+        } finally {
+            if($testGate){$testGate.Dispose()}
+            $testStop.Dispose()
+        }
         $sampleBox=New-PilotDialog
         if(!$sampleBox.FindName('ConfirmAction') -or !$view.FindResource([Windows.Controls.Button])){throw 'Dialog controls missing'}
         $sampleBox.Close()

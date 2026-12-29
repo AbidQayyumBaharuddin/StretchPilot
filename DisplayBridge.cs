@@ -46,7 +46,21 @@ public class StretchV51FocusDisplay {
     return found;
   }
   public static string ActivePanel(string expected) { return VerifyDisplay(expected,true); }
+  public static string ActiveMonitorId() {
+    string path=ReadRoute(null,false,true);
+    if(String.IsNullOrEmpty(path) || !path.StartsWith(@"\\?\DISPLAY#",StringComparison.OrdinalIgnoreCase))
+        throw new Exception("No display interface.");
+    int suffix=path.LastIndexOf("#{",StringComparison.Ordinal);
+    if(suffix<=4) throw new Exception("Unknown display interface.");
+    string id=path.Substring(4,suffix-4).Replace('#','\\');
+    if(Problem(id)!=0) throw new Exception("Use device enumeration.");
+    VerifyDisplay(id,false);
+    return id;
+  }
   public static string VerifyDisplay(string expected, bool requireInternal) {
+    return ReadRoute(expected,requireInternal,false);
+  }
+  static string ReadRoute(string expected, bool requireInternal, bool readPath) {
     for (int attempt=0; attempt<3; attempt++) {
       uint count, modes;
       int r=GetDisplayConfigBufferSizes(2, out count, out modes);
@@ -62,12 +76,13 @@ public class StretchV51FocusDisplay {
         // When the panel devnode is disabled, its reported monitor name can change.
         // Keep checking the actual single active display route without demanding the old EDID.
         string route=paths[0].source.adapter.High.ToString("X8")+":"+paths[0].source.adapter.Low.ToString("X8");
-        if(String.IsNullOrEmpty(expected)) return route;
+        if(!readPath && String.IsNullOrEmpty(expected)) return route;
         TargetName name=new TargetName();
         name.header.type=2; name.header.size=(uint)Marshal.SizeOf(typeof(TargetName));
         name.header.adapter=paths[0].target.adapter; name.header.id=paths[0].target.id;
         r=DisplayConfigGetDeviceInfo(ref name);
         if(r!=0) throw new Exception("DisplayConfigGetDeviceInfo: "+r);
+        if(readPath) return name.devicePath;
         string prefix=@"\\?\"+expected.Replace('\\','#')+"#";
         if(String.IsNullOrEmpty(name.devicePath) || !name.devicePath.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))
           throw new Exception("Active display is not the verified panel");
@@ -227,5 +242,69 @@ public sealed class PilotResolution {
             return left == right ? y.width.CompareTo(x.width) : left.CompareTo(right);
         });
         return result.ToArray();
+    }
+}
+
+// The callback only signals. Display changes, game validation and recovery stay on the engine thread.
+public sealed class PilotLaunchGate : IDisposable {
+    readonly System.Management.ManagementEventWatcher watcher;
+    readonly System.Threading.AutoResetEvent wake = new System.Threading.AutoResetEvent(false);
+    readonly object sync = new object();
+    readonly int session;
+    readonly string game;
+    bool closed;
+    volatile bool failed;
+    long latestStart;
+
+    public PilotLaunchGate(int sessionId, string processName) {
+        session = sessionId;
+        game = processName;
+        if (!String.IsNullOrEmpty(game) && !System.Text.RegularExpressions.Regex.IsMatch(game, @"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\z"))
+            throw new ArgumentException("Invalid game name.");
+        string names = String.IsNullOrEmpty(game)
+            ? "(ProcessName='VALORANT.exe' OR ProcessName='VALORANT-Win64-Shipping.exe')"
+            : "ProcessName='" + game + ".exe'";
+        watcher = new System.Management.ManagementEventWatcher(
+            "SELECT * FROM Win32_ProcessStartTrace WHERE SessionID=" + session + " AND " + names);
+        watcher.EventArrived += OnStart;
+        watcher.Stopped += OnStop;
+        try { watcher.Start(); } catch { Dispose(); throw; }
+    }
+    void OnStart(object sender, System.Management.EventArrivedEventArgs args) {
+        long timestamp;
+        try { timestamp=Convert.ToInt64(args.NewEvent["TIME_CREATED"]); }
+        catch(Exception) { timestamp=DateTime.UtcNow.ToFileTimeUtc(); }
+        lock(sync) {
+            if(closed) return;
+            latestStart=timestamp;
+            wake.Set();
+        }
+    }
+    void OnStop(object sender, System.Management.StoppedEventArgs args) {
+        lock(sync) { if(!closed) { failed=true; wake.Set(); } }
+    }
+    // 0 = stop, 1 = live candidate, 2 = use previous detector.
+    public int Wait(System.Threading.WaitHandle stop) {
+        var signals = new System.Threading.WaitHandle[] {stop, wake};
+        for(;;) {
+            int index=System.Threading.WaitHandle.WaitAny(signals, 800);
+            if(index==0 || StretchV51FocusDisplay.StopKey()) return 0;
+            if(failed) return 2;
+            if(index!=1) continue;
+            lock(sync) {
+                if(DateTime.UtcNow.ToFileTimeUtc()-latestStart > TimeSpan.FromSeconds(15).Ticks) continue;
+            }
+            bool live=String.IsNullOrEmpty(game)
+                ? StretchV51FocusDisplay.GameProcess(session)!=null
+                : StretchV51FocusDisplay.RunningGame(game,session);
+            if(live) return 1;
+        }
+    }
+    public void Dispose() {
+        lock(sync) { if(closed) return; closed=true; }
+        watcher.EventArrived -= OnStart;
+        watcher.Stopped -= OnStop;
+        try { watcher.Stop(); } catch(System.Management.ManagementException) {}
+        finally { watcher.Dispose(); wake.Dispose(); }
     }
 }
