@@ -4,3 +4,7 @@
 *.zip
 .env*
 *.bak
+
+*.exe
+*.pdb
+*.bundle

@@ -1,15 +1,15 @@
-# StretchPilot · 0.1.0-alpha.1
+# StretchPilot · 0.1.0-alpha.2
 
-A portable, experimental Windows dashboard for one internal laptop display and VALORANT. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. No installer, scheduled task, game files or network service required. Apache 2.0.
+A portable, experimental Windows dashboard for one internal laptop display and VALORANT. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
 
 ## Before first use
 
 Save work. Close the game. Disconnect extra displays and virtual screens. Set the desktop to the recommended resolution at the desired refresh rate. Stop any previous stretch watcher and pause its automatic task before testing. Keep a copy of its settings. Do not run two display managers. Use a trusted folder writable only by you and administrators. Review the scripts before elevation. If downloaded scripts are blocked, inspect the source and use the trusted archive's Properties > Unblock before extracting again if allowed by local policy.
 
-1. Extract all files together. Right-click StretchPilot.cmd and run as administrator under your normal account. Keep the console open.
+1. Extract all files together. Use StretchPilot.exe from a Windows build. From source, run Build.cmd on x64 Windows to compile it or right-click StretchPilot.cmd and run as administrator. Keep any console open.
 2. Pick a smaller resolution or type e.g. 1440x1080. Check profile tests Windows support without switching modes. The refresh rate and colour depth follow the desktop.
-3. Optional brightness uses the internal WMI interface. Leave it unchecked to preserve brightness. Only the target resolution is remembered.
-4. Live mode temporarily disables the verified internal monitor device. This can blank the screen or interrupt brightness controls. Only opt in on compatible hardware. Start watching and wait for the watcher started event. Minimize and press Play. Riot Client alone does not activate the profile.
+3. Optional brightness uses the internal WMI interface. Leave it unchecked to preserve brightness. Save profile remembers resolution and brightness locally. Start watching also saves these settings. Monitor permission resets each time.
+4. Live mode temporarily disables the verified internal monitor device. This can blank the screen or interrupt brightness controls. Only opt in on compatible hardware. Start watching and wait for the watcher started event. Minimize to the tray and press Play. Click the tray icon to reopen. Riot Client alone does not activate the profile.
 5. Exit the game and wait for Recovery complete. The watcher stays ready. Stop and restore before closing. To revert to an older watcher, close this app after recovery before resuming the previous task.
 
 ## Recovery
@@ -21,8 +21,8 @@ Save work. Close the game. Disconnect extra displays and virtual screens. Set th
 
 ## Internals and privacy
 
-Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. An isolated worker watches process events and polls while Riot is active. Before changes it verifies the internal display route, tests the mode and saves a recovery journal. It attempts brightness before disabling the monitor, tolerates known loading modes for 30 seconds, handles focus changes and retries restoration. No telemetry. Local files under %LOCALAPPDATA%\StretchPilot include target.txt, activity.log and potentially recovery.json. Logs can contain paths and device details. Never upload raw logs, journals, exports or screenshots. Report only redacted error codes and steps. After successful restoration and exit remove the app folder and local data to uninstall.
+Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. An isolated worker watches process events and polls while Riot is active. Before changes it verifies the internal display route, tests the mode and saves a recovery journal. It attempts brightness before disabling the monitor, tolerates known loading modes for 30 seconds, handles focus changes and retries restoration. No telemetry. Local files under %LOCALAPPDATA%\StretchPilot include target.txt, preferences.json, activity.log and potentially recovery.json. Logs can contain paths and device details. Never upload raw logs, journals, exports or screenshots. Copy safe summary copies only counts for six predefined events from the displayed log. Review before posting. After successful restoration and exit remove the app folder and local data to uninstall.
 
 ## Release checks
 
-Use a clean private repository with anonymous commit metadata and review all tracked files and account visibility before going public. Push tag v0.1.0-alpha.1 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.2 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
