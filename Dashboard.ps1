@@ -21,7 +21,7 @@ $view.Add_SourceInitialized({
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -81,6 +81,33 @@ function Render-Activity {
     $Feed.ScrollToEnd()
 }
 $Warnings.Add_Click({Render-Activity})
+$backupDir=Join-Path $Root 'SRE'
+$Backup.Add_Click({
+    try {
+        $dialog=New-Object Microsoft.Win32.OpenFileDialog
+        $dialog.Filter='SRE export (*.txt)|*.txt'
+        if($dialog.ShowDialog($view) -ne $true){return}
+        $file=Get-Item -LiteralPath $dialog.FileName
+        if($file.Extension -ne '.txt' -or !$file.Length -or $file.Length -gt 1MB){throw 'Select a nonempty SRE text export under 1 MiB.'}
+        [void][IO.Directory]::CreateDirectory($backupDir)
+        $dest=Join-Path $backupDir ("SRE-{0:yyyyMMdd-HHmmss-fff}.txt" -f (Get-Date))
+        [IO.File]::Copy($file.FullName,$dest,$false)
+        if((Get-FileHash -LiteralPath $dest).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash){throw 'Backup verification failed.'}
+        Notice 'Export copied and verified. Use Show backup to find it for manual import in SRE.'
+    }catch{Notice "Backup failed. $_"}
+})
+$BrowseBackup.Add_Click({
+    if(Test-Path $backupDir){Start-Process "$env:WINDIR\explorer.exe" -ArgumentList ('"'+$backupDir+'"')}
+    else{Notice 'Back up a text export from SRE first.'}
+})
+function Profile-Key {
+    $driver=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution} | ForEach-Object {$_.DriverVersion})
+    if($driver.Count -ne 1 -or !$driver[0] -or !$script:panelKey){throw 'Cannot identify one display driver.'}
+    $value=@($folder,$script:panelKey,$driver[0],($d -join ','),$w,$h,$Bright.IsChecked,[int]$Light.Value) -join '|'
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try {return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($value)))} finally {$hash.Dispose()}
+}
+$script:approved=''
 $script:useTray=$false
 $script:hideLogin=$false
 if(!$SmokeTest){
@@ -90,6 +117,7 @@ if(!$SmokeTest){
     try {
         if(Test-Path $uiFile){
             $prefs=Get-Content $uiFile -Raw | ConvertFrom-Json
+            if($prefs.approved -is [string]){$script:approved=$prefs.approved}
             $script:useTray=($prefs.tray -eq $true)
             $script:hideLogin=($prefs.hidden -eq $true)
         }
@@ -98,8 +126,17 @@ if(!$SmokeTest){
 }
 $MinTray.IsChecked=$script:useTray
 $HiddenStart.IsChecked=$script:hideLogin
+$AutoWatch.IsChecked=[bool]$script:approved
 $ApplyPrefs.Add_Click({
     try {
+        $approval=''
+        if($AutoWatch.IsChecked){
+            if(Running){Notice 'Stop watching before changing automatic permissions.';return}
+            if(!(Validate-Profile)){return}
+            if([Windows.MessageBox]::Show($view,'Allow automatic watching on future launches? During play this can disable your monitor device and change resolution and brightness.','Remember this profile','YesNo','Warning','No') -ne 'Yes'){return}
+            $approval=Profile-Key
+            Save-Options
+        }
         $shell=New-Object -ComObject WScript.Shell
         $shortcut=$shell.CreateShortcut($link)
         if((Test-Path $link) -and ($shortcut.Description -ne 'StretchPilot dashboard startup')){throw 'Existing shortcut belongs to another installation.'}
@@ -113,7 +150,8 @@ $ApplyPrefs.Add_Click({
         }elseif(Test-Path $link){Remove-Item -LiteralPath $link}
         $script:useTray=[bool]$MinTray.IsChecked
         $script:hideLogin=[bool]$HiddenStart.IsChecked
-        @{tray=$script:useTray;hidden=$script:hideLogin}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
+        @{tray=$script:useTray;hidden=$script:hideLogin;approved=$approval}|ConvertTo-Json|Set-Content -LiteralPath $uiFile -Encoding UTF8
+        $script:approved=$approval
         $Hint.Text='Window settings saved.'
         $Hint.Foreground='#70E6CB'
     }catch{Notice "Settings failed. $_"}
@@ -148,7 +186,7 @@ function Save-Options {
     Move-Item -LiteralPath "$settings.tmp" -Destination $settings -Force
 }
 $Save.Add_Click({
-    try {if(!(Running) -and (Validate-Profile)){Save-Options;$Hint.Text='Profile saved locally. Monitor permission resets on exit.'}}
+    try {if(!(Running) -and (Validate-Profile)){Save-Options;$Hint.Text='Profile saved locally. Review auto-watch in Settings.'}}
     catch {Notice 'Could not save the profile. Check local folder access.'}
 })
 $Copy.Add_Click({
@@ -177,6 +215,7 @@ function Validate-Profile {
         if($devices.Count -ne 1){throw 'Use one internal display.'}
         $MonitorId=$devices[0].InstanceId
         Assert-Panel
+        $script:panelKey=$MonitorId
         $script:d=[StretchV51FocusDisplay]::Current()
         $Desktop.Text="$($d[0]) x $($d[1])   /   $($d[2]) Hz"
         $choice=$Modes.Text.Trim().ToLowerInvariant() -replace '\s',''
@@ -261,6 +300,7 @@ $timer.Add_Tick({
     }catch{}
     $tray.Text="StretchPilot | $($Status.Text)"
     if(!$busy -and $null -ne $script:worker){
+        if(!$view.IsVisible){Show-Dashboard}
         $Hint.Text='Service stopped. Check Activity for errors or recovery details.'
         $script:worker=$null
     }
@@ -315,9 +355,19 @@ try {
         }
     }catch{Log 'Display driver comparison unavailable.'}
     Update-Options
+    $review=$false
+    if($script:approved){
+        try {
+            if(!$passed -or (Profile-Key) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
+            $Consent.IsChecked=$true
+            Update-Options
+            $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+            if(!(Running)){throw 'Watcher did not start.'}
+        }catch{$review=$true;$Consent.IsChecked=$false;Notice "Auto-watch paused. $_"}
+    }
     $timer.Start()
     $tray.Visible=$true
-    if(!$LoginLaunch -or !$script:hideLogin -or (Test-Path $StateFile)){$view.Show()}
+    if($review -or !$passed -or !$LoginLaunch -or !$script:hideLogin -or (Test-Path $StateFile)){$view.Show()}
     [Windows.Threading.Dispatcher]::PushFrame($frame)
 } finally {
     $timer.Stop()

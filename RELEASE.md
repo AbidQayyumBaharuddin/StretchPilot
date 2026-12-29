@@ -1,9 +1,10 @@
-# StretchPilot 0.1.0-alpha.3.1
-Windows x64 preview. Extract into a fresh folder. Exit previous versions first. This build still uses Windows PowerShell and an unsigned C# launcher.
+# StretchPilot 0.1.0-alpha.4
 
-- Dashboard, Profile, Activity, Recovery, Settings and About pages
-- Custom icon, tray actions and optional sign-in shortcut
-- Local driver comparison, warning filter and log rotation
-- Dark Windows title bar where supported and one extra guarded startup retry
+Unsigned Windows x64 preview. Choose the installer or portable ZIP. Stop older watchers before setup. Test manual activation and restoration before enabling automatic watching.
 
-Check profile before enabling monitoring. Test in practice mode. Check focus changes, two successive launches and restoration of the original display and brightness. Disable sign-in before deleting the app. Read README.md for recovery instructions and limitations.
+- Start menu installation and Windows uninstaller
+- Optional remembered profile permission with display checks on launch
+- SRE export backup and guided manual recovery
+- Launcher messages for missing files and exit codes
+
+PowerShell and interactive administrator approval remain required. Disable sign-in before uninstalling. See README for retained data and limitations.

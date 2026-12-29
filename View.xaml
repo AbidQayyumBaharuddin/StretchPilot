@@ -1,4 +1,4 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 3.1" Width="800" Height="762" MinWidth="690" MinHeight="460" WindowStartupLocation="CenterScreen" Background="#10131B" Foreground="#F5F7FF" FontFamily="Segoe UI" FontSize="14">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 4" Width="920" Height="720" MinWidth="690" MinHeight="460" WindowStartupLocation="CenterScreen" Background="#10131B" Foreground="#F5F7FF" FontFamily="Segoe UI" FontSize="14">
 <Window.Resources>
 <Style TargetType="Button">
 <Setter Property="Background" Value="#30384D"/>
@@ -117,7 +117,7 @@
 </StackPanel>
 <StackPanel DockPanel.Dock="Bottom">
 <Button Name="TrayBtn" Content="Hide in tray"/>
-<TextBlock Text="ALPHA 3    /    LOCAL" Margin="10,16,0,0" FontSize="11" Foreground="#96A8C5"/>
+<TextBlock Text="ALPHA 4    /    LOCAL" Margin="10,16,0,0" FontSize="11" Foreground="#96A8C5"/>
 </StackPanel>
 <ListBox Name="Nav" SelectedIndex="0" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
 <ListBoxItem Content="01     Dashboard"/>
@@ -159,7 +159,7 @@
 <StackPanel>
 <TextBlock FontWeight="SemiBold" Text="SESSION PERMISSION" Foreground="#A3B8D9" FontSize="13"/>
 <CheckBox Name="Consent" Content="Allow temporary monitor device disable" Margin="0,14,0,8"/>
-<TextBlock Text="The screen may flicker. Permission resets when you exit. Start watching before you press Play." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<TextBlock Text="The screen may flicker. Manage automatic watching in Settings. Start watching before you press Play." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
 </StackPanel>
 </Border>
 <TextBlock Name="Latest" MaxHeight="42" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" Foreground="#99B1CA"/>
@@ -194,6 +194,7 @@
 <StackPanel>
 <TextBlock FontWeight="SemiBold" Text="MISSING RESOLUTION" Foreground="#A3B8D9" FontSize="13"/>
 <TextBlock Text="1. Exit the game and stop watching. Check the refresh rate.&#10;2. Open SRE and select the GPU driving your display. Export its list first. Add the missing dimensions or import your own matching backup.&#10;3. Save, restart Windows and use Check profile again." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<WrapPanel Margin="0,0,0,12"><Button Name="Backup" Content="Back up SRE export"/><Button Name="BrowseBackup" Content="Show backup"/></WrapPanel>
 <Button Name="Dismiss" HorizontalAlignment="Left" Content="Return to dashboard"/>
 </StackPanel>
 </Border>
@@ -211,7 +212,8 @@
 <CheckBox Name="MinTray" Content="Minimize to the system tray" Margin="0,14,0,8"/>
 <CheckBox Name="Login" Content="Open dashboard at sign-in" Margin="0,14,0,8"/>
 <CheckBox Name="HiddenStart" Content="Start in tray at sign-in" Margin="0,14,0,8"/>
-<TextBlock Text="Sign-in uses a shortcut to the compiled launcher. Windows may request elevation. Watching requires permission each session." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
+<CheckBox Name="AutoWatch" Content="Remember monitor permission and watch on launch" Margin="0,12,0,6"/>
+<TextBlock Text="Save your profile first. Auto-watch temporarily disables the verified monitor during play. Windows may request elevation. Driver or profile changes require review." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
 <Button Name="ApplyPrefs" HorizontalAlignment="Left" Content="Apply settings"/>
 </StackPanel>
 </Border>
@@ -225,7 +227,7 @@
 <StackPanel Name="AboutPage" Visibility="Collapsed">
 <Border Background="#1B2333" CornerRadius="14" Padding="20" Margin="0,0,0,12">
 <StackPanel>
-<TextBlock FontWeight="SemiBold" Text="STRETCHPILOT    /    0.1.0-alpha.3.1" Foreground="#A3B8D9" FontSize="13"/>
+<TextBlock FontWeight="SemiBold" Text="STRETCHPILOT    /    0.1.0-alpha.4" Foreground="#A3B8D9" FontSize="13"/>
 <TextBlock Text="Open-source display profiles for VALORANT on Windows laptops. Supports one internal screen. This preview uses Windows PowerShell and a C# launcher." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
 <TextBlock Text="Apache License 2.0   &#183;   See LICENSE and README.md in the application folder." TextWrapping="Wrap" LineHeight="21" Foreground="#B4C3DB" Margin="0,8,0,12"/>
 </StackPanel>
