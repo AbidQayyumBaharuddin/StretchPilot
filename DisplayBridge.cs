@@ -222,7 +222,7 @@ public sealed class PilotResolution {
         }
         result.Sort(delegate(PilotResolution x, PilotResolution y) {
             long left = (long)x.width * y.height, right = (long)y.width * x.height;
-            return left == right ? y.width.CompareTo(x.width) : right.CompareTo(left);
+            return left == right ? y.width.CompareTo(x.width) : left.CompareTo(right);
         });
         return result.ToArray();
     }

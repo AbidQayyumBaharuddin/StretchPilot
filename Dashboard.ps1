@@ -250,6 +250,22 @@ function Switch-Page {
 $Nav.Add_SelectionChanged({Switch-Page})
 $Nav.SelectedIndex=0
 Switch-Page
+# Scroll the popup in physical units, independent of Windows lines-per-notch.
+function Get-ModeScrollStep([int]$delta){
+    return -34.0 * [Math]::Max(-1.0,[Math]::Min(1.0,($delta / 120.0)))
+}
+$script:modeWheel=[Windows.Input.MouseWheelEventHandler]{
+    param($scroller,$wheel)
+    $wheel.Handled=$true
+    $scroller.ScrollToVerticalOffset($scroller.VerticalOffset + (Get-ModeScrollStep $wheel.Delta))
+}
+$Modes.Add_DropDownOpened({
+    $scroller=$Modes.Template.FindName('ModeScroll',$Modes)
+    if($scroller -and $scroller -ne $script:boundModeScroll){
+        $scroller.AddHandler([Windows.Input.Mouse]::PreviewMouseWheelEvent,$script:modeWheel,$true)
+        $script:boundModeScroll=$scroller
+    }
+})
 function Set-ResolutionGroups([string[]]$sizes){
     $rows=[PilotResolution]::Ordered($sizes)
     $groups=[Windows.Data.ListCollectionView]::new($rows)
@@ -827,12 +843,16 @@ try {
             if(!$blocked){throw 'Invalid mode table accepted'}
         }
         $samples=@('2320x1600','1920x1280','1440x1080','1920x1080')
-        Set-ResolutionGroups ($samples + @('1740x1200','2560x1600','1920x1200','2320x1600','2880x1800'))
+        if((Get-ModeScrollStep -120) -ne 34 -or (Get-ModeScrollStep 360) -ne -34 -or (Get-ModeScrollStep 30) -ne -8.5){throw 'Wheel step failed'}
+        [void]$Modes.ApplyTemplate()
+        $probe=$Modes.Template.FindName('ModeScroll',$Modes)
+        if(!$probe -or $probe.CanContentScroll){throw 'Missing pixel scroll viewer'}
+        Set-ResolutionGroups ($samples + @('1280x1024','1740x1200','2560x1600','1920x1200','2320x1600','2880x1800'))
         $sections=$Modes.ItemsSource.Groups
-        if(($sections.Name -join ',') -ne '16:9,16:10,3:2,1.45:1,4:3'){throw 'Ratio ordering failed'}
-        if(($sections[1].Items.Mode -join ',') -ne '2880x1800,2560x1600,1920x1200'){throw 'Resolution ordering failed'}
-        if(($sections[3].Items.Mode -join ',') -ne '2320x1600,1740x1200'){throw 'Custom ratio grouping failed'}
-        $Modes.SelectedIndex=5
+        if(($sections.Name -join ',') -ne '5:4,4:3,1.45:1,3:2,16:10,16:9'){throw 'Ratio ordering failed'}
+        if(($sections[4].Items.Mode -join ',') -ne '2880x1800,2560x1600,1920x1200'){throw 'Resolution ordering failed'}
+        if(($sections[2].Items.Mode -join ',') -ne '2320x1600,1740x1200'){throw 'Custom ratio grouping failed'}
+        $Modes.SelectedIndex=2
         if($Modes.Text -ne '2320x1600'){throw 'Grouped choice failed'}
         $Modes.Text='1450x1000'
         if($Modes.Text -ne '1450x1000'){throw 'Manual entry failed'}

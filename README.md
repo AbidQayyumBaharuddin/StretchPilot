@@ -1,6 +1,6 @@
-# StretchPilot · 0.1.0-alpha.8.1
+# StretchPilot · 0.1.0-alpha.8.2
 
-The resolution menu groups available modes by exact aspect ratio, widest first. Within each group the largest size comes first. For example, 2320x1600 and 1740x1200 appear under 1.45:1 when both are available at the current desktop refresh rate. Type a size directly to check a custom mode.
+The resolution menu groups available modes by exact aspect ratio, narrowest first for the strongest horizontal stretch. A wheel notch moves the open menu by one row without changing the selection. Within each group the largest size comes first. For example, 2320x1600 and 1740x1200 appear under 1.45:1 when both are available at the current desktop refresh rate. Type a size directly to check a custom mode.
 
 A portable, experimental Windows dashboard for one active display. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
 
@@ -86,7 +86,7 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 ## Release checks
 
-Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.8.1 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.8.2 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
 
 ## Startup recovery
 After the initial grace window, three consecutive foreground native-mode samples can trigger one additional resolution-only retry within 90 seconds. Monitor and brightness are untouched by the retry. Persistent mismatches still restore the desktop. The Windows smoke test checks six eligibility cases without switching display modes.
