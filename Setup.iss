@@ -1,7 +1,7 @@
 [Setup]
 AppId=StretchPilotPreview
 AppName=StretchPilot Preview
-AppVersion=0.1.0-alpha.9
+AppVersion=0.1.0-alpha.9.1
 DefaultDirName={autopf}\StretchPilot
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

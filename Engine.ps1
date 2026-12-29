@@ -266,7 +266,7 @@ function Begin-Session {
         if (-not $verified) { Start-Sleep -Milliseconds 75 }
     } while (-not $verified -and $settle.ElapsedMilliseconds -lt 3000)
     if (-not $verified) { throw 'Stretch could not be verified; rolling back.' }
-    Log "Stretch verified in $($timer.ElapsedMilliseconds) ms from preparation start: $($target -join 'x')."
+    Log "Laptop mode applied in $($timer.ElapsedMilliseconds) ms from preparation start: $($target -join 'x')."
     return ,$target
 }
 function Wait-ForGameExit {
@@ -494,7 +494,7 @@ function Start-Standard {
             Move-Item -LiteralPath ($StateFile+'.tmp') -Destination $StateFile
             Assert-Continue
             Set-Mode @($GameW,$GameH,$hz,$depth)
-            Log "Stretch verified: ${GameW}x${GameH}x${hz}x$depth"
+            Log "Resolution only applied: ${GameW}x${GameH}x${hz}x$depth"
             $warned=$false
             while (!(Test-Stop) -and (Test-Game)) {
                 Start-Sleep -Milliseconds 1000
@@ -541,7 +541,7 @@ try {
     $subscribed = $true
     # Never alter a game already initialized when the watcher starts.
     if (Test-Game) { throw 'Close VALORANT and press Start again.' }
-    Log 'Service ready. Press Play in Riot Client.'
+    Log 'Laptop stretch service ready. Press Play in Riot Client.'
     while (-not (Test-Stop)) {
         if (-not (Wait-GameStartEvent)) { break }
         if ($ObserveOnly) {

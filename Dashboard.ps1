@@ -318,6 +318,10 @@ function Simple-Event([string]$message){
         'Recovery incomplete' {return 'The display still needs attention. Close the game and select Stop and restore.'}
         'Session skipped|aborted' {return 'The game profile stopped. Check Detailed for the reason.'}
         'Display mismatch' {return 'The resolution changed. Checking whether it returns.'}
+        'Resolution-only service ready' {return 'Ready for resolution only. Laptop stretch is off.'}
+        'Laptop stretch service ready' {return 'Laptop stretch ready. Press Play in Riot Client.'}
+        'Resolution only applied' {return 'Windows resolution changed. Laptop stretch is off.'}
+        'Laptop mode applied' {return 'Laptop mode applied. Check the picture in game.'}
         'service ready|watcher started|Ready for the next' {return 'Ready. Launch the selected game.'}
         'Game changed resolution' {return 'The game switched resolution. Check its display options.'}
         '^Detected ' {return 'VALORANT opened.'}
@@ -540,6 +544,9 @@ $SmallMode.Add_Click({$NewMode.Text='1740x1200'})
 $ThreeTwo.Add_Click({$NewMode.Text='2400x1600'})
 $AddMode.Add_Click({Edit-ScaledMode $false})
 $UndoMode.Add_Click({Edit-ScaledMode $true})
+function Test-AutoRoute([string]$game,[bool]$laptop){
+    return (($game -eq 'VALORANT') -eq $laptop)
+}
 function Profile-Key([bool]$laptop) {
     $driver=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution -and $_.DriverVersion} | ForEach-Object { $_.PNPDeviceID+'|'+$_.DriverVersion } | Sort-Object -Unique)
     if(!$driver.Count -or !$script:panelKey){throw 'Cannot verify the active graphics driver.'}
@@ -630,6 +637,11 @@ $ApplyPrefs.Add_Click({
             if(Running){Show-StopHelp;return}
             if(!(Validate-Profile)){return}
             $laptop=[bool]$Consent.IsChecked -and (Game-Name) -eq 'VALORANT'
+            if(!(Test-AutoRoute (Game-Name) $laptop)){
+                Show-PilotDialog 'Laptop stretch is off' 'To start VALORANT stretch automatically, enable VALORANT laptop stretch on Display, then apply settings again. Resolution only is available with manual Start.'
+                $Nav.SelectedIndex=0
+                return
+            }
             $approval=Profile-Key $laptop
             if($approval -cne $script:approved){
                 $scope=if($laptop){'Laptop stretch temporarily disables the monitor entry and can change brightness.'}else{'Only the display resolution will change.'}
@@ -686,7 +698,7 @@ $Save.Add_Click({
 $Copy.Add_Click({
     try {
         $summary=@('StretchPilot alpha 5.1','Recent activity (no raw logs)')
-        foreach($test in 'preflight failed','Stretch verified','Game unfocused','Recovery complete','Recovery incomplete','Session skipped/aborted'){
+        foreach($test in 'preflight failed','Laptop mode applied','Game unfocused','Recovery complete','Recovery incomplete','Session skipped/aborted'){
             $count=@($script:raw -split "\n" | Where-Object {$_ -match $test}).Count
             $summary+="$test = $count"
         }
@@ -745,7 +757,10 @@ $Start.Add_Click({
         if((Running) -or !(Validate-Profile)){return}
         if(!$Consent.IsChecked -or (Game-Name) -ne 'VALORANT'){
             $processName=Game-Name
-            if($processName -eq 'VALORANT'){$processName='VALORANT-Win64-Shipping'}
+            if($processName -eq 'VALORANT'){
+                if(!(Show-PilotDialog 'Start without laptop stretch?' 'This changes only the Windows resolution. For stretched gameplay on a laptop, cancel and enable VALORANT laptop stretch first.' 'Resolution only')){return}
+                $processName='VALORANT-Win64-Shipping'
+            }
             Save-Options
             Launch-Engine "-StandardGame $processName -BaseW $($d[0]) -BaseH $($d[1]) -GameW $w -GameH $h"
             return
@@ -860,7 +875,9 @@ $timer.Add_Tick({
             else{$simple=Simple-Event $lastMessage;if($simple){$Latest.Text=$simple}}
             $script:lastStamp=$stamp
             if($busy){
-                $Hint.Text=if($lastMessage -match 'service ready|Ready for the next'){'Ready. Launch the selected game now.'}else{'Service running. See Activity for details.'}
+                $Hint.Text=if($lastMessage -match 'service ready|Ready for the next'){
+                    if($Consent.IsChecked){'Laptop stretch ready. Press Play in Riot Client.'}else{'Resolution only ready. Laptop stretch is off.'}
+                }else{'Service running. See Activity for details.'}
             }
             if($busy -and ($script:raw -split 'service ready|watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop detection and open Recovery.'}
         }
@@ -883,6 +900,8 @@ try {
         $blocked=$false
         try{[void](Find-ModeRecord '2320160000000165' '17401200' @(2560,1600,165,32) @('1920x1080') -Fixture)}catch{$blocked=$true}
         if(!$blocked){throw 'Unlisted reference accepted'}
+        if((Test-AutoRoute 'VALORANT' $false) -or !(Test-AutoRoute 'VALORANT' $true) -or (Test-AutoRoute 'cs2' $true) -or !(Test-AutoRoute 'cs2' $false)){throw 'Startup route guard failed'}
+        if((Simple-Event 'Resolution-only service ready.') -notmatch 'stretch is off'){throw 'Wrong startup status'}
         $testTrigger=New-ScheduledTaskTrigger -AtLogOn -User $loginSid
         $testTrigger.Delay='PT12S'
         if(!$testTrigger.Delay){throw 'Sign-in trigger failed'}
@@ -999,7 +1018,10 @@ try {
     $review=$false
     if($script:approved){
         try {
-            if(!$passed -or ($script:approvedLaptop -and (Game-Name) -ne 'VALORANT') -or (Profile-Key $script:approvedLaptop) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
+            if(!(Test-AutoRoute (Game-Name) $script:approvedLaptop)){
+                throw 'Select your game, enable laptop stretch for VALORANT, then apply Settings again.'
+            }
+            if(!$passed -or (Profile-Key $script:approvedLaptop) -cne $script:approved){throw 'Review display or profile changes in Settings.'}
             $Consent.IsChecked=$script:approvedLaptop
             Update-Options
             $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
