@@ -1,0 +1,26 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Preview" Width="800" Height="735" MinWidth="690" MinHeight="460" WindowStartupLocation="CenterScreen" Background="#10131B" Foreground="#F5F7FF" FontFamily="Segoe UI" FontSize="14">
+<Window.Resources>
+<Style TargetType="Button">
+<Setter Property="Background" Value="#30384D"/><Setter Property="Foreground" Value="White"/><Setter Property="Padding" Value="18,11"/><Setter Property="Margin" Value="0,0,9,0"/><Setter Property="Cursor" Value="Hand"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center"/></Border><ControlTemplate.Triggers>
+<Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".8"/></Trigger>
+<Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".42"/></Trigger>
+</ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+</Style></Window.Resources>
+<ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="32,24">
+<DockPanel><Path Data="M0,24 L11,0 L18,0 L7,24 Z M12,24 L23,0 L30,0 L19,24 Z" Fill="#70E6CB" Margin="0,0,10,0"/>
+<TextBlock Text="StretchPilot" FontSize="23" FontWeight="SemiBold"/>
+<TextBlock Name="Status" Foreground="#70E6CB" HorizontalAlignment="Right" VerticalAlignment="Center"/></DockPanel>
+<Border Background="#1C2232" Padding="24" CornerRadius="16" Margin="0,22,0,16"><StackPanel>
+<TextBlock Text="VALORANT    /    INTERNAL DISPLAY" Foreground="#A9B8DB" FontWeight="SemiBold" FontSize="12"/>
+<TextBlock Name="Desktop" FontSize="29" FontWeight="SemiBold" Margin="0,5,0,15"/>
+<DockPanel><StackPanel Width="190" Margin="0,0,24,0"><TextBlock Text="Game resolution"/><ComboBox Name="Modes" IsEditable="True" Padding="8" Margin="0,7,0,0"/></StackPanel>
+<StackPanel><CheckBox Name="Bright" Content="Set game brightness" Foreground="White"/><DockPanel Margin="0,10,0,0"><TextBlock Name="Level" DockPanel.Dock="Right" Width="50" TextAlignment="Right"/><Slider Name="Light" Minimum="1" Maximum="100" Value="100" IsSnapToTickEnabled="True"/></DockPanel></StackPanel></DockPanel>
+<CheckBox Name="Consent" Content="Allow temporary monitor device disable during play (screen may flicker)" Foreground="#E1E6F5" Margin="0,20,0,18"/>
+<WrapPanel><Button Name="Start" Content="Start watching" Background="#70E6CB" Foreground="#102421"/><Button Name="Check" Content="Check profile"/><Button Name="StopBtn" Content="Stop and restore"/><Button Name="HelpBtn" Content="SRE help"/></WrapPanel>
+</StackPanel></Border>
+<TextBlock Name="Hint" TextWrapping="Wrap" Foreground="#FFD698" MinHeight="45" LineHeight="21"/>
+<DockPanel Margin="0,12"><TextBlock Text="Activity" FontSize="18" FontWeight="SemiBold"/><TextBlock Text="LOCAL ONLY    /    LAST 80 EVENTS" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="#9EABCA"/></DockPanel>
+<TextBox Name="Feed" Height="174" FontFamily="Consolas" FontSize="13" Foreground="#CED8EF" Background="#080B12" Padding="12" BorderThickness="0" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+<TextBlock Text="Emergency stop    Ctrl + Alt + F10       /       Keep this window open or minimized" Foreground="#A6B3D0" Margin="0,14"/>
+</StackPanel></ScrollViewer></Window>
