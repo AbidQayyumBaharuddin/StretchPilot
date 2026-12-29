@@ -13,7 +13,7 @@ $view.Add_SourceInitialized({
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','OpenEditor','NewMode','BaseMode','ModeResult','SmallMode','ThreeTwo','AddMode','UndoMode','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','OpenEditor','NewMode','ModeResult','SmallMode','ThreeTwo','AddMode','UndoMode','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -355,6 +355,90 @@ function Get-ScaledRecord([string]$table,[string]$reference,[string]$requested,[
     if($templates.Count -ne 1){throw 'Choose one working scaled mode already in this AMD table.'}
     return $requested+$templates[0].Substring(8)
 }
+function New-PilotDialog {
+    $markup=@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    Width="430" SizeToContent="Height" WindowStyle="None" ResizeMode="NoResize"
+    ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Background="#171717"
+    Foreground="#F8F8F8" FontFamily="Segoe UI" FontSize="14" Title="StretchPilot">
+ <Border BorderBrush="#444444" BorderThickness="1" Padding="24">
+  <StackPanel>
+   <TextBlock Name="Kicker" Text="STRETCHPILOT" FontWeight="SemiBold" FontSize="12"/>
+   <TextBlock Name="Heading" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="21" Margin="0,8,0,10"/>
+   <TextBlock Name="Detail" Foreground="#D0D0D0" TextWrapping="Wrap" LineHeight="21"/>
+   <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,22,0,0">
+    <Button Name="CancelAction" IsCancel="True" Content="Cancel" Padding="16,9"/>
+    <Button Name="ConfirmAction" Margin="0" Padding="16,9"/>
+   </StackPanel>
+  </StackPanel>
+ </Border>
+</Window>
+'@
+    return [Windows.Markup.XamlReader]::Parse($markup)
+}
+function Show-PilotDialog([string]$heading,[string]$detail,[string]$action=''){
+    $box=New-PilotDialog
+    $box.Owner=$view
+    $box.FindName('Heading').Text=$heading
+    $box.FindName('Detail').Text=$detail
+    $box.FindName('Kicker').Foreground=$view.Resources['LabelAccent']
+    $cancel=$box.FindName('CancelAction')
+    $confirm=$box.FindName('ConfirmAction')
+    $cancel.Style=$view.FindResource([Windows.Controls.Button])
+    $confirm.Style=$cancel.Style
+    $confirm.Background=$view.Resources['Accent']
+    $confirm.Foreground=$view.Resources['Ink']
+    $confirm.Content=$action
+    if(!$action){$confirm.Visibility='Collapsed';$cancel.Content='Got it';$cancel.Margin='0'}
+    $confirm.Add_Click({$box.DialogResult=$true})
+    $box.Add_ContentRendered({[void]$cancel.Focus()})
+    $result=$box.ShowDialog()
+    if($action){return ($result -eq $true)}
+}
+function Show-StopHelp {
+    Show-PilotDialog 'Pause before editing' 'Close the game, then choose Stop and restore at the bottom of StretchPilot. Once Standby appears, edit your profile and press Start again.'
+}
+# Disabled WPF children do not receive Click. Check their visible bounds at the window.
+$view.Add_PreviewMouseDown({
+    param($sender,$mouse)
+    if($mouse.ChangedButton -ne 'Left'){return}
+    foreach($widget in $Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Bright,$Light,$Save,$Check,$Start,$StopBtn,$UseColour,$Measure,$AutoWatch,$OpenEditor,$AddMode,$UndoMode){
+        if(!$widget.IsVisible){continue}
+        $blocked=$widget -in @($AutoWatch,$OpenEditor,$AddMode,$UndoMode) -and (Running)
+        if($widget.IsEnabled -and !$blocked){continue}
+        $point=$mouse.GetPosition($widget)
+        if($point.X -lt 0 -or $point.Y -lt 0 -or $point.X -ge $widget.ActualWidth -or $point.Y -ge $widget.ActualHeight){continue}
+        $mouse.Handled=$true
+        if($widget -eq $UseColour){Show-PilotDialog 'Enter a colour' 'Use # followed by six hexadecimal digits, for example #FFBC09.'}
+        elseif($widget -eq $Measure){Show-PilotDialog 'Measurement in progress' 'The result appears after 30 seconds.'}
+        elseif($widget -eq $StopBtn){Show-PilotDialog 'Already stopped' 'You can edit your profile now.'}
+        elseif((Running) -or (Test-Path $StateFile)){Show-StopHelp}
+        elseif($widget -in @($Bright,$Light)){
+            if(!$Consent.IsChecked){Show-PilotDialog 'Brightness is off' 'Turn on VALORANT laptop stretch to use game brightness on the built-in screen.'}
+            else{Show-PilotDialog 'Enable game brightness' 'Turn on Game brightness first, then move the slider.'}
+        }else{Show-PilotDialog 'Choose a game' 'Select a game on Display, then check your profile.'}
+        return
+    }
+})
+function Find-ModeRecord([string]$table,[string]$requested,$desktopMode,$listed,[switch]$Fixture){
+    if($table -notmatch '^(?:[0-9]{16}){1,255}\z'){throw 'This AMD resolution list is not supported.'}
+    $rows=@([regex]::Matches($table,'.{16}') | ForEach-Object {$_.Value})
+    if($rows -like "$requested*"){throw 'Already saved. Restart Windows, then select Check Hz.'}
+    $available=@{}
+    foreach($mode in $listed){
+        if($mode -match '^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$'){$available[(Get-ModeCode $mode)]=$true}
+    }
+    foreach($row in ($rows | Sort-Object -Descending)){
+        $refCode=$row.Substring(0,8)
+        if(!$available.ContainsKey($refCode)){continue}
+        $rw=[int]$refCode.Substring(0,4)
+        $rh=[int]$refCode.Substring(4)
+        if($rw -lt 640 -or $rh -lt 480 -or $rw -gt $desktopMode[0] -or $rh -gt $desktopMode[1] -or ($rw -eq $desktopMode[0] -and $rh -eq $desktopMode[1])){continue}
+        try{$candidate=Get-ScaledRecord $table $refCode $requested $desktopMode[2]}catch{continue}
+        if($Fixture -or [StretchV51FocusDisplay]::Change($rw,$rh,$desktopMode[2],$desktopMode[3],$true) -eq 0){return $candidate}
+    }
+    throw 'No compatible AMD mode found at this refresh rate. Choose an existing resolution on Display.'
+}
 function Get-AmdTable {
     if((Running) -or (Test-Game) -or (Test-Path $StateFile) -or [StretchV51FocusDisplay]::RunningGame((Game-Name),$SessionId)){throw 'Exit the game and Stop and restore first.'}
     $panels=@(Get-PnpDevice -Class Monitor -PresentOnly)
@@ -376,6 +460,7 @@ function Get-AmdTable {
     }finally{if($reg){$reg.Dispose()}}
 }
 function Edit-ScaledMode([bool]$undo){
+    if((Running) -or (Test-Path $StateFile)){Show-StopHelp;return}
     try{
         $t=Get-AmdTable
         $desktopMode=$t.desktop
@@ -387,21 +472,20 @@ function Edit-ScaledMode([bool]$undo){
             } | Select-Object -First 1
             if(!$backup){throw 'No matching backup. Undo requires the same driver and unchanged list.'}
             $after=$t.hex.Substring(0,$t.hex.Length-16)
-            $operation='Remove the last added scaled mode and restore the previous list'
         }else{
-            $refCode=Get-ModeCode $BaseMode.Text
             $code=Get-ModeCode $NewMode.Text
             $mw=[int]$code.Substring(0,4)
             $mh=[int]$code.Substring(4)
             if($mw -lt 640 -or $mh -lt 480 -or $mw -gt $desktopMode[0] -or $mh -gt $desktopMode[1] -or $mw%2 -or $mh%2){throw 'Use even dimensions from 640x480 up to your desktop size.'}
             if([StretchV51FocusDisplay]::Change($mw,$mh,$desktopMode[2],$desktopMode[3],$true) -eq 0){throw 'Already available. Use this mode on Display.'}
-            if([StretchV51FocusDisplay]::Change([int]$refCode.Substring(0,4),[int]$refCode.Substring(4),$desktopMode[2],$desktopMode[3],$true) -ne 0){throw 'Reference resolution must work at the desktop refresh rate.'}
-            $record=Get-ScaledRecord $t.hex $refCode $code $desktopMode[2]
+            $record=Find-ModeRecord $t.hex $code $desktopMode ([StretchV51FocusDisplay]::Modes())
             $after=$t.hex+$record
-            $operation="Add ${mw}x${mh} using $($BaseMode.Text) as the reference"
         }
-        $prompt="$operation on $($t.label)?`n`nThis experimental change edits the AMD driver registry for all users. Restart Windows afterward. The driver may ignore the mode or omit $($desktopMode[2]) Hz. Undo requires an unchanged list and driver."
-        if([Windows.MessageBox]::Show($view,$prompt,'Confirm scaled mode change','YesNo','Warning','No') -ne 'Yes'){return}
+        $title=if($undo){'Undo your last resolution?'}else{"Add ${mw} x ${mh}?"}
+        $action=if($undo){'Undo'}else{'Add resolution'}
+        $note=if($undo){'This restores the previous resolution list.'}else{"A backup will be saved first. Availability at $($desktopMode[2]) Hz depends on the driver."}
+        $prompt="$note`n`nThis updates the $($t.label) driver settings for everyone on this PC. Restart Windows to see the change."
+        if(!(Show-PilotDialog $title $prompt $action)){return}
         $again=Get-AmdTable
         if($again.identity -ne $t.identity -or $again.hex -cne $t.hex -or ($again.desktop -join ',') -ne ($desktopMode -join ',')){throw 'Display changed. Try again.'}
         if(!$undo){
@@ -422,9 +506,9 @@ function Edit-ScaledMode([bool]$undo){
         }finally{if($key){$key.Dispose()}}
         $ModeResult.Text='Driver list saved. Restart Windows, then use Check Hz and Check profile.'
         Notice $ModeResult.Text
-    }catch{$ModeResult.Text=$_.Exception.Message;Notice 'Scaled mode request stopped. See Recovery.'}
+    }catch{$ModeResult.Text=$_.Exception.Message;Notice 'Resolution change stopped. See Recovery.';Show-PilotDialog 'Resolution update' $ModeResult.Text}
 }
-$OpenEditor.Add_Click({$NewMode.Text=$Modes.Text;$Nav.SelectedIndex=3})
+$OpenEditor.Add_Click({if(Running){Show-StopHelp;return};$NewMode.Text=$Modes.Text;$ModeResult.Text='A backup is saved before adding a resolution.';$Nav.SelectedIndex=3})
 $SmallMode.Add_Click({$NewMode.Text='1740x1200'})
 $ThreeTwo.Add_Click({$NewMode.Text='2400x1600'})
 $AddMode.Add_Click({Edit-ScaledMode $false})
@@ -463,10 +547,10 @@ $ApplyPrefs.Add_Click({
     try {
         $approval=''
         if($AutoWatch.IsChecked){
-            if((Game-Name) -ne 'VALORANT' -or !$Consent.IsChecked){Notice 'Automatic start requires VALORANT laptop stretch. Otherwise turn off automatic start.';return}
-            if(Running){Notice 'Stop detection before changing automatic permissions.';return}
+            if((Game-Name) -ne 'VALORANT' -or !$Consent.IsChecked){Show-PilotDialog 'Check automatic start' 'Choose VALORANT and enable laptop stretch on Display, or turn off automatic start.';return}
+            if(Running){Show-StopHelp;return}
             if(!(Validate-Profile)){return}
-            if([Windows.MessageBox]::Show($view,'Allow automatic detection on future launches? During play this can disable your monitor device and change resolution and brightness.','Remember this profile','YesNo','Warning','No') -ne 'Yes'){return}
+            if(!(Show-PilotDialog 'Remember this profile?' 'StretchPilot will start detection when it opens. During play it can temporarily disable the monitor entry and change resolution and brightness.' 'Remember')){return}
             $approval=Profile-Key
             Save-Options
         }
@@ -712,6 +796,14 @@ $timer.Add_Tick({
 $view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restore before closing, or minimize to continue detection.'}})
 try {
     if($SmokeTest){
+        $sampleBox=New-PilotDialog
+        if(!$sampleBox.FindName('ConfirmAction') -or !$view.FindResource([Windows.Controls.Button])){throw 'Dialog controls missing'}
+        $sampleBox.Close()
+        $sampleRecord=Find-ModeRecord '24001600000000602320160000000165' '17401200' @(2560,1600,165,32) @('2400x1600','2320x1600') -Fixture
+        if($sampleRecord -ne '1740120000000165'){throw 'Automatic reference selection failed'}
+        $blocked=$false
+        try{[void](Find-ModeRecord '2320160000000165' '17401200' @(2560,1600,165,32) @('1920x1080') -Fixture)}catch{$blocked=$true}
+        if(!$blocked){throw 'Unlisted reference accepted'}
         if((Read-Resources).memory -le 0){throw 'Resource counters unavailable'}
         Select-Game 'VALORANT'
         $Consent.IsChecked=$true

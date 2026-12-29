@@ -1,4 +1,4 @@
-# StretchPilot · 0.1.0-alpha.8
+# StretchPilot · 0.1.0-alpha.8.1
 
 A portable, experimental Windows dashboard for one active display. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
 
@@ -22,7 +22,7 @@ Select 3:2 or type the dimensions, then click Check Hz. This lists rates exposed
 
 ## AMD editor (experimental)
 
-Exit the game and stop monitoring. On Display select + Mode. Choose a preset or type even dimensions within your current desktop. Enter a working custom resolution that the active AMD adapter already exposes at the current rate. Select Back up and add, verify the adapter in the confirmation and restart Windows. Enter the new dimensions on Display and use Check Hz and Check profile before playing. No external utility is invoked.
+Exit the game and stop monitoring. On Display select + Mode. Choose a preset or type even dimensions within your current desktop. Select Add resolution. StretchPilot automatically finds a compatible existing entry and tests it at the desktop refresh rate. If none qualifies, the operation stops before writing. Review the adapter in the confirmation, confirm and restart Windows. Enter the new dimensions on Display and use Check Hz and Check profile before playing. No external utility is invoked.
 
 This persistent machine-wide change appends an eight-byte record to an existing DALNonStandardModesBCD1 binary value only. Dimensions use packed decimal. The last four bytes come from one matching reference with default depth and automatic or current rate. There is no timing override. Unsupported tables, missing references and duplicate dimensions are refused. This undocumented format may differ between driver versions. A successful write cannot guarantee driver acceptance, scaling or a particular refresh rate.
 
@@ -67,7 +67,7 @@ Save work. Close the game. Disconnect extra displays and virtual screens. Set th
 
 ## Dashboard guide
 
-Display includes resolution, brightness and session permission. The desktop reading is sampled at profile check. A new driver version detected on startup is logged locally. Activity colours warnings amber and successful checks mint. Its filter only affects the display. Copy safe summary counts the last 80 events. Logs rotate at dashboard launch at 1 MiB.
+Display includes resolution, brightness and session permission. Click a locked setting for guidance. Close the game and select Stop and restore before editing a running profile. The desktop reading is sampled at profile check. A new driver version detected on startup is logged locally. Activity colours warnings amber and successful checks mint. Its filter only affects the display. Copy safe summary counts the last 80 events. Logs rotate at dashboard launch at 1 MiB.
 
 Settings can redirect minimize to the tray. Open at sign-in creates a current-user Startup shortcut to the compiled launcher. Use a trusted, stable folder. Elevation still requires Windows approval and may be blocked at sign-in. Watching at launch requires separate consent. Start in tray applies only to this shortcut. No elevated scheduled task is installed. Use Apply settings to persist. Keep only one preview running at once. Profiles and recovery data are shared with Alpha 2.1.
 
@@ -84,7 +84,7 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 ## Release checks
 
-Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.8 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.8.1 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
 
 ## Startup recovery
 After the initial grace window, three consecutive foreground native-mode samples can trigger one additional resolution-only retry within 90 seconds. Monitor and brightness are untouched by the retry. Persistent mismatches still restore the desktop. The Windows smoke test checks six eligibility cases without switching display modes.

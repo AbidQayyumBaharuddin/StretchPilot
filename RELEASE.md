@@ -1,5 +1,5 @@
-# StretchPilot 0.1.0-alpha.8
+# StretchPilot 0.1.0-alpha.8.1
 
-Experimental built-in AMD scaled mode editor. Two presets and manual entry, a working mode template, verified local backups and conditional undo. No driver edits occur during normal play or startup. Reboot and verify Windows support after edits. See README for restrictions and recovery.
+The AMD editor asks for one size and checks an existing reference automatically. A dark confirmation explains the backup and restart. Games keeps its dark background while monitoring. Locked controls explain how to edit settings.
 
-Unsigned Windows x64 preview. Test on one active AMD display. Keep backups and diagnostic logs private.
+The gameplay engine is unchanged. Driver edits remain experimental and apply to all users. Undo requires the same driver and matching list. See README before testing this unsigned Windows preview.
