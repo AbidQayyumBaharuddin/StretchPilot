@@ -1,4 +1,5 @@
-# StretchPilot 0.1.0-alpha.2
+# StretchPilot 0.1.0-alpha.2.1
+Tray hotfix. Minimize keeps a taskbar button. Hide in tray keeps the dashboard alive. Click the tray icon or launch again to restore the window. Display engine unchanged.
 Preview for x64 Windows laptops. Test in practice mode before relying on it.
 
 - Save resolution and brightness. Monitor permission resets on launch.

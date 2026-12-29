@@ -1,4 +1,4 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 2" Width="800" Height="762" MinWidth="690" MinHeight="460" WindowStartupLocation="CenterScreen" Background="#10131B" Foreground="#F5F7FF" FontFamily="Segoe UI" FontSize="14">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="StretchPilot   /   Alpha 2.1" Width="800" Height="762" MinWidth="690" MinHeight="460" WindowStartupLocation="CenterScreen" Background="#10131B" Foreground="#F5F7FF" FontFamily="Segoe UI" FontSize="14">
 <Window.Resources>
 <Style TargetType="Button">
 <Setter Property="Background" Value="#30384D"/><Setter Property="Foreground" Value="White"/><Setter Property="Padding" Value="18,11"/><Setter Property="Margin" Value="0,0,9,0"/><Setter Property="Cursor" Value="Hand"/>
@@ -30,5 +30,5 @@
 <TextBlock Margin="0,8" TextWrapping="Wrap" Foreground="#D6DFF0" LineHeight="22" Text="1. Exit the game and stop watching. Keep the desktop at its recommended resolution.&#10;2. In SRE, select the GPU driving the display. Export its list before editing.&#10;3. Add the missing dimensions or import a backup from the same GPU. Save and restart Windows. If already listed, check the refresh rate first.&#10;4. Open StretchPilot and check the profile again. If a restore is pending, use Stop and restore first."/>
 <Button Name="Dismiss" Content="Close guide" HorizontalAlignment="Left"/>
 </StackPanel></Border>
-<TextBlock Text="Emergency stop    Ctrl + Alt + F10       /       Minimize to tray" Foreground="#A6B3D0" Margin="0,14"/>
+<TextBlock Text="Emergency stop    Ctrl + Alt + F10       /       Minimize to taskbar or use Hide in tray" Foreground="#A6B3D0" Margin="0,14"/>
 </StackPanel></ScrollViewer></Window>

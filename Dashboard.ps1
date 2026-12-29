@@ -12,19 +12,35 @@ $worker = $null
 $settings = Join-Path $Root 'preferences.json'
 $created=$false
 $guard=[Threading.Mutex]::new($true,'Local\StretchPilotDashboard',[ref]$created)
-if(!$created){[void][Windows.MessageBox]::Show('StretchPilot is already open. Check the tray.');return}
+$showName='Local\StretchPilotShowDashboard'
+if(!$created){
+    try {
+        $request=[Threading.EventWaitHandle]::OpenExisting($showName)
+        [void]$request.Set()
+        $request.Dispose()
+    } catch { [void][Windows.MessageBox]::Show('Another dashboard is starting. Try again in a moment.') }
+    $guard.Dispose()
+    return
+}
+$showSignal=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$showName)
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $tray=New-Object System.Windows.Forms.NotifyIcon
-$tray.Icon=[Drawing.SystemIcons]::Application
+$tray.Icon=[Drawing.SystemIcons]::Information
 $tray.Text='StretchPilot | Click to open'
-$tray.Visible=$true
-$tray.Add_Click({
+function Show-Dashboard {
     $view.Show()
     $view.WindowState='Normal'
     [void]$view.Activate()
-})
-$TrayBtn.Add_Click({$view.Hide()})
-$view.Add_StateChanged({if($view.WindowState -eq 'Minimized'){$view.Hide()}})
+}
+$tray.Add_Click({Show-Dashboard})
+function Hide-Dashboard {
+    $tray.Visible=$true
+    $view.Hide()
+}
+$TrayBtn.Add_Click({Hide-Dashboard})
+# Keep ordinary minimize on the taskbar. Only Hide in tray hides the window.
+$frame=New-Object Windows.Threading.DispatcherFrame
+$view.Add_Closed({$frame.Continue=$false})
 function Save-Options {
     $obj=@{mode="${w}x$h";brightness=[bool]$Bright.IsChecked;level=[int]$Light.Value}
     $obj | ConvertTo-Json | Set-Content -LiteralPath "$settings.tmp" -Encoding UTF8
@@ -129,6 +145,7 @@ Update-Options
 $timer=New-Object Windows.Threading.DispatcherTimer
 $timer.Interval=[TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({
+    if($showSignal.WaitOne(0)){Show-Dashboard}
     $busy=Running
     foreach($control in $Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
     $Status.Text=if($busy){'SERVICE ACTIVE'}elseif(Test-Path $StateFile){'RECOVERY PENDING'}else{'STANDBY'}
@@ -177,11 +194,14 @@ try {
     [void](Validate-Profile)
     Update-Options
     $timer.Start()
-    [void]$view.ShowDialog()
+    $tray.Visible=$true
+    $view.Show()
+    [Windows.Threading.Dispatcher]::PushFrame($frame)
 } finally {
     $timer.Stop()
     $tray.Visible=$false
     $tray.Dispose()
+    $showSignal.Dispose()
     $guard.ReleaseMutex()
     $guard.Dispose()
 }
