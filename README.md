@@ -1,6 +1,14 @@
-# StretchPilot · 0.1.0-alpha.5.1
+# StretchPilot · 0.1.0-alpha.5.2
 
 A portable, experimental Windows dashboard for one internal laptop display and VALORANT. Requires Windows PowerShell 5.1, WPF, administrator access and a driver that exposes the chosen mode. The optional executable starts Windows PowerShell with UAC. It still requires the adjacent app files. No scheduled task or network connection is required. Apache 2.0.
+
+## Alpha 5.2 appearance and activity
+
+Settings follows the Windows accent by default. Choose Custom and pick a colour to override it. The app checks for Windows colour changes on activation. Labels switch to light text for dark accents. Appearance and the Detailed switch are saved locally in appearance.json, independently of monitoring permission.
+
+Activity defaults to short, plain-language events. Turn on Detailed for timestamps, technical messages and timing. Warnings only works in both modes. Copy safe summary still exports predefined counts only.
+
+Display offers 16:9, 3:2 and 1.45:1 (29:20) plus Custom. Below 1.45:1 a compatibility warning appears based on observed fullscreen resets. This is a recommendation, not a universal game restriction. The selected mode must also be available in Windows.
 
 ## Alpha 5 resource settings
 
@@ -50,7 +58,7 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. An i
 
 ## Release checks
 
-Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.5.1 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
+Review all tracked files and verify anonymous commit metadata before pushing. Every main push runs Windows syntax checks, UI binding smoke tests and launcher compilation. Download the artifact from the run. Push tag v0.1.0-alpha.5.2 to run the Windows workflow. Inspect the draft and checksum. Test a missing mode, a duplicate worker, launch twice, switch focus, exit, emergency stop and recovery on real hardware before publishing. Confirm original brightness and resolution after each run. Do not publish if recovery fails. Report security issues privately to the repository owner.
 
 ## Startup recovery
 After the initial grace window, three consecutive foreground native-mode samples can trigger one additional resolution-only retry within 90 seconds. Monitor and brightness are untouched by the retry. Persistent mismatches still restore the desktop. The Windows smoke test checks six eligibility cases without switching display modes.

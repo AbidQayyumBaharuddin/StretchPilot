@@ -8,12 +8,12 @@ $view.Add_SourceInitialized({
     try {
         $handle=([Windows.Interop.WindowInteropHelper]::new($view)).Handle
         [int]$dark=1
-        [int]$colour=0x18120E
+        [int]$colour=0x0B0B0B
         [void][PilotCaption]::DwmSetWindowAttribute($handle,20,[ref]$dark,4)
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'Measure','Result','Eco','Wide','Classic','SquareMode','Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','Backup','BrowseBackup','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -43,6 +43,67 @@ $view.Icon=[Windows.Media.Imaging.BitmapFrame]::Create([uri]$iconPath)
 $uiFile=Join-Path $Root 'window.json'
 $link=Join-Path ([Environment]::GetFolderPath('Startup')) 'StretchPilot.lnk'
 $exe=Join-Path $folder 'StretchPilot.exe'
+$themePath=Join-Path $Root 'appearance.json'
+$script:hex='#FFC56A'
+$script:systemTheme=$true
+if(!$SmokeTest -and (Test-Path $themePath)){
+    try {
+        $theme=Get-Content -LiteralPath $themePath -Raw | ConvertFrom-Json
+        if($theme.hex -match '^#[A-Fa-f0-9]{6}$'){$script:hex=$theme.hex}
+        if($theme.windows -is [bool]){$script:systemTheme=$theme.windows}
+        $Detailed.IsChecked=($theme.details -eq $true)
+    }catch{}
+}
+function Save-Appearance {
+    if($SmokeTest){return}
+    try {
+        @{windows=$script:systemTheme;hex=$script:hex;details=[bool]$Detailed.IsChecked}|ConvertTo-Json|Set-Content -LiteralPath $themePath -Encoding UTF8
+    }catch{$Hint.Text='Appearance could not be saved.'}
+}
+function Set-Accent {
+    $code=$script:hex
+    if($script:systemTheme){
+        try {
+            $ui=[Windows.UI.ViewManagement.UISettings,Windows.UI.ViewManagement,ContentType=WindowsRuntime]::new()
+            $ac=$ui.GetColorValue([Windows.UI.ViewManagement.UIColorType,Windows.UI.ViewManagement,ContentType=WindowsRuntime]::Accent)
+        } catch {$ac=[Windows.SystemParameters]::WindowGlassColor}
+        $code='#{0:X2}{1:X2}{2:X2}' -f $ac.R,$ac.G,$ac.B
+    }
+    if($ColourCode.Text -eq $code){return}
+    $c=[Windows.Media.ColorConverter]::ConvertFromString($code)
+    $lum=0.0
+    foreach($pair in @(@($c.R,0.2126),@($c.G,0.7152),@($c.B,0.0722))){
+        $ch=$pair[0]/255.0
+        if($ch -le 0.04045){$ch=$ch/12.92}else{$ch=[math]::Pow(($ch+0.055)/1.055,2.4)}
+        $lum+=$ch*$pair[1]
+    }
+    $brush=[Windows.Media.SolidColorBrush]::new($c)
+    $brush.Freeze()
+    $view.Resources['Accent']=$brush
+    $view.Resources['Ink']=if($lum -gt 0.179){[Windows.Media.Brushes]::Black}else{[Windows.Media.Brushes]::White}
+    $view.Resources['LabelAccent']=if($lum -gt 0.34){$brush}else{[Windows.Media.Brushes]::WhiteSmoke}
+    $ColourCode.Text=$code
+}
+$SystemAccent.IsChecked=$script:systemTheme
+$CustomAccent.IsChecked=!$script:systemTheme
+Set-Accent
+$SystemAccent.Add_Click({$script:systemTheme=$true;Set-Accent;Save-Appearance})
+$CustomAccent.Add_Click({$script:systemTheme=$false;Set-Accent;Save-Appearance})
+$view.Add_Activated({if($script:systemTheme){Set-Accent}})
+$Pick.Add_Click({
+    $dialog=[Windows.Forms.ColorDialog]::new()
+    try {
+        $dialog.FullOpen=$true
+        $dialog.Color=[Drawing.ColorTranslator]::FromHtml($script:hex)
+        if($dialog.ShowDialog() -eq [Windows.Forms.DialogResult]::OK){
+            $script:hex='#{0:X2}{1:X2}{2:X2}' -f $dialog.Color.R,$dialog.Color.G,$dialog.Color.B
+            $script:systemTheme=$false
+            $CustomAccent.IsChecked=$true
+            Set-Accent
+            Save-Appearance
+        }
+    }finally{$dialog.Dispose()}
+})
 $pages=@($HomePanel,$ProfilePage,$ActivityPage,$Recovery,$SettingsPage,$AboutPage)
 function Switch-Page {
     for($i=0;$i -lt $pages.Count;$i++){
@@ -81,27 +142,54 @@ function Choose-Ratio($x,$y){
     [void](Validate-Profile)
 }
 $Wide.Add_Click({Choose-Ratio 16 9})
-$Classic.Add_Click({Choose-Ratio 4 3})
-$SquareMode.Add_Click({Choose-Ratio 5 4})
+$Classic.Add_Click({Choose-Ratio 3 2})
+$SquareMode.Add_Click({Choose-Ratio 29 20})
 $Edit.Add_Click({$Nav.SelectedIndex=1})
 $Back.Add_Click({$Nav.SelectedIndex=0})
 $Dismiss.Add_Click({$Nav.SelectedIndex=0})
 $script:raw=''
 $script:sampleClock=$null
+function Simple-Event([string]$message){
+    switch -Regex ($message){
+        'preflight failed|unavailable at' {return 'This resolution is unavailable. Open Recovery to check it.'}
+        'Recovery incomplete' {return 'The display still needs attention. Close the game and select Stop and restore.'}
+        'Session skipped|aborted' {return 'The game profile stopped. Check Detailed for the reason.'}
+        'Display mismatch' {return 'The resolution changed. Checking whether it returns.'}
+        'watcher started|Ready for the next' {return 'Ready. Press Play in Riot Client.'}
+        '^Detected ' {return 'VALORANT opened.'}
+        'Brightness verified: (\d+)' {return "Brightness is now $($Matches[1])%."}
+        'Stretch verified.*: (\d+)x(\d+)x(\d+)' {return "Display set to $($Matches[1]) x $($Matches[2]) at $($Matches[3]) Hz."}
+        'Game unfocused' {return 'Switched to the desktop. Your game profile is still active.'}
+        'Target mode verified' {return 'Game resolution restored.'}
+        'Game closed' {return 'Game closed. Restoring your desktop.'}
+        'Recovery complete' {return 'Your desktop settings are restored.'}
+        'Below 1.45' {return 'This resolution may be too narrow for VALORANT.'}
+        'Profile passed' {return 'Windows supports the selected resolution.'}
+        'stop requested' {return 'Monitoring is stopping.'}
+        'error|failed|unavailable|pending|unsupported|incomplete' {return 'Something needs attention. Turn on Detailed for the full message.'}
+        'startup grace:|startup recovery|Late startup' {return 'Adjusting the display while the game loads.'}
+        'driver version changed' {return 'Graphics driver changed. Check your profile.'}
+        default {return ''}
+    }
+}
 function Render-Activity {
     $Feed.Document.Blocks.Clear()
     foreach($line in ($script:raw -split '\r?\n')){
         if(!$line){continue}
-        $bad=$line -match 'error|aborted|failed|unavailable|mismatch|incomplete|pending|unsupported'
+        $bad=$line -match 'error|aborted|failed|unavailable|mismatch|incomplete|pending|unsupported|Below 1.45'
         if($Warnings.IsChecked -and !$bad){continue}
         $row=[Windows.Documents.Paragraph]::new()
         $message=$line
         if($line -match '^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)\.\d+\s+(.*)$'){
             $message=$Matches[2]
             $timeRun=[Windows.Documents.Run]::new($Matches[1]+'   ')
-            $timeRun.Foreground='#8FA2BA'
+            $timeRun.Foreground='#999999'
             $row.Inlines.Add($timeRun)
         }
+        if(!$Detailed.IsChecked){
+            $message=Simple-Event $message
+            if(!$message){continue}
+        }else{$row.Inlines.Clear();$message=$line}
         $row.Inlines.Add([Windows.Documents.Run]::new($message))
         $row.Margin='6,3,6,3'
         if($bad){$row.Foreground='#FFAA8F'}
@@ -113,6 +201,7 @@ function Render-Activity {
     }
     $Feed.ScrollToEnd()
 }
+$Detailed.Add_Click({Save-Appearance;Render-Activity;$Latest.Text='';$script:lastStamp=$null})
 $Warnings.Add_Click({Render-Activity})
 $backupDir=Join-Path $Root 'SRE'
 $Backup.Add_Click({
@@ -258,7 +347,7 @@ function Validate-Profile {
         $choice=$Modes.Text.Trim().ToLowerInvariant() -replace '\s',''
         $Modes.ItemsSource=@([StretchV51FocusDisplay]::Modes() | Sort-Object -Unique)
         $Modes.Text=$choice
-        if(!$choice){$Hint.Text="Choose a resolution, then click Check profile.";$Hint.Foreground="#D8D4CA";return $false}
+        if(!$choice){$Hint.Text="Choose a resolution, then click Check profile.";$Hint.Foreground="#CCCCCC";return $false}
         if($choice -notmatch '^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$'){Notice 'Pick a game resolution or type width x height without spaces.';return $false}
         $script:w=[int]$Matches[1]
         $script:h=[int]$Matches[2]
@@ -267,13 +356,14 @@ function Validate-Profile {
             Notice "$choice unavailable at $($d[2]) Hz. See Recovery or choose another mode. Display unchanged."
             return $false
         }
+        if($w*20 -lt $h*29){Notice 'Below 1.45:1. Windows accepts this mode, but VALORANT may reset it.';return $true}
         Notice "Profile passed. Windows supports $choice at $($d[2]) Hz."
         return $true
     } catch {Notice "Check failed. Use one healthy internal display. $_";return $false}
 }
 function Launch-Engine($options){
     $script:worker=Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -File `"$folder\Engine.ps1`" $options"
-    $Hint.Foreground='#D8D4CA'
+    $Hint.Foreground='#CCCCCC'
     foreach($item in $Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
     $StopBtn.IsEnabled=$true
     $Hint.Text='Starting display service. Check Activity for confirmation.'
@@ -334,7 +424,15 @@ function Complete-Sample {
     finally {$script:sampleClock=$null;$Measure.IsEnabled=$true}
 }
 function Show-Recovery {$Nav.SelectedIndex=3}
+function Update-RatioHint {
+    $RatioHint.Visibility='Collapsed'
+    if($Modes.Text -match '^\s*(\d{3,4})\s*x\s*(\d{3,4})\s*$' -and ([int]$Matches[1]*20 -lt [int]$Matches[2]*29)){
+        $RatioHint.Text='Below 1.45:1. VALORANT may reset this resolution. Try a wider mode.'
+        $RatioHint.Visibility='Visible'
+    }
+}
 function Update-Options {
+    Update-RatioHint
     $Target.Text=if($Modes.Text){"Game profile   /   $($Modes.Text)"}else{'Select a game resolution in Profile'}
     $Start.IsEnabled=$Consent.IsChecked -and !(Running) -and ![IO.File]::Exists($StateFile)
     $Light.IsHitTestVisible=!(Running)
@@ -345,8 +443,9 @@ $Bright.Add_Click({Update-Options})
 $Light.Add_ValueChanged({Update-Options})
 $Consent.Add_Click({Update-Options})
 $Modes.AddHandler([Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent,[Windows.Controls.TextChangedEventHandler]{
-    $Hint.Foreground='#D8D4CA'
+    $Hint.Foreground='#CCCCCC'
     $Hint.Text='Click Check profile to verify the selected mode.'
+    Update-RatioHint
 })
 Update-Options
 $timer=New-Object Windows.Threading.DispatcherTimer
@@ -368,7 +467,9 @@ $timer.Add_Tick({
             $lines=Get-Content $LogFile -Tail 80
             $script:raw=$lines -join [Environment]::NewLine
             if($Nav.SelectedIndex -eq 2){Render-Activity}
-            $Latest.Text=($lines | Select-Object -Last 1) -replace '^.{25}',''
+            $lastMessage=($lines | Select-Object -Last 1) -replace '^.{25}',''
+            if($Detailed.IsChecked){$Latest.Text=$lastMessage}
+            else{$simple=Simple-Event $lastMessage;if($simple){$Latest.Text=$simple}}
             $script:lastStamp=$stamp
             if($busy){$Hint.Text='Service running. Press Play in Riot Client. See Activity for session details.'}
             if($busy -and ($script:raw -split 'watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop watching and open Recovery.'}
@@ -385,9 +486,9 @@ $view.Add_Closing({if(Running){$_.Cancel=$true;$Hint.Text='Click Stop and restor
 try {
     if($SmokeTest){
         if((Read-Resources).memory -le 0){throw 'Resource counters unavailable'}
-        $samples=@('1280x960','1280x1024','1440x1080','1920x1080')
-        if((Find-Ratio $samples 4 3) -ne '1440x1080'){throw '4:3 preset failed'}
-        if((Find-Ratio $samples 5 4) -ne '1280x1024'){throw '5:4 preset failed'}
+        $samples=@('2320x1600','1920x1280','1440x1080','1920x1080')
+        if((Find-Ratio $samples 3 2) -ne '1920x1280'){throw '3:2 preset failed'}
+        if((Find-Ratio $samples 29 20) -ne '2320x1600'){throw '1.45 preset failed'}
         if((Find-Ratio $samples 16 9) -ne '1920x1080'){throw '16:9 preset failed'}
         if(Find-Ratio $samples 21 9){throw 'Unsupported preset selected'}
         if(!(Test-LateRetry $false $false $false 55 3 3)){throw 'Late reset missed'}
@@ -408,9 +509,18 @@ try {
             if(($index -eq 2) -ne ($Scroll.Visibility -eq "Collapsed")){throw "Activity scroll isolation failed"}
             if($pages[$index].Visibility -ne 'Visible'){throw 'Navigation failed'}
         }
+        if($RatioHint.Visibility -ne 'Visible'){throw 'Narrow ratio warning missing'}
+        $Modes.Text='2320x1600'
+        Update-RatioHint
+        if($RatioHint.Visibility -ne 'Collapsed'){throw 'Ratio boundary failed'}
         $script:raw="Profile passed`npreflight failed"
         Render-Activity
         if($Feed.Document.Blocks.Count -ne 2){throw 'Activity rendering failed'}
+        $Detailed.IsChecked=$true
+        $script:raw="Timing: display preflight 40 ms"
+        Render-Activity
+        if(!$Feed.Document.Blocks.FirstBlock.Inlines.FirstInline.Text.StartsWith('Timing:')){throw 'Detailed view failed'}
+        if((Simple-Event 'Brightness verified: 100') -ne 'Brightness is now 100%.'){throw 'Simple activity failed'}
         Show-Recovery
         if($Recovery.Visibility -ne 'Visible'){throw 'Recovery panel failed'}
         return
