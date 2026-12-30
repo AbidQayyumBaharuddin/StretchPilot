@@ -8,10 +8,10 @@ use windows_sys::Win32::{
 
 const TRAY:u32=WM_APP+1;
 const ACTION:u32=WM_APP+2;
-const BG:u32=0x101010;
+const BG:u32=0x0b0b0b;
 const WHITE:u32=0xf7f7f7;
 const GOLD:u32=0x00bdff;
-const PAGES:[&str;5]=["Display","Activity","Recovery","Settings","About"];
+
 static HOST:AtomicIsize=AtomicIsize::new(0);
 static SHELL:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
 static BUSY:AtomicBool=AtomicBool::new(false);
@@ -67,31 +67,32 @@ fn work(id:usize,p:Settings){
     });
 }
 
-unsafe fn draw(item:&DRAWITEMSTRUCT){
-    let mut text=[0u16;256];
-    let n=GetWindowTextW(item.hwndItem,text.as_mut_ptr(),256);
-    let id=item.CtlID;
-    let primary=matches!(id,33|34|50);
-    let nav=id<20;
-    let disabled=item.itemState&4!=0;
-    let active=nav && GetWindowLongPtrW(item.hwndItem,GWLP_USERDATA)==1;
-    let bg=if disabled{0x191919}else if item.itemState&1!=0{0x454545}else if primary{GOLD}else if nav && !active{BG}else{0x292929};
-    let fg=if disabled{0x858585}else if primary{BG}else if active{GOLD}else{WHITE};
-    let brush=CreateSolidBrush(bg);
-    FillRect(item.hDC,&item.rcItem,brush);
-    DeleteObject(brush);
-    SetBkMode(item.hDC,1);
-    SetTextColor(item.hDC,fg);
-    let old=SelectObject(item.hDC,SendMessageW(item.hwndItem,WM_GETFONT,0,0));
-    let mut rect=item.rcItem;
-    if nav{rect.left+=14;}
-    DrawTextW(item.hDC,text.as_ptr(),n,&mut rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|if nav{DT_LEFT}else{DT_CENTER});
-    SelectObject(item.hDC,old);
-    if item.itemState&16!=0{DrawFocusRect(item.hDC,&item.rcItem);}
+#[path="skin.rs"]
+mod skin;
+static SLIDER_PROC:AtomicIsize=AtomicIsize::new(0);
+unsafe extern "system" fn slider(h:HWND,msg:u32,w:usize,l:isize)->isize{
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetCapture,ReleaseCapture,GetCapture,SetFocus};
+    match msg{
+        WM_LBUTTONDOWN|WM_MOUSEMOVE|WM_LBUTTONUP if msg!=WM_MOUSEMOVE || GetCapture()==h=>{
+            if msg==WM_LBUTTONDOWN{SetFocus(h);SetCapture(h);}
+            let mut r=zeroed();GetClientRect(h,&mut r);
+            let pad=r.right*9/351;
+            let x=((l as i16) as i32-pad).clamp(0,(r.right-2*pad).max(1));
+            post(210+(x*90/(r.right-2*pad).max(1)) as usize);
+            if msg==WM_LBUTTONUP{ReleaseCapture();}
+            return 0
+        }
+        WM_GETDLGCODE=>return 1,
+        WM_KEYDOWN if w==37 || w==39=>{post(if w==37{22}else{23});return 0}
+        _=>()
+    }
+    CallWindowProcW(std::mem::transmute::<isize,WNDPROC>(SLIDER_PROC.load(Ordering::Relaxed)),h,msg,w,l)
 }
 unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
     match msg{
-        WM_DRAWITEM if l!=0=>{draw(&*(l as *const DRAWITEMSTRUCT));return 1}
+        WM_PAINT if h!=HOST.load(Ordering::Relaxed)=>{skin::paint(h);return 0}
+        WM_ERASEBKGND if h!=HOST.load(Ordering::Relaxed)=>return 1,
+        WM_DRAWITEM if l!=0=>{skin::draw(&*(l as *const DRAWITEMSTRUCT));return 1}
         WM_CTLCOLORSTATIC|WM_CTLCOLOREDIT=>{
             let dc=w as isize;
             let color=match GetDlgCtrlID(l){901|9010=>GOLD,902=>0xababab,_=>WHITE};
@@ -111,7 +112,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
 
 struct App{
     host:HWND,window:HWND,instance:HINSTANCE,icon:HICON,scale:f64,
-    fonts:[HFONT;4],p:Settings,page:usize,controls:Vec<HWND>,
+    fonts:[HFONT;6],p:Settings,page:usize,controls:Vec<HWND>,
     tray:bool,quit:bool,smoke:bool,
 }
 impl App{
@@ -128,18 +129,22 @@ impl App{
     }
     unsafe fn open(&mut self){
         if self.window==0{
-            let (width,height)=(self.px(864),self.px(570));
+            let style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
+            let mut bounds=RECT{left:0,top:0,right:self.px(1000),bottom:self.px(644)};
+            AdjustWindowRectEx(&mut bounds,style,0,WS_EX_COMPOSITED);
+            let (width,height)=(bounds.right-bounds.left,bounds.bottom-bounds.top);
             let x=(GetSystemMetrics(SM_CXSCREEN)-width).max(0)/2;
             let y=(GetSystemMetrics(SM_CYSCREEN)-height-40).max(0)/2;
-            self.window=CreateWindowExW(0,wide("StretchPilotAlpha3").as_ptr(),wide("StretchPilot    /    VALORANT     •     Alpha 3").as_ptr(),
-                WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN,x,y,width,height,0,0,self.instance,null());
+            self.window=CreateWindowExW(WS_EX_COMPOSITED,wide("StretchPilotAlpha3").as_ptr(),wide("StretchPilot    /    VALORANT     •     Alpha 3.1").as_ptr(),
+                style,x,y,width,height,0,0,self.instance,null());
             if self.window==0{return}
             #[link(name="dwmapi")]
             extern "system" {fn DwmSetWindowAttribute(hwnd:isize,attribute:u32,value:*const i32,size:u32)->i32;}
             DwmSetWindowAttribute(self.window,20,&1,4);
-            for (i,size) in [15,17,26,12].iter().enumerate(){
-                self.fonts[i]=CreateFontW(-self.px(*size),0,0,0,if i==0{400}else{600},0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
+            for (i,size) in [15,16,27,12,19,12].iter().enumerate(){
+                self.fonts[i]=CreateFontW(-self.px(*size),0,0,0,if i==0 || i==3{400}else if i==2 || i==4{700}else{600},0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
             }
+            self.build();
             self.render();
         }
         ShowWindow(self.window,SW_RESTORE);
@@ -149,25 +154,47 @@ impl App{
         if self.window==0{return}
         if !self.tray && !self.smoke{ShowWindow(self.window,SW_RESTORE);alert("Tray unavailable. Use Quit to close.");return}
         DestroyWindow(self.window);
-        self.window=0;self.controls.clear();
+        self.window=0;self.controls.clear();skin::SCENE.set(None);
         for f in self.fonts{DeleteObject(f);}
     }
-    unsafe fn control(&mut self,id:i32,text:&str,x:i32,y:i32,w:i32,h:i32,font:usize)->HWND{
+    unsafe fn add(&mut self,id:i32,text:&str,x:i32,y:i32,w:i32,h:i32){
         let (class,style)=if id==900{("EDIT",ES_MULTILINE as u32|ES_READONLY as u32|ES_AUTOVSCROLL as u32|WS_VSCROLL|WS_TABSTOP)}
-            else if id>900{("STATIC",0x80)}else{("BUTTON",BS_OWNERDRAW as u32|WS_TABSTOP)};
-        let c=CreateWindowExW(0,wide(class).as_ptr(),wide(text).as_ptr(),WS_VISIBLE|WS_CHILD|style,
+            else{("BUTTON",BS_OWNERDRAW as u32|WS_TABSTOP)};
+        let c=CreateWindowExW(0,wide(class).as_ptr(),wide(text).as_ptr(),WS_CHILD|style,
             self.px(x),self.px(y),self.px(w),self.px(h),self.window,id as isize,self.instance,null());
-        SendMessageW(c,WM_SETFONT,self.fonts[font] as usize,1);
-        self.controls.push(c);
-        c
-    }
-    unsafe fn label(&mut self,id:i32,text:&str,y:i32,font:usize){self.control(id,text,225,y,590,42,font);}
-    unsafe fn button(&mut self,id:i32,text:&str,x:i32,y:i32,w:i32){
-        let c=self.control(id,text,x,y,w,39,0);
-        if id==10+self.page as i32{SetWindowLongPtrW(c,GWLP_USERDATA,1);}
-        if (busy() && matches!(id,20..=34|40..=50)) || (id==35 && !busy()) || (journal().exists() && matches!(id,31..=33)){
-            EnableWindow(c,0);
+        SendMessageW(c,WM_SETFONT,self.fonts[0] as usize,0);
+        if id==21{
+            let old=SetWindowLongPtrW(c,GWLP_WNDPROC,slider as *const () as isize);
+            SLIDER_PROC.store(old,Ordering::Relaxed);
         }
+        self.controls.push(c);
+    }
+    unsafe fn build(&mut self){
+        for (i,title) in skin::NAV.iter().enumerate(){self.add(10+i as i32,title,14,105+i as i32*50,156,42);}
+        self.add(70,"Hide in tray",18,551,148,38);
+        self.add(74,"Quit",18,593,148,35);
+        self.add(31,"Check profile",544,574,131,47);
+        self.add(35,"Stop and restore",685,574,158,47);
+        self.add(33,"▶   Start",853,574,121,47);
+        for (i,ratio) in ["16 : 9","1.45 : 1","3 : 2","4 : 3"].iter().enumerate(){
+            self.add(24+i as i32,ratio,514+i as i32*117,166,108,38);
+        }
+        self.add(20,"Resolution",514,216,459,43);
+        self.add(22,"−",514,344,42,36);
+        self.add(21,"Brightness",568,344,351,36);
+        self.add(23,"+",931,344,42,36);
+        self.add(40,"Save profile",514,468,146,41);
+        self.add(32,"Preview 10 seconds",672,468,198,41);
+        self.add(900,"",215,116,758,349);
+        self.add(60,"Copy recent log",215,483,181,40);
+        self.add(61,"Refresh",408,483,118,40);
+        self.add(34,"Recover saved session",239,227,235,40);
+        for (i,title) in ["Start StretchPilot at sign-in","Start detection when StretchPilot opens","Open in the notification area","Check GitHub for stable releases at launch"].iter().enumerate(){
+            self.add(41+i as i32,title,215,124+i as i32*69,758,56);
+        }
+        self.add(50,"Apply settings",215,479,177,41);
+        self.add(62,"Check for updates",239,266,200,40);
+        self.add(63,"Open releases",453,266,166,40);
     }
     unsafe fn refresh_log(&self){
         let edit=GetDlgItem(self.window,900);
@@ -186,60 +213,51 @@ impl App{
     }
     unsafe fn render(&mut self){
         if self.window==0{return}
-        for c in self.controls.drain(..){DestroyWindow(c);}
-        self.control(901,"//  StretchPilot",23,28,175,41,2);
-        self.control(902,"RUST    /    ALPHA  3",26,72,155,20,3);
-        for (i,title) in PAGES.iter().enumerate(){self.button(10+i as i32,title,22,116+i as i32*48,168);}
-        self.button(70,"Hide in tray",22,404,168);
-        self.button(74,"Quit",22,453,168);
-        self.label(903,PAGES[self.page],27,2);
-        self.label(9010,&STATUS.lock().unwrap().clone(),71,0);
-        let p=self.p;
-        match self.page{
-            0=>{
-                self.label(902,"VALORANT    /    BUILT-IN DISPLAY",118,3);
-                self.label(903,&p.summary(),145,1);
-                self.button(20,"‹   Resolution",225,186,140);self.button(21,"Resolution   ›",373,186,140);
-                self.button(22,"−  10%",538,186,125);self.button(23,"+  10%",672,186,125);
-                self.label(902,"Desktop after exit     2560 × 1600 at 165 Hz     •     Original brightness",247,0);
-                self.label(903,"Start detection before pressing Play in Riot Client. The monitor entry is temporarily disabled during stretch. Your display may blink.",290,0);
-                self.button(31,"Check profile",225,354,180);
-                self.button(32,"Preview 10 seconds",415,354,202);
-                self.button(40,"Save profile",627,354,170);
-                self.button(33,"Start detection",225,408,280); self.button(35,"Stop and restore",517,408,280);
-                self.label(902,"Ctrl + Alt + F10   /   Emergency stop",468,3);
-            }
-            1=>{
-                self.control(900,"",225,115,585,306,0);self.refresh_log();
-                self.button(60,"Copy recent log",225,445,188);
-                self.button(61,"Refresh",425,445,126);
-                self.label(902,"Review the log before sharing.",493,3);
-            }
-            2=>{
-                self.label(903,if journal().exists(){"Saved display session found"}else{"No recovery pending"},122,1);
-                self.label(902,"Close VALORANT before manual recovery. During a live session use Stop and restore or Ctrl + Alt + F10.",170,0);
-                self.button(35,"Stop and restore",225,233,216);
-                self.button(34,"Recover saved session",453,233,245);
-                self.label(902,"If the screen stays black, restart Windows. Keep recovery.json and use version 1.3.0 if recovery still fails.",305,0);
-            }
-            3=>{
-                for (i,(title,v)) in [("Start StretchPilot at sign-in (Windows will ask for approval)",p.login),("Start detection when StretchPilot opens",p.detect),("Open in the notification area",p.hidden),("Check GitHub for stable releases at launch",p.updates)].iter().enumerate(){
-                    self.button(41+i as i32,&format!("{}     •     {title}",if *v{"ON"}else{"OFF"}),225,116+i as i32*52,580);
-                }
-                self.label(902,"Apply saves the current display profile too. Disable sign-in before moving or deleting this portable copy.",338,0);
-                self.button(50,"Apply settings",225,408,214);
-            }
-            _=>{
-                self.label(903,"StretchPilot  2.0.0-alpha.3",120,1);
-                self.label(902,"Native Windows utility for VALORANT   /   Abid Qayyum",163,0);
-                self.label(903,"This portable alpha checks stable release versions. Download updates manually from GitHub Releases.",220,0);
-                self.button(62,"Check for updates",225,285,205);
-                self.button(63,"Open releases",445,285,185);
-                self.label(901,&UPDATE.lock().unwrap().clone(),347,0);
-                self.label(902,"Apache License 2.0",440,3);
+        let running=busy();
+        let pending=journal().exists();
+        let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.icon,active:running,pending}));
+        let previous=old.map(|s|s.page);
+        let m=preferences::PRESETS[self.p.preset].0;
+        let value=wide(&format!("{} × {}                                     {} Hz",m[0],m[1],m[2]));
+        SetWindowTextW(GetDlgItem(self.window,20),value.as_ptr());
+        for &c in &self.controls{
+            let id=GetDlgCtrlID(c);
+            let visible=match id{
+                20..=27|32|40=>self.page==0,
+                60|61|900=>self.page==2,
+                34=>self.page==3,
+                41..=44|50=>self.page==4,
+                62|63=>self.page==5,
+                _=>true
+            };
+            let shown=GetWindowLongW(c,GWL_STYLE) as u32 & WS_VISIBLE!=0;
+            if visible!=shown{ShowWindow(c,if visible{SW_SHOWNA}else{SW_HIDE});}
+            if !visible{continue}
+            let enabled=match id{
+                35=>running,
+                34=>!running && pending,
+                20..=33|40..=50=>!running && !pending,
+                _=>true
+            };
+            if (IsWindowEnabled(c)!=0)!=enabled{EnableWindow(c,enabled as i32);}
+            if !(10..16).contains(&id) || previous==Some((id-10) as usize) || self.page==(id-10) as usize{
+                InvalidateRect(c,null(),0);
             }
         }
-        InvalidateRect(self.window,null(),1);
+        if self.page==2 && previous!=Some(2){self.refresh_log();}
+        InvalidateRect(self.window,null(),0);
+    }
+    unsafe fn resolutions(&self){
+        let menu=CreatePopupMenu();
+        for (i,(m,ratio)) in preferences::PRESETS.iter().enumerate(){
+            let flags=if self.p.preset==i{MF_CHECKED}else{MF_STRING};
+            AppendMenuW(menu,flags,100+i,wide(&format!("{} × {}     {}     {} Hz",m[0],m[1],ratio,m[2])).as_ptr());
+        }
+        let mut rect=zeroed();
+        GetWindowRect(GetDlgItem(self.window,20),&mut rect);
+        let selected=TrackPopupMenu(menu,TPM_RETURNCMD,rect.left,rect.bottom,0,self.window,null());
+        DestroyMenu(menu);
+        if selected!=0{post(selected as usize);}
     }
     unsafe fn menu(&self){
         let m=CreatePopupMenu();
@@ -254,19 +272,23 @@ impl App{
         if selected!=0{post(selected as usize)}
     }
     unsafe fn action(&mut self,id:usize)->bool{
-        if busy() && matches!(id,20..=34|40..=50){return true}
-        if matches!(id,20..=23){status("Profile changed   /   Check before starting");}
+        if busy() && matches!(id,20..=34|40..=50|100..=104|210..=300){return true}
+        if matches!(id,22..=27|100..=104|210..=300){
+            if (210..=300).contains(&id) && self.p.brightness==(id-200) as u8{return true}
+            *STATUS.lock().unwrap()="Profile changed. Check before starting.".into();
+        }
         match id{
-            10..=14=>self.page=id-10,
-            20|21=>{
-                let n=preferences::PRESETS.len();
-                self.p.preset=(self.p.preset+if id==21{1}else{n-1})%n;
-            }
+            10..=15=>{if self.page==id-10{return true}self.page=id-10;}
+            20=>{self.resolutions();return true}
+            21=>return true,
+            24..=27=>self.p.preset=[4,0,1,3][id-24],
+            100..=104=>self.p.preset=id-100,
+            210..=300=>self.p.brightness=(id-200) as u8,
             22=>self.p.brightness=self.p.brightness.saturating_sub(10).max(10),
             23=>self.p.brightness=(self.p.brightness+10).min(100),
             31=>work(id,self.p),
             32|33=>{
-                if journal().exists(){self.page=2;}
+                if journal().exists(){self.page=3;}
                 else if id==33 || confirm(self.window,&format!("Preview {} for ten seconds? The built-in monitor entry will be temporarily disabled.",self.p.summary())){
                     work(id,self.p)
                 }
@@ -309,18 +331,18 @@ impl App{
             }
             80=>{
                 if self.tray{self.notify(NIM_MODIFY);}
-                if self.page==1 && self.window!=0{self.refresh_log();}
+                if self.page==2 && self.window!=0{self.refresh_log();}
                 if self.window!=0{
-                    SetWindowTextW(GetDlgItem(self.window,9010),wide(&STATUS.lock().unwrap()).as_ptr());
+                    InvalidateRect(self.window,null(),0);
                 }
                 return true
             }
-            81=>{if self.page==1 && self.window!=0{self.refresh_log()}return true}
-            82=>{if self.page!=4{return true}}
+            81=>{if self.page==2 && self.window!=0{self.refresh_log()}return true}
+            82=>{if self.page!=5{return true}}
             83=>{
                 if self.quit && !journal().exists(){return false}
                 self.quit=false;
-                if journal().exists(){self.page=2;self.open();}
+                if journal().exists(){self.page=3;self.open();}
             }
             85=>{self.open();}
             _=>return true
@@ -352,20 +374,24 @@ unsafe fn launch(smoke:bool)->Result<()>{
     guard(host!=0,"Cannot create tray host")?;
     HOST.store(host,Ordering::Relaxed);
     SHELL.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),Ordering::Relaxed);
-    let scale=(GetDpiForSystem() as f64/96.0).min(GetSystemMetrics(SM_CYSCREEN) as f64/650.0).min(GetSystemMetrics(SM_CXSCREEN) as f64/900.0);
+    let scale=(GetDpiForSystem() as f64/96.0).min(GetSystemMetrics(SM_CYSCREEN) as f64/740.0).min(GetSystemMetrics(SM_CXSCREEN) as f64/1040.0);
     let p=if smoke{Settings::default()}else{Settings::load()};
-    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;4],p,page:0,controls:vec![],tray:false,quit:false,smoke};
+    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke};
     status("Standby   /   Start before pressing Play");
     if smoke{
-        for _ in 0..2{
+        for factor in [1.0,1.75]{
+            app.scale=factor;
             app.open();
             guard(app.window!=0,"Dashboard window missing")?;
-            for page in 0..5{
+            let nav=GetDlgItem(app.window,10);
+            for page in 0..6{
                 app.action(10+page);
                 UpdateWindow(app.window);
+                guard(nav!=0 && GetDlgItem(app.window,10)==nav,"Sidebar handle changed")?;
                 guard(app.controls.len()>=12 && !app.controls.contains(&0),"Missing dashboard control")?;
             }
             app.action(10);
+            if factor==1.0 && std::env::var_os("CI").is_some(){skin::sample(app.window)?;}
             BUSY.store(true,Ordering::SeqCst);
             app.render();
             guard(IsWindowEnabled(GetDlgItem(app.window,20))==0 &&
@@ -382,9 +408,9 @@ unsafe fn launch(smoke:bool)->Result<()>{
         return Ok(())
     }
     app.tray=app.notify(NIM_ADD);
-    log("StretchPilot Rust 2.0.0-alpha.3");
+    log("StretchPilot Rust 2.0.0-alpha.3.1");
     if journal().exists(){
-        app.page=2;status("Recovery pending   /   Close VALORANT first");app.open();
+        app.page=3;status("Recovery pending   /   Close VALORANT first");app.open();
     }else{
         if !p.hidden || !app.tray{app.open();}
         if p.detect{work(33,p);}

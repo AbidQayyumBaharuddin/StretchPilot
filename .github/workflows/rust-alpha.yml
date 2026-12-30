@@ -1,7 +1,7 @@
 name: Rust alpha for Windows x64
 on:
   push:
-    branches: [rust-alpha3]
+    branches: [rust-alpha31]
 permissions:
   contents: read
 jobs:
@@ -26,10 +26,27 @@ jobs:
             if (!$proc.WaitForExit(30000) -or $proc.ExitCode -ne 0) { throw "Failed $arg with exit $($proc.ExitCode)" }
             Write-Host "Passed $arg"
           }
+          # sample
+          Add-Type -AssemblyName System.Drawing
+          foreach ($file in Get-ChildItem "$env:LOCALAPPDATA\StretchPilot\screen-*.raw") {
+            $null,$width,$height = $file.BaseName.Split('-')
+            $size = [System.Drawing.Rectangle]::new(0,0,[int]$width,[int]$height)
+            $fmt = [System.Drawing.Imaging.PixelFormat]::Format32bppRgb
+            $image = [System.Drawing.Bitmap]::new($size.Width,$size.Height,$fmt)
+            $pixels = $image.LockBits($size,'WriteOnly',$fmt)
+            $raw = [IO.File]::ReadAllBytes($file.FullName)
+            [Runtime.InteropServices.Marshal]::Copy($raw,0,$pixels.Scan0,$raw.Length)
+            $image.UnlockBits($pixels)
+            $stream = [IO.MemoryStream]::new()
+            $image.Save($stream,[Drawing.Imaging.ImageFormat]::Png)
+            $encoded=[Convert]::ToBase64String($stream.ToArray())
+            for ($i=0;$i -lt $encoded.Length;$i+=4000) { Write-Host ('FRAME '+$encoded.Substring($i,[Math]::Min(4000,$encoded.Length-$i))) }
+            $image.Dispose()
+          }
           Get-FileHash StretchPilot-Alpha.exe | ForEach-Object { "$($_.Hash)  StretchPilot-Alpha.exe" } | Set-Content SHA256.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-2.0.0-alpha.3-win64
+          name: StretchPilot-2.0.0-alpha.3.1-win64
           path: |
             rust/StretchPilot-Alpha.exe
             rust/SHA256.txt

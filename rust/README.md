@@ -1,4 +1,4 @@
-# StretchPilot 2.0.0-alpha.3
+# StretchPilot 2.0.0-alpha.3.1
 
 Portable Windows x64 test build for VALORANT. The desktop baseline is one internal panel at **2560 × 1600, 165 Hz, 32-bit colour**. Keep version 1.3.0 available for recovery. This alpha has its own preferences and log. It shares the engine lock and recovery journal with earlier builds.
 
@@ -13,7 +13,7 @@ Portable Windows x64 test build for VALORANT. The desktop baseline is one intern
 
 ## Profiles and startup
 
-Use the resolution buttons to cycle presets. Check each mode before use. Windows support does not guarantee a stretched image in the game. Use **Save profile** or **Apply settings** to save the display and startup choices together. Changes to the target are locked while monitoring.
+Use a ratio button or the resolution dropdown to choose a preset. Drag the brightness slider or use the minus and plus buttons. Check each mode before use. Windows support does not guarantee a stretched image in the game. Use **Save profile** or **Apply settings** to save the display and startup choices together. Changes to the target are locked while monitoring.
 
 Sign-in is optional and uses the current user's Windows Run entry. Windows may ask for administrator approval or block launch. Disable sign-in before moving or removing the portable executable. Avoid running another version at sign-in. Automatically starting detection authorises the selected brightness and temporary monitor disable on every detected VALORANT launch.
 
