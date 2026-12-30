@@ -218,7 +218,7 @@ impl App{
         let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.icon,active:running,pending}));
         let previous=old.map(|s|s.page);
         let m=preferences::PRESETS[self.p.preset].0;
-        let value=wide(&format!("{} × {}                                     {} Hz",m[0],m[1],m[2]));
+        let value=wide(&format!("{} × {}",m[0],m[1]));
         SetWindowTextW(GetDlgItem(self.window,20),value.as_ptr());
         for &c in &self.controls{
             let id=GetDlgCtrlID(c);

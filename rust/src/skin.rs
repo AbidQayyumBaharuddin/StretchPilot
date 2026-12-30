@@ -153,7 +153,8 @@ impl Canvas{
             let left=nav || id==20 || (41..=44).contains(&id);
             if left{r.left+=self.p(14);}
             if id==20{
-                self.write("⌄",r,1,fg,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
+                r.right-=self.p(14);
+                self.write("165 Hz      ▾",r,0,fg,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
                 r.right-=self.p(25);
             }
             if (41..=44).contains(&id){
@@ -224,7 +225,7 @@ pub unsafe fn sample(window:HWND)->Result<()>{
     }
     GdiFlush();
     let raw=std::slice::from_raw_parts(data as *const u8,(r.right*r.bottom*4) as usize);
-    let path=root().join(format!("screen-{}-{}.raw",r.right,r.bottom));
+    let path=crate::root().join(format!("screen-{}-{}.raw",r.right,r.bottom));
     let result=std::fs::write(path,raw).map_err(|e|e.to_string());
     SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
     result
