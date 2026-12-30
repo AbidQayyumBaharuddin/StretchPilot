@@ -16,12 +16,13 @@ fn pause(ms:u64){sleep(Duration::from_millis(ms))}
 fn root()->PathBuf{PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("Windows user profile required")).join("StretchPilot")}
 fn journal()->PathBuf{root().join("recovery.json")}
 fn log(message:impl AsRef<str>){
-    gui::event(message.as_ref());
-    let message=format!("{}  {}",service::clock(),message.as_ref());
+    let raw=message.as_ref();
+    let message=format!("{}  {}",service::clock(),raw);
     let _=writeln!(io::stdout(),"{message}");
     if let Ok(mut file)=OpenOptions::new().create(true).append(true).open(root().join("alpha3.log")){
         let _=writeln!(file,"{message}");
     }
+    gui::event(raw);
 }
 fn guard(condition:bool,message:&str)->Result<()>{
     if condition {Ok(())}else{Err(message.into())}

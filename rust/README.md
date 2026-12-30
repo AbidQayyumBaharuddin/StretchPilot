@@ -1,34 +1,32 @@
-# StretchPilot 2.0.0-alpha.2.1 • Windows x64
+# StretchPilot 2.0.0-alpha.3
 
-Portable VALORANT console test for one internal 2560 × 1600 display at 165 Hz, 32-bit colour. The target is 2320 × 1600 at the same refresh rate. This build uses native Windows display calls and WMI. It has no installer, startup task or automatic updates. Keep 1.3.0 installed for recovery.
+Portable Windows x64 test build for VALORANT. The desktop baseline is one internal panel at **2560 × 1600, 165 Hz, 32-bit colour**. Keep version 1.3.0 available for recovery. This alpha has its own preferences and log. It shares the engine lock and recovery journal with earlier builds.
 
-## First run
+## First session
 
-Exit VALORANT and Alpha 1. In 1.3.0 select **Stop and restore**, wait for recovery and quit. Disconnect other screens, stay on AC power and keep the laptop awake. Extract the ZIP. Compare the output of `Get-FileHash .\StretchPilot-Alpha.exe` with SHA256.txt. The build is unsigned. Leave Windows protections in place.
+1. Close VALORANT. Stop and exit any other StretchPilot version, including tray copies. Resolve pending recovery first. Use AC power, keep the laptop awake and disconnect external screens.
+2. Extract the ZIP. Compare the output of `Get-FileHash .\StretchPilot-Alpha.exe` with SHA256.txt. The executable is unsigned. Leave Windows protections enabled.
+3. Open **StretchPilot-Alpha.exe** and approve the administrator prompt. Leave Windows sign-in disabled during initial testing. On Display, use **2320 × 1600** and **100%** game brightness. Click **Check profile**. This reads brightness and verifies the modes without changing your display.
+4. Set desktop brightness below 100%. Choose **Preview 10 seconds**. The screen may blink and the brightness slider may be unavailable while the monitor entry is disabled. Confirm the original mode, brightness and slider return. Test **Ctrl + Alt + F10** during a second preview.
+5. Choose **Start detection**. Wait for Ready, then select **Hide in tray**. Launch VALORANT from Riot Client. Try the practice range and Alt+Tab. Exit and launch again without restarting the watcher. Left-click the tray icon to reopen the dashboard. Right-click for start, stop, open or quit.
+6. Check **Activity** for restoration and resource readings. Select **Stop and restore** to end detection, or **Quit** to restore and close. The close and minimise buttons hide the dashboard.
 
-1. Set brightness to a comfortable value below 100%, such as 80%. Run the executable normally and choose **1**. It checks both modes five times and reads brightness without changing the display. Confirm the recorded level matches Windows. If reading fails, stop and share the error.
-2. Run as administrator. Choose **2** and type **TEST**. Expect brightness to reach 100%, the screen to blink and the image to stretch for ten seconds. The brightness slider can be unavailable during stretch. Verify the original brightness, slider and desktop return. Stop if any check fails.
-3. Repeat **2** and press **Ctrl + Alt + F10** during the preview. Check restoration again. Keep the console open until the result appears.
-4. Run as administrator. Choose **3**, type **PLAY** and wait for Ready. Wait 30 seconds for an idle performance sample, then launch VALORANT. Try the practice range and Alt+Tab. Exit the game and wait for brightness verification and Ready. Launch a second time without restarting the console. Press **Ctrl + Alt + F10** to finish monitoring, then Enter to exit.
+## Profiles and startup
 
-## Compare with Alpha 2
+Use the resolution buttons to cycle presets. Check each mode before use. Windows support does not guarantee a stretched image in the game. Use **Save profile** or **Apply settings** to save the display and startup choices together. Changes to the target are locked while monitoring.
 
-Keep option 3 idle for 60 seconds. Play in the practice range for three minutes before switching windows. Alt+Tab three times, then exit and launch once more. Compare complete 30-second Active samples with the previous 4.89% of one logical core. Monitor wall times include waiting for Windows and are not CPU time. The first interval includes extra startup checks. Short final intervals should be compared separately.
+Sign-in is optional and uses the current user's Windows Run entry. Windows may ask for administrator approval or block launch. Disable sign-in before moving or removing the portable executable. Avoid running another version at sign-in. Automatically starting detection authorises the selected brightness and temporary monitor disable on every detected VALORANT launch.
 
-## What to record
+About can check GitHub for a newer stable version. Automatic checks at launch are optional. They send the normal network request and application version to GitHub. The alpha never downloads or executes an installer. The stable release page may still show 1.3.0.
 
-Review `%LOCALAPPDATA%\StretchPilot\alpha21.log` before sharing. Include the original and restored brightness, preparation and restoration times, and any warnings. Report visible black bars, colour changes or unusual pauses separately. Windows mode checks cannot establish physical stretching.
+## Performance and recovery
 
-The watcher subscribes to Windows process-start events with no five-minute timeout. It checks for the stop key every 250 ms. During gameplay it checks cached process exit signals and foreground identity every 250 ms. Launch events and process exits trigger fresh snapshots. Periodic snapshots run every 10 seconds, or every second if a handle is unavailable. No process memory is read.
+Hiding the dashboard destroys its controls and fonts, keeping the tray host and any active engine. Compare 30-second readings with the dashboard open and hidden. Working set and CPU cover the main process only. A separate recovery guard and Windows WMI services are excluded. CPU is expressed relative to one logical core. Monitor timings measure elapsed time, including waits. During steady play, a missed notification can take about two seconds to detect.
 
-A hidden window receives display and device notifications. The engine checks the route and mode every two seconds during steady play and every 250 ms at startup, during focus changes and on mismatches. If the window is unavailable it keeps the frequent checks. The maximum delay for a missed display event increases to about two seconds. The emergency key still uses the 250 ms loop. It allows native desktop mode while unfocused and ends the session on sustained foreground mismatch after startup. CPU is averaged over the sample window relative to one logical core. RAM is the main process working set at the sample time. Both exclude the separate recovery helper and Windows WMI providers.
+Use **Ctrl + Alt + F10** to request a stop. Keep both processes running during recovery. The helper attempts restoration if the main app unexpectedly exits. It cannot cover a system hang, power loss or termination of both processes. If recovery remains pending, close VALORANT, open **Recovery** and select **Recover saved session**. If necessary restart Windows and use 1.3.0 **Stop and restore**. Preserve recovery.json. Older journal formats require 1.3.0.
 
-## Recovery
-
-Use **Ctrl + Alt + F10** first. A second process watches the console through a pipe while display changes are armed. It attempts recovery if the main process exits unexpectedly. It cannot cover a hung app, power loss or termination of both processes. Do not deliberately kill either process. Avoid display, GPU or power changes during testing.
-
-If recovery remains pending, close VALORANT and exit the alpha. Reopen Alpha 2.1 as administrator and type **RESTORE** when prompted. If the display stays black or recovery still fails, restart Windows, close VALORANT and use 1.3.0 **Stop and restore**. Preserve recovery.json. An older journal must be handled by 1.3.0.
+Settings and activity are in `%LOCALAPPDATA%\StretchPilot\alpha3.json` and `alpha3.log`. Review logs before sharing. The Activity page copies the recent tail of the log.
 
 ## Build
 
-Use the Windows x64 MSVC Rust toolchain in this directory. Run `cargo test -- --test-threads=1` and `cargo build --release`. CI checks the executable in read-only mode. Real brightness, device switching and multi-launch recovery need laptop testing.
+From this directory on Windows x64, use stable Rust with MSVC and the Windows SDK. Run `cargo test -- --test-threads=1`, then `cargo build --release`. The build embeds ../Pilot.ico. The release binary accepts --ui-test and --self-test to test the dashboard lifecycle and recovery pipe without modifying a display.

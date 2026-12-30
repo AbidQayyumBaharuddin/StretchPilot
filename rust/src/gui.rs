@@ -3,7 +3,7 @@ use preferences::{Settings,wide};
 use std::{mem::{size_of,zeroed},ptr::null,sync::{Mutex,atomic::{AtomicIsize,AtomicBool}}};
 use windows_sys::Win32::{
     Foundation::*, Graphics::Gdi::*, System::{LibraryLoader::GetModuleHandleW,Threading::CreateMutexW},
-    UI::{Controls::*,Shell::*,WindowsAndMessaging::*,HiDpi::GetDpiForSystem}
+    UI::{Input::KeyboardAndMouse::{EnableWindow,IsWindowEnabled},Controls::*,Shell::*,WindowsAndMessaging::*,HiDpi::GetDpiForSystem}
 };
 
 const TRAY:u32=WM_APP+1;
@@ -134,6 +134,9 @@ impl App{
             self.window=CreateWindowExW(0,wide("StretchPilotAlpha3").as_ptr(),wide("StretchPilot    /    VALORANT     •     Alpha 3").as_ptr(),
                 WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN,x,y,width,height,0,0,self.instance,null());
             if self.window==0{return}
+            #[link(name="dwmapi")]
+            extern "system" {fn DwmSetWindowAttribute(hwnd:isize,attribute:u32,value:*const i32,size:u32)->i32;}
+            DwmSetWindowAttribute(self.window,20,&1,4);
             for (i,size) in [15,17,26,12].iter().enumerate(){
                 self.fonts[i]=CreateFontW(-self.px(*size),0,0,0,if i==0{400}else{600},0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
             }
@@ -252,6 +255,7 @@ impl App{
     }
     unsafe fn action(&mut self,id:usize)->bool{
         if busy() && matches!(id,20..=34|40..=50){return true}
+        if matches!(id,20..=23){status("Profile changed   /   Check before starting");}
         match id{
             10..=14=>self.page=id-10,
             20|21=>{
@@ -305,6 +309,7 @@ impl App{
             }
             80=>{
                 if self.tray{self.notify(NIM_MODIFY);}
+                if self.page==1 && self.window!=0{self.refresh_log();}
                 if self.window!=0{
                     SetWindowTextW(GetDlgItem(self.window,9010),wide(&STATUS.lock().unwrap()).as_ptr());
                 }
@@ -360,6 +365,16 @@ unsafe fn launch(smoke:bool)->Result<()>{
                 UpdateWindow(app.window);
                 guard(app.controls.len()>=12 && !app.controls.contains(&0),"Missing dashboard control")?;
             }
+            app.action(10);
+            BUSY.store(true,Ordering::SeqCst);
+            app.render();
+            guard(IsWindowEnabled(GetDlgItem(app.window,20))==0 &&
+                  IsWindowEnabled(GetDlgItem(app.window,33))==0 &&
+                  IsWindowEnabled(GetDlgItem(app.window,35))!=0,"Unsafe running controls")?;
+            BUSY.store(false,Ordering::SeqCst);
+            app.render();
+            guard(IsWindowEnabled(GetDlgItem(app.window,20))!=0 &&
+                  IsWindowEnabled(GetDlgItem(app.window,35))==0,"Standby controls did not reset")?;
             app.hide();
             guard(app.window==0 && app.controls.is_empty(),"Window not unloaded")?;
         }
