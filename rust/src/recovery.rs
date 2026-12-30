@@ -49,10 +49,10 @@ impl Snapshot{
     }
 }
 pub fn manual()->Result<()>{
-    win::arm()?;
+    let _lock=win::arm()?;
     guard(!win::game()?.0,"Close VALORANT before manual recovery")?;
     let record=Snapshot::load()?;
-    guard(ask("Type RESTORE to recover this Alpha 2 session.")=="RESTORE","Cancelled")?;
+
     record.recover()
 }
 

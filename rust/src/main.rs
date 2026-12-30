@@ -1,3 +1,6 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+mod gui;
+mod preferences;
 mod win;
 mod monitor;
 mod service;
@@ -6,22 +9,19 @@ use std::{fs::{self, OpenOptions},io::{self, Write},path::PathBuf,sync::atomic::
 type Result<T>=std::result::Result<T,String>;
 type Mode=[u32;4];
 const BASE:Mode=[2560,1600,165,32];
-const TARGET:Mode=[2320,1600,165,32];
+thread_local! {static PROFILE:std::cell::Cell<(Mode,u8)>=const{std::cell::Cell::new(([2320,1600,165,32],100))};}
+fn target()->Mode{PROFILE.with(|p|p.get().0)}
+fn level()->u8{PROFILE.with(|p|p.get().1)}
 fn pause(ms:u64){sleep(Duration::from_millis(ms))}
 fn root()->PathBuf{PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("Windows user profile required")).join("StretchPilot")}
 fn journal()->PathBuf{root().join("recovery.json")}
 fn log(message:impl AsRef<str>){
+    gui::event(message.as_ref());
     let message=format!("{}  {}",service::clock(),message.as_ref());
     let _=writeln!(io::stdout(),"{message}");
-    if let Ok(mut file)=OpenOptions::new().create(true).append(true).open(root().join("alpha21.log")){
+    if let Ok(mut file)=OpenOptions::new().create(true).append(true).open(root().join("alpha3.log")){
         let _=writeln!(file,"{message}");
     }
-}
-fn ask(label:&str)->String{
-    println!("{label}");
-    let mut s=String::new();
-    let _=io::stdin().read_line(&mut s);
-    s.trim().to_owned()
 }
 fn guard(condition:bool,message:&str)->Result<()>{
     if condition {Ok(())}else{Err(message.into())}
@@ -52,7 +52,7 @@ impl Display {
         guard(desktop==BASE,&format!("Expected {BASE:?}, got {desktop:?}. No changes made."))?;
         let panel=start.elapsed();
         win::change(BASE,true)?;
-        win::change(TARGET,true)?;
+        win::change(target(),true)?;
         log(format!("Panel check {panel:?} | mode checks {:?} | preflight total {:?}",start.elapsed()-panel,start.elapsed()));
         Ok(display)
     }
@@ -64,8 +64,8 @@ impl Display {
         self.verify()?;
         guard(win::current()?==BASE && win::game()?.0==watch,"Desktop or game changed")?;
         let t=Instant::now();
-        service::set(&self.id,100)?;
-        log(format!("Brightness verified 100% in {:?}",t.elapsed()));
+        service::set(&self.id,level())?;
+        log(format!("Brightness verified {}% in {:?}",level(),t.elapsed()));
         check_stop()?;
         self.verify()?;
         guard(win::current()?==BASE && win::game()?.0==watch,"Game or display changed during brightness adjustment")?;
@@ -76,9 +76,9 @@ impl Display {
         guard(win::game()?.0==watch && self.disabled(),"Route or game changed")?;
         check_stop()?;
         let t=Instant::now();
-        win::change(TARGET,false)?;
-        wait_for(||self.disabled() && win::current()==Ok(TARGET),2000,true)?;
-        log(format!("Target verified 2320x1600 @ 165 Hz in {:?}",t.elapsed()));
+        win::change(target(),false)?;
+        wait_for(||self.disabled() && win::current()==Ok(target()),2000,true)?;
+        log(format!("Target verified {}x{} @ 165 Hz in {:?}",target()[0],target()[1],t.elapsed()));
         Ok(())
     }
     fn restore(&self)->Result<()>{
@@ -119,23 +119,25 @@ impl Drop for Recovery<'_>{
     fn drop(&mut self){if self.1 {let _=self.finish();}}
 }
 fn execute(watch:bool)->Result<()>{
-    win::arm()?;
+    let _lock=win::arm()?;
+    guard(!journal().exists(),"Recovery pending. Open Recovery first.")?;
     guard(!win::game()?.0,"Close VALORANT before starting")?;
     Display::preflight()?;
-    let confirm=if watch {"PLAY"}else{"TEST"};
-    guard(ask(&format!("This sets brightness to 100%, temporarily disables the monitor entry and changes resolution. Ctrl+Alt+F10 stops. Type {confirm} to proceed."))==confirm,"Cancelled")?;
     check_stop()?;
     guard(!win::game()?.0,"Close VALORANT and try again")?;
     if !watch {
         log("Starting 10-second preview. Do not launch VALORANT.");
         return session(None)
     }
-    let listener=service::Listener::start()?;
+    static LISTENER:std::sync::Mutex<Option<service::Listener>>=std::sync::Mutex::new(None);
+    let mut slot=LISTENER.lock().map_err(|_|"Restart StretchPilot")?;
+    if slot.is_none(){*slot=Some(service::Listener::start()?);}
+    let listener=slot.as_ref().unwrap();
     loop{
         check_stop()?;
-        listener.wait()?;
+        if let Err(e)=listener.wait(){if e!="Stop requested"{*slot=None;}return Err(e)}
         log("VALORANT detected");
-        session(Some(&listener))?;
+        session(Some(listener))?;
         check_stop()?;
     }
 }
@@ -165,23 +167,11 @@ fn session(listener:Option<&service::Listener>)->Result<()>{
     restored?;
     result
 }
-fn run()->Result<()>{
-    fs::create_dir_all(root()).map_err(|e|e.to_string())?;
-    log("StretchPilot Rust 2.0.0-alpha.2.1");
-    if journal().try_exists().map_err(|e|e.to_string())? {return recovery::manual()}
-    match ask("1   Benchmark and read brightness (no display changes)\n2   Preview stretch and brightness for 10 seconds\n3   Watch repeated VALORANT launches\nEnter a number or press Enter to exit:").as_str(){
-        "1"=>{
-            for _ in 0..5{Display::preflight()?;}
-            let t=Instant::now();
-            let level=service::brightness(&win::route()?.panel()?)?;
-            log(format!("Brightness read {level}% in {:?}",t.elapsed()));
-            log("Checks passed. No display changes.");
-            Ok(())
-        },
-        "2"=>execute(false),
-        "3"=>execute(true),
-        _=>Ok(())
-    }
+fn benchmark()->Result<()>{
+    let display=Display::preflight()?;
+    let brightness=service::brightness(&display.id)?;
+    log(format!("Check passed. Desktop 2560x1600, 165 Hz. Brightness {brightness}%."));
+    Ok(())
 }
 fn main(){
     match std::env::args().nth(1).as_deref(){
@@ -197,8 +187,11 @@ fn main(){
         if let Err(e)=recovery::child(){log(format!("Recovery guard stopped: {e}"))}
         return
     }
-    if let Err(e)=run(){log(format!("Stopped: {e}"))}
-    ask("Log: %LOCALAPPDATA%\\StretchPilot\\alpha21.log | Press Enter to exit.");
+    let smoke=std::env::args().any(|a|a=="--ui-test");
+    if let Err(e)=gui::run(smoke){
+        if smoke{eprintln!("{e}");std::process::exit(1)}
+        gui::alert(&e);
+    }
 }
 #[cfg(test)]
 mod tests{

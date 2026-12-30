@@ -72,7 +72,6 @@ extern "system" {
     fn Process32NextW(snapshot:isize,p:*mut Process)->i32;
     fn ProcessIdToSessionId(pid:u32,session:*mut u32)->i32;
     fn CloseHandle(handle:isize)->i32;
-    fn SetConsoleCtrlHandler(handler:extern "system" fn(u32)->i32,add:i32)->i32;
 }
 #[link(name="shell32")]
 extern "system" { fn IsUserAnAdmin()->i32; }
@@ -197,32 +196,35 @@ pub fn game_ids()->Result<Vec<u32>>{
 }
 static STOP:AtomicBool=AtomicBool::new(false);
 pub static ACTIVE:AtomicBool=AtomicBool::new(false);
-extern "system" fn interrupt(event:u32)->i32{
-    STOP.store(true,Ordering::SeqCst);
-    if event>=2 {
-        for _ in 0..90 {
-            if !ACTIVE.load(Ordering::SeqCst){break}
-            std::thread::sleep(std::time::Duration::from_millis(50));
+pub fn stop(){STOP.store(true,Ordering::SeqCst)}
+pub fn reset(){STOP.store(false,Ordering::SeqCst)}
+pub struct Lock(isize);
+impl Drop for Lock{
+    fn drop(&mut self){
+        unsafe{
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(0,41);
+            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+            CloseHandle(self.0);
         }
     }
-    1
 }
 pub fn stopped()->bool{
     let mut msg=[0u64;6];
     STOP.load(Ordering::SeqCst) || unsafe{PeekMessageW(&mut msg,0,0x312,0x312,1)}!=0
 }
-pub fn arm()->Result<()>{
+pub fn arm()->Result<Lock>{
     unsafe{
         if IsUserAnAdmin()==0{return Err("Restart as administrator for live tests".into())}
-        // Held to process exit, using the stable engine's own exclusion name.
+        // Held to worker exit, using the stable engine's own exclusion name.
         let name=wide(r"Local\ValorantStretchV2");
         let lock=CreateMutexW(0,1,name.as_ptr());
-        if lock==0 || GetLastError()==183{return Err("Stop and exit the stable watcher or other alpha first".into())}
-        if RegisterHotKey(0,41,0x4003,0x79)==0 || SetConsoleCtrlHandler(interrupt,1)==0{
-            return Err("Could not arm Ctrl+Alt+F10 and console stop".into())
+        if lock==0 || GetLastError()==183{if lock!=0{CloseHandle(lock);}return Err("Stop and exit the stable watcher or other alpha first".into())}
+        let guard=Lock(lock);
+        if RegisterHotKey(0,41,0x4003,0x79)==0{
+            return Err("Could not arm Ctrl+Alt+F10".into())
         }
+        Ok(guard)
     }
-    Ok(())
 }
 
 pub fn recovery_lock()->Result<()>{

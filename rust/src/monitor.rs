@@ -128,7 +128,7 @@ impl Profile{
     }
 }
 fn mismatch_count(previous:u8,focused:bool,elapsed:Duration,mode:Mode)->u8{
-    if focused && elapsed>=Duration::from_secs(30) && mode!=TARGET {previous.saturating_add(1)}else{0}
+    if focused && elapsed>=Duration::from_secs(30) && mode!=target() {previous.saturating_add(1)}else{0}
 }
 
 pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<()>{
@@ -204,7 +204,7 @@ mod tests{
         let active=Duration::from_secs(31);
         assert_eq!(mismatch_count(2,true,grace,BASE),0);
         assert_eq!(mismatch_count(3,false,active,BASE),0);
-        assert_eq!(mismatch_count(3,true,active,TARGET),0);
+        assert_eq!(mismatch_count(3,true,active,target()),0);
         assert_eq!(mismatch_count(3,true,active,BASE),4);
     }
     #[test] fn exit_signal(){

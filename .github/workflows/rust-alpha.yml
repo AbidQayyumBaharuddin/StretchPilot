@@ -1,7 +1,7 @@
 name: Rust alpha for Windows x64
 on:
   push:
-    branches: [rust-alpha21]
+    branches: [rust-alpha3]
 permissions:
   contents: read
 jobs:
@@ -21,14 +21,15 @@ jobs:
           Copy-Item target/release/stretchpilot-alpha.exe StretchPilot-Alpha.exe
           Copy-Item ../LICENSE .
           $env:LOCALAPPDATA = $env:RUNNER_TEMP
-          ./StretchPilot-Alpha.exe --self-test
-          if ($LASTEXITCODE) { throw 'Recovery guard smoke test failed' }
-          $out = @('1','') | ./StretchPilot-Alpha.exe
-          if ($LASTEXITCODE -or ($out -join ' ') -notmatch 'Stopped:|Checks passed') { throw 'Read-only launch failed' }
+          foreach ($arg in '--self-test','--ui-test') {
+            $proc=Start-Process .\StretchPilot-Alpha.exe -ArgumentList $arg -PassThru
+            if (!$proc.WaitForExit(30000) -or $proc.ExitCode -ne 0) { throw "Failed $arg with exit $($proc.ExitCode)" }
+            Write-Host "Passed $arg"
+          }
           Get-FileHash StretchPilot-Alpha.exe | ForEach-Object { "$($_.Hash)  StretchPilot-Alpha.exe" } | Set-Content SHA256.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-2.0.0-alpha.2.1-win64
+          name: StretchPilot-2.0.0-alpha.3-win64
           path: |
             rust/StretchPilot-Alpha.exe
             rust/SHA256.txt
