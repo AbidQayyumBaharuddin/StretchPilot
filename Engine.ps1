@@ -8,7 +8,6 @@
 [CmdletBinding()]
 param(
     [switch]$Restore, [switch]$Inspect, [switch]$AllowPanel, [int]$GameW, [int]$GameH, [int]$BaseW, [int]$BaseH,
-    [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,79}\z')][string]$StandardGame,
     [switch]$Stop,
     [switch]$ObserveOnly,
     [ValidateRange(-1,100)][int]$GameBrightness = -1, # optional; best effort BEFORE monitor disable
@@ -48,7 +47,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'DisplayBridge.dll')
 $SessionId = (Get-Process -Id $PID).SessionId
 function Get-Game { [StretchV51FocusDisplay]::GameProcess($SessionId) }
 function Test-Game {
-    if ($StandardGame) { return [StretchV51FocusDisplay]::RunningGame($StandardGame,$SessionId) }
+    if ($legacyRecoveryGame) { return [StretchV51FocusDisplay]::RunningGame($legacyRecoveryGame,$SessionId) }
     return [bool](Get-Game)
 }
 # Ignore inactive monitor entries only when one live target matches exactly.
@@ -71,7 +70,7 @@ function Resolve-ActiveMonitor {
 }
 function Get-PanelProblem { [StretchV51FocusDisplay]::Problem($MonitorId) }
 function Assert-Panel([switch]$PassThru) {
-    $route = [StretchV51FocusDisplay]::VerifyDisplay($MonitorId,(!$StandardGame))
+    $route = [StretchV51FocusDisplay]::VerifyDisplay($MonitorId,(!$legacyRecoveryGame))
     if ((Get-PanelProblem) -ne 0) { throw 'Expected integrated monitor is not present and healthy.' }
     if ($PassThru) { return $route }
 }
@@ -118,13 +117,13 @@ function Test-Mode($Mode) {
     return (([StretchV51FocusDisplay]::Current() -join ',') -eq ($Mode -join ','))
 }
 function Set-Mode($Mode) {
-    [void][StretchV51FocusDisplay]::VerifyDisplay($MonitorId,(!$StandardGame))
+    [void][StretchV51FocusDisplay]::VerifyDisplay($MonitorId,(!$legacyRecoveryGame))
     $r = [StretchV51FocusDisplay]::Change([int]$Mode[0],[int]$Mode[1],[int]$Mode[2],[int]$Mode[3],$false)
     Log "Apply mode $($Mode -join 'x'): $r"
     if ($r -ne 0) { throw "Display change failed ($r)." }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        if (Test-Mode $Mode) { [void][StretchV51FocusDisplay]::VerifyDisplay($MonitorId,(!$StandardGame)); return }
+        if (Test-Mode $Mode) { [void][StretchV51FocusDisplay]::VerifyDisplay($MonitorId,(!$legacyRecoveryGame)); return }
         Start-Sleep -Milliseconds 100
     } while ($timer.ElapsedMilliseconds -lt 2500)
     throw 'Display mode did not verify.'
@@ -155,9 +154,9 @@ function Recover {
     }
     if (!$s.disableMonitor) {
         if ($s.game -isnot [string] -or $s.game -notmatch '^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,79}\z' -or $null -ne $s.brightness) { throw 'Invalid resolution-only recovery data.' }
-        $StandardGame=$s.game
+        $legacyRecoveryGame=$s.game
         if ($Restore -and (Test-Game)) { throw 'Close the selected game before restoring.' }
-    } else { $StandardGame=$null }
+    } else { $legacyRecoveryGame=$null }
     $last = ''
     for ($attempt=1; $attempt -le 3; $attempt++) {
         try {
@@ -454,7 +453,7 @@ function Wait-PilotSignal {
         Log 'Event listener unavailable. Switching to fallback detection.'
         try{$script:gate.Dispose()}catch{Log 'Listener cleanup failed.'}
         $script:gate=$null
-        if(!$StandardGame){Enable-LegacyEvents}
+        if(!$legacyRecoveryGame){Enable-LegacyEvents}
     }
     return $true
 }
@@ -507,49 +506,8 @@ function Wait-GameStartEvent {
     return $false
 }
 
-function Start-Standard {
-    if ($AllowPanel -or $ObserveOnly -or $GameBrightness -ne -1) { throw 'Invalid resolution-only options.' }
-    Assert-Panel
-    if (Test-Game) { throw 'Close the game and press Start again.' }
-    Log 'Resolution-only service ready. Launch the selected game.'
-    while (!(Test-Stop)) {
-        if($script:gate){
-            if(!(Wait-PilotSignal) -or (Test-Stop)){break}
-        }else{Start-Sleep -Milliseconds 850}
-        if (!(Test-Game)) { continue }
-        try {
-            Assert-Panel
-            $original=[StretchV51FocusDisplay]::Current()
-            $hz=$original[2]
-            $depth=$original[3]
-            if (!(Test-RestorableMode $original) -or $original[0] -ne $BaseW -or $original[1] -ne $BaseH -or $BaseW -gt 8192 -or $BaseH -gt 8192 -or
-                $GameW -gt $BaseW -or $GameH -gt $BaseH -or $hz -lt 24 -or $hz -gt 500 -or $depth -notin @(16,24,32) -or
-                [StretchV51FocusDisplay]::Change($GameW,$GameH,$hz,$depth,$true) -ne 0) { throw 'Display preflight failed.' }
-            Assert-Continue
-            if (!(Test-Game) -or !(Test-Mode $original)) { throw 'Game or desktop changed.' }
-            @{monitorId=$MonitorId;mode=$original;disableMonitor=$false;brightness=$null;game=$StandardGame;version=60} |
-                ConvertTo-Json | Set-Content -LiteralPath ($StateFile+'.tmp') -Encoding UTF8
-            Move-Item -LiteralPath ($StateFile+'.tmp') -Destination $StateFile
-            Assert-Continue
-            Set-Mode @($GameW,$GameH,$hz,$depth)
-            Log "Resolution only applied: ${GameW}x${GameH}x${hz}x$depth"
-            $warned=$false
-            while (!(Test-Stop) -and (Test-Game)) {
-                Start-Sleep -Milliseconds 1000
-                Assert-Panel
-                if (!$warned -and !(Test-Mode @($GameW,$GameH,$hz,$depth))) {
-                    Log 'Game changed resolution. Check in-game settings.'
-                    $warned=$true
-                }
-            }
-        } catch { Log "Session skipped/aborted: $_" }
-        finally { if (Test-Path -LiteralPath $StateFile) { Recover } }
-        while (!(Test-Stop) -and (Test-Game)) { Start-Sleep -Milliseconds 850 }
-        if (!(Test-Stop)) { Log 'Ready for the next game.' }
-    }
-}
 if ($Inspect) { return }
-if (!$Restore -and ((!$AllowPanel -and !$StandardGame) -or $GameW -lt 640 -or $GameH -lt 480)) { throw 'Use the dashboard.' }
+if (!$Restore -and (!$AllowPanel -or $GameW -lt 640 -or $GameH -lt 480)) { throw 'Use the dashboard.' }
 try{$MonitorId=Resolve-ActiveMonitor}catch{Log 'Use one active display.';exit 1}
 $mutex = [System.Threading.Mutex]::new($false,'Local\ValorantStretchV2')
 $locked = $false
@@ -577,14 +535,13 @@ try {
         try {$resident=[StretchPilot.ResidentTray]::new($PSScriptRoot,$script:StopSignal,[bool]$AllowPanel)}
         catch {Log 'Tray handoff unavailable. Dashboard will remain loaded.'}
     }
-    if(($StandardGame -or $EventOnly) -and !$ObserveOnly){
+    if($EventOnly -and !$ObserveOnly){
         try{
-            $script:gate=[PilotLaunchGate]::new($SessionId,[string]$StandardGame)
+            $script:gate=[PilotLaunchGate]::new($SessionId,'')
             Log 'Event listener active. Idle process polling off.'
         }
         catch{Log 'Event listener unavailable. Using previous detection.'}
     }
-    if ($StandardGame) { Start-Standard; return }
     # Register before checking for an already-running game to close the subscription gap.
     $query = "SELECT * FROM Win32_ProcessStartTrace WHERE SessionID = $SessionId AND (ProcessName = 'VALORANT.exe' OR ProcessName = 'VALORANT-Win64-Shipping.exe')"
     if(!$script:gate){Enable-LegacyEvents}

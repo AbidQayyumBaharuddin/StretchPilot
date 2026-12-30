@@ -1,43 +1,59 @@
 ![StretchPilot — Native and stretched views of an FPS training range with a rifle and centered crosshair](docs/stretchpilot-banner.png)
 
-# StretchPilot
+# StretchPilot for VALORANT
 
-Pick a resolution for your game. StretchPilot switches to it when the game opens and restores your desktop when you exit. On supported laptops, it can also turn up the brightness for VALORANT and put it back afterward.
+StretchPilot watches for VALORANT on a Windows laptop. It switches the built-in display to your chosen resolution at launch, optionally sets brightness, and restores the desktop when you exit. Leave detection running in the tray between matches.
 
-**[Download for Windows](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest)** · [Quick start](#quick-start) · [Performance](#performance) · [Troubleshooting](#troubleshooting)
+**[Download a stable release](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest)** · [Setup](#quick-start) · [Updates](#updates) · [Recovery](#recovery)
 
-## Why use StretchPilot?
-
-A stretched resolution can work well for gaming, but it can make text and images look distorted during everyday work.
-
-On some laptops, getting VALORANT to stretch means changing the resolution in the graphics control panel and disabling the built-in monitor entry in Device Manager. Every time the game closes, those changes need to be reversed.
-
-With automatic detection enabled, StretchPilot applies the saved settings when the game starts and restores the original resolution and brightness when it closes. Riot Client can stay open in the background without changing the desktop.
+These instructions cover **1.3.0**. Check the release number before downloading. Builds from earlier releases have a different dashboard.
 
 ## Quick start
 
-1. **Close the game.** You can leave Riot Client or Steam open.
-2. From the [latest release](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest), download **StretchPilot-Setup.exe** and **SHA256.txt**. Verify the download using the instructions below, then install.
-3. Open **Display**, select your game and choose a resolution. Use **Scan** or **+ Add** if your game is missing.
-4. Click **Check profile**, then **Save profile**. For VALORANT on a supported built-in screen, enable **VALORANT laptop stretch** before saving if you want that mode.
-5. Press **Start** and wait for **Ready**. Now launch the game as usual.
+1. Close VALORANT. Riot Client can stay open. Stop and exit any previous watcher. Resolve pending recovery before upgrading.
+2. Run **StretchPilot-Setup.exe** and open StretchPilot. Use just the built-in laptop display.
+3. On **Display**, enable **VALORANT laptop stretch** and choose a resolution. For a 2560 × 1600 panel, try **2320 × 1600** if Windows supports it at your current refresh rate. Use **Check Hz** and **Check profile**.
+4. Optionally enable **Game brightness**, choose a level and save the profile.
+5. Click **Start**. Wait for **Laptop stretch ready**, then press **Play** in Riot Client. Verify the picture in the practice range. A successful Windows mode change alone cannot confirm full-panel scaling.
+6. Exit VALORANT. Check **Activity** for recovery and leave detection running for the next launch. Use **Stop and restore** before editing or quitting.
 
-**To change a setting**, exit the game and click **Stop and restore**. For an emergency stop, press **Ctrl + Alt + F10**.
+**What changes during play?** The monitor device entry is temporarily disabled. The panel may blink and brightness controls may be unavailable until recovery. StretchPilot uses Windows display controls and does not read game memory or inject code. Compatibility with future game or driver updates is not guaranteed.
 
-> The installer is unsigned, so Windows may show an unknown publisher warning. Keep Windows security protections enabled. The portable ZIP is available if you prefer to run without installing.
+## Automatic startup
+
+With detection stopped, open **Settings**. Enable **Start StretchPilot when I sign in** and **Start VALORANT detection when StretchPilot opens**. Apply settings and confirm your profile. The installed copy creates a sign-in task for your account. Portable copies cannot register it. Reapprove settings after a driver, display or profile change.
+
+Upgrading from a multi-game build? Only the saved VALORANT profile is loaded, even if another game was active. A previous opt-out of laptop stretch is respected. Enable it before starting. The next save stores just the VALORANT profile.
+
+## Updates
+
+StretchPilot checks GitHub Releases on a fresh dashboard launch when VALORANT is closed. You can also choose **About → Check for updates**. Only stable releases newer than the installed version are offered.
+
+Close VALORANT, select **Stop and restore**, then choose **Install** in About. After confirmation the installed app downloads the installer from this repository, checks its SHA-256 digest against GitHub release metadata, closes, installs and restarts. Keep VALORANT closed until the restart. A missing or incorrect digest blocks installation. The installer is unsigned. A hash cannot protect against a compromised publisher account.
+
+Portable users can open Releases from About and extract a fresh ZIP. If GitHub is unavailable, detection still works offline. Update requests expose normal connection information to GitHub, including your IP address and app version. No display settings or logs are uploaded.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Start is disabled | Enable laptop stretch, check for a running watcher and finish pending recovery. |
+| Launch missed | Close VALORANT, stop detection and turn off event-only detection in Settings. Apply and restart detection before pressing Play. |
+| Black bars or a reset during loading | Test a supported 1.45:1 mode and check full-panel scaling on the adapter driving the screen. |
+| Desktop appears while switching windows | Returning to native resolution while unfocused can be normal. Refocus the game and check Activity. |
+| Recovery is stuck | Press **Ctrl + Alt + F10**, wait for restoration and follow [Recovery](#recovery). Keep the recovery journal. |
+
+## System requirements
+
+| Component | Requirement |
+| --- | --- |
+| Windows | 64-bit x64 Windows with administrator access |
+| Runtime | Windows PowerShell 5.1 and Windows Presentation Foundation (WPF) |
+| Display | One active screen. Windows must support the game resolution at your desktop refresh rate. |
+| Graphics | AMD, Intel or NVIDIA display adapters can use Windows modes when supported. The optional custom resolution editor is AMD-only. |
 
 <details>
-<summary><strong>Verify the download, install or update</strong></summary>
-
-1. Close the game. If upgrading, select **Stop and restore**, verify the desktop has returned and exit the previous app. Keep local preferences and backups.
-2. Download **StretchPilot-Setup.exe** and **SHA256.txt** from the same build. For portable use, download **StretchPilot.zip** instead and extract the entire archive. These builds are unsigned.
-3. From the download folder, run the following command in PowerShell. Compare the hash with the matching filename in SHA256.txt. Stop if they differ. A matching hash checks file integrity only.
-
-   ```powershell
-   Get-FileHash .\StretchPilot-Setup.exe -Algorithm SHA256
-   ```
-
-4. Run the installer and leave **Run StretchPilot now** selected. Install under Program Files for optional sign-in. Portable users can run StretchPilot.exe from the extracted folder. Keep the app files together and restrict write access to trusted administrators.
+<summary>Verify the download</summary>
 
 ## Offline installation check
 
@@ -57,63 +73,8 @@ Setup runs the launcher with `--verify` after copying files. The launcher compar
 
 </details>
 
-## Which mode should I use?
-
-| Your setup | Choose | What changes |
-| --- | --- | --- |
-| VALORANT on a supported laptop screen | **Laptop stretch** | Resolution and optional brightness. The built-in monitor entry is temporarily disabled. The screen may blink at launch and exit. |
-| Desktop PC, external monitor or another game | **Resolution only** | Windows changes resolution and leaves monitor controls and brightness alone. |
-
-Save separate profiles for different games. **Version 1.1 monitors one selected game at a time.** Choose the actual game executable, not its launcher.
-
-For example, a **2560 × 1600** desktop can switch to **2320 × 1600** for VALORANT at **165 Hz** if Windows supports that mode. Both screens in the banner are full. The wider target illustrates horizontal stretching, exaggerated for clarity. Some games keep black bars or override scaling, so check the actual gameplay.
-
-## Performance
-
-With detection active, choose **Hide in tray** to unload the dashboard while StretchPilot waits for the game.
-
-| 30-second idle measurement | Result |
-| --- | ---: |
-| Average CPU usage | **0.09%** |
-| Private memory at the end of the test | **79.1 MiB** |
-
-These are results from one laptop running the Alpha 11 tray build with the dashboard closed. They describe idle detection only. CPU use and memory vary by system, and this test did not measure in-game FPS.
-
-**Measure your own PC:** Right-click the StretchPilot tray icon, choose **Measure tray usage (30 seconds)** and leave the dashboard closed. Reopen the tray menu to see your result.
-
-## System requirements
-
-| Component | Requirement |
-| --- | --- |
-| Windows | 64-bit x64 Windows with administrator access |
-| Runtime | Windows PowerShell 5.1 and Windows Presentation Foundation (WPF) |
-| Display | One active screen. Windows must support the game resolution at your desktop refresh rate. |
-| Graphics | AMD, Intel or NVIDIA display adapters can use Windows modes when supported. The optional custom resolution editor is AMD-only. |
-
-No specific CPU or GPU model is required. Dedicated GPU and external display configurations have limited testing. **Recovery → Check hardware** looks for a compatible size without changing your display.
-
-## Start automatically with Windows
-
-Once manual play works, close the game and click **Stop and restore**. In **Settings**, enable these three options and click **Apply settings**.
-
-- Start StretchPilot when I sign in
-- Start quietly in the tray
-- Start game detection when StretchPilot opens
-
-Approve the profile and sign-in task. The installed app can now wait in the tray after sign-in. Give it about 12 seconds plus startup time before launching your game.
-
-## Troubleshooting
-
-| Problem | What to try |
-| --- | --- |
-| Tray icon appears but detection is paused | Read **Activity**. Verify the saved profile, then reapply **Settings** if the approval changed. |
-| Resolution is missing | Try **Check Hz**, then **Recovery → Check hardware** for a similar size. |
-| VALORANT has black bars at 4:3 | Try 1.45:1 or wider. This is a suggestion, not a guaranteed limit. |
-| Controls are greyed out | Close the game and choose **Stop and restore** before editing. |
-| Screen stays blank or settings do not return | Press **Ctrl + Alt + F10**. If the app crashed, restart Windows, close the game and use **Stop and restore**. Keep the recovery file if this fails. |
-
 <details>
-<summary><strong>Custom AMD resolutions, backups and undo</strong></summary>
+<summary>Optional AMD custom resolutions</summary>
 
 ## AMD editor (experimental)
 
@@ -162,8 +123,5 @@ Dashboard.ps1 loads View.xaml and the inspection functions from Engine.ps1. In V
 
 Run Build.cmd on Windows with the .NET Framework x64 compiler. Use Inno Setup 6 to compile Setup.iss. The Windows workflow checks PowerShell syntax, loads the UI, tests the tray and recovery limits, builds the ZIP and installer, verifies installed files, repeats the smoke test and checks silent uninstall. It generates SHA256.txt for both downloads.
 
-A push to main builds test artifacts. The v1.1.0 tag builds the release on Windows. A separate publishing job checks both SHA-256 hashes before publishing the installer, portable archive and checksums. Report security problems privately and keep raw logs out of public issues.
-
+Pushes to main build test artifacts. The release workflow publishes the installer, portable ZIP and checksums after a successful tagged Windows build.
 </details>
-
-[Apache 2.0 license](LICENSE) · [Release notes](RELEASE.md)

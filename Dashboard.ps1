@@ -16,7 +16,7 @@ $view.Add_SourceInitialized({
         [void][PilotCaption]::DwmSetWindowAttribute($handle,35,[ref]$colour,4)
     } catch { Log 'System title bar retained.' }
 })
-foreach ($n in 'DeviceInfo','ProbeScreen','UseMatch','Credit','Games','Scan','Rates','RateInfo','LaptopOptions','Other','ExeBox','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','OpenEditor','NewMode','ModeResult','SmallMode','ThreeTwo','AddMode','UndoMode','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
+foreach ($n in 'DeviceInfo','ProbeScreen','UseMatch','Credit','CheckUpdates','UpdateStatus','Rates','RateInfo','LaptopOptions','Palette','Swatches','ToneRed','ToneGreen','ToneBlue','HexBox','PreviewChip','UseColour','RatioHint','Detailed','SystemAccent','CustomAccent','ColourCode','Pick','Measure','Result','Eco','Wide','Classic','SquareMode','OpenEditor','NewMode','ModeResult','SmallMode','ThreeTwo','AddMode','UndoMode','AutoWatch','TrayBtn','Nav','TitleText','Status','Hint','Start','StopBtn','Check','Scroll','HomePanel','Desktop','Target','Edit','Consent','Latest','ProfilePage','Modes','Bright','Level','Light','Save','Back','ActivityPage','Warnings','Feed','Copy','Recovery','Dismiss','SettingsPage','MinTray','Login','HiddenStart','ApplyPrefs','AboutPage'){
     $controlRef=$view.FindName($n)
     if(!$controlRef){throw "Missing control $n"}
     Set-Variable -Name $n -Value $controlRef
@@ -138,27 +138,6 @@ $UseColour.Add_Click({
     }
 })
 $Credit.Add_Click({try{Start-Process 'https://github.com/AbidQayyumBaharuddin'}catch{Notice 'Open github.com/AbidQayyumBaharuddin in your browser.'}})
-$script:catalog=@{}
-function Register-Game([string]$key) {
-    if($key -eq 'VALORANT-Win64-Shipping'){$key='VALORANT'}
-    if($key -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\z' -or $key -match '\.exe$'){return}
-    foreach($entry in $Games.Items){if($entry.Tag -eq $key){return $entry}}
-    $entry=[Windows.Controls.ListBoxItem]::new()
-    $entry.Tag=$key
-    $entry.ToolTip=$key+'.exe'
-    $caption=[Windows.Controls.TextBlock]::new()
-    $caption.Text=switch($key){'cs2'{'Counter-Strike 2'} 'r5apex'{'Apex Legends'} 'FortniteClient-Win64-Shipping'{'Fortnite'} default{$key}}
-    $caption.TextTrimming='CharacterEllipsis'
-    $entry.Content=$caption
-    [void]$Games.Items.Add($entry)
-    return $entry
-}
-function Select-Game([string]$key){
-    $entry=Register-Game $key
-    if(!$entry){Notice 'Choose a game executable with a short name and no spaces.';return}
-    $Games.SelectedItem=$entry
-    $Games.ScrollIntoView($entry)
-}
 function Get-LaptopChoice([string]$game,$saved,[bool]$internal){
     if($game -ne 'VALORANT' -or !$internal){return $false}
     if($null -ne $saved -and $saved.laptop -is [bool]){return $saved.laptop}
@@ -172,77 +151,6 @@ function Test-InternalScreen {
     }catch{return $false}
 }
 $script:internalScreen=$false
-$Games.Add_SelectionChanged({
-    if(!$Games.SelectedItem -or (Running)){return}
-    $key=$Games.SelectedItem.Tag
-    $ExeBox.Text=$key
-    $saved=$script:catalog[$key]
-    $Consent.IsChecked=Get-LaptopChoice $key $saved $script:internalScreen
-    $Modes.Text=if($saved){$saved.mode}else{''}
-    $Light.Value=if($saved){$saved.level}else{100}
-    $Bright.IsChecked=$saved -and $saved.brightness -and $key -eq 'VALORANT'
-    Update-Options
-    $Hint.Text='Save changes before switching games. Start monitors the selected game.'
-})
-$Other.Add_Click({
-    $dialog=[Microsoft.Win32.OpenFileDialog]::new()
-    $dialog.Filter='Game executable (*.exe)|*.exe'
-    $dialog.Title='Choose the game itself, not the launcher'
-    if($dialog.ShowDialog($view)){Select-Game ([IO.Path]::GetFileNameWithoutExtension($dialog.FileName))}
-})
-$Scan.Add_Click({
-    if(Running){return}
-    try {
-        $found=@{}
-        $roots=@{}
-        foreach($disk in [IO.DriveInfo]::GetDrives()){
-            if($disk.DriveType -ne 'Fixed' -or !$disk.IsReady){continue}
-            $rootDir=$disk.RootDirectory.FullName
-            foreach($sub in 'SteamLibrary','Steam','Program Files (x86)\Steam','Games\SteamLibrary'){
-                $roots[(Join-Path $rootDir $sub)]=$true
-            }
-            foreach($sub in 'Riot Games','Games\Riot Games'){
-                if([IO.File]::Exists((Join-Path $rootDir "$sub\VALORANT\live\VALORANT.exe"))){$found['VALORANT']=$true}
-            }
-        }
-        $steam=(Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
-        if($steam -match '^[a-z]:[\\/]'){
-            $roots[$steam]=$true
-            $manifest=Join-Path $steam 'steamapps\libraryfolders.vdf'
-            if([IO.File]::Exists($manifest)){
-                foreach($row in (Get-Content -LiteralPath $manifest -TotalCount 2000)){
-                    if($row -match '^\s*"path"\s+"([a-z]:[^"]+)"'){$roots[$Matches[1].Replace('\\','\')]=$true}
-                }
-            }
-        }
-        $known=@{
-            'Counter-Strike Global Offensive\game\bin\win64\cs2.exe'='cs2'
-            'Apex Legends\r5apex.exe'='r5apex'
-            'Dota 2 beta\game\bin\win64\dota2.exe'='dota2'
-            'PUBG\TslGame\Binaries\Win64\TslGame.exe'='TslGame'
-            'ELDEN RING\Game\eldenring.exe'='eldenring'
-            'Cyberpunk 2077\bin\x64\Cyberpunk2077.exe'='Cyberpunk2077'
-            'Team Fortress 2\tf_win64.exe'='tf_win64'
-        }
-        foreach($base in $roots.Keys){
-            foreach($rel in $known.Keys){
-                if([IO.File]::Exists("$base\steamapps\common\$rel")){$found[$known[$rel]]=$true}
-            }
-        }
-        $epic=Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests'
-        foreach($meta in (Get-ChildItem -LiteralPath $epic -Filter '*.item' -File -ErrorAction SilentlyContinue | Select-Object -First 200)){
-            try{
-                $data=Get-Content -LiteralPath $meta.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-                if($data.InstallLocation -notmatch '^[a-z]:[\\/]' -or $data.LaunchExecutable -notmatch '\.exe$'){continue}
-                $file=Join-Path $data.InstallLocation $data.LaunchExecutable
-                if([IO.File]::Exists($file)){$found[[IO.Path]::GetFileNameWithoutExtension($file)]=$true}
-            }catch{continue}
-        }
-        $count=0
-        foreach($key in ($found.Keys | Sort-Object)){if((Register-Game $key)){$count++}}
-        $Hint.Text="Detected $count games. VALORANT and CS2 are presets. Use + Add for missing games."
-    }catch{$Hint.Text='Scan incomplete. Use + Add to select the game.'}
-})
 function Rank-Sizes($sizes,$desktop,[string]$choice) {
     $aspect=1.45
     $area=$desktop[0]*$desktop[1]
@@ -317,15 +225,14 @@ function Show-Rates {
     }catch{$RateInfo.Text='Could not read refresh rates. Try Check profile.'}
 }
 $Rates.Add_Click({Show-Rates})
-function Game-Name {return ($ExeBox.Text.Trim() -replace '\.exe$','')}
-$ExeBox.Add_TextChanged({$Consent.IsChecked=$false;Update-Options})
+function Game-Name {return 'VALORANT'}
 $pages=@($HomePanel,$ProfilePage,$ActivityPage,$Recovery,$SettingsPage,$AboutPage)
 function Switch-Page {
     for($i=0;$i -lt $pages.Count;$i++){
         $pages[$i].Visibility=if($i -eq $Nav.SelectedIndex){'Visible'}else{'Collapsed'}
     }
     $Scroll.Visibility=if($Nav.SelectedIndex -eq 2){'Collapsed'}else{'Visible'}
-    $TitleText.Text=@('Your game display','How to play','Activity log','Display recovery','Startup and detection','About StretchPilot')[$Nav.SelectedIndex]
+    $TitleText.Text=@('VALORANT display','How to play','Activity log','Display recovery','Startup and detection','About StretchPilot')[$Nav.SelectedIndex]
     if($Nav.SelectedIndex -eq 2 -and $script:raw){Render-Activity}
     $Scroll.ScrollToTop()
 }
@@ -397,12 +304,9 @@ function Simple-Event([string]$message){
         'Recovery incomplete' {return 'The display still needs attention. Close the game and select Stop and restore.'}
         'Session skipped|aborted' {return 'The game profile stopped. Check Detailed for the reason.'}
         'Display mismatch' {return 'The resolution changed. Checking whether it returns.'}
-        'Resolution-only service ready' {return 'Ready for resolution only. Laptop stretch is off.'}
         'Laptop stretch service ready' {return 'Laptop stretch ready. Press Play in Riot Client.'}
-        'Resolution only applied' {return 'Windows resolution changed. Laptop stretch is off.'}
         'Laptop mode applied' {return 'Laptop mode applied. Check the picture in game.'}
-        'service ready|watcher started|Ready for the next' {return 'Ready. Launch the selected game.'}
-        'Game changed resolution' {return 'The game switched resolution. Check its display options.'}
+        'service ready|watcher started|Ready for the next' {return 'Ready. Launch VALORANT.'}
         '^Detected ' {return 'VALORANT opened.'}
         'Brightness verified: (\d+)' {return "Brightness is now $($Matches[1])%."}
         'Stretch verified.*: (\d+)x(\d+)x(\d+)' {return "Display set to $($Matches[1]) x $($Matches[2]) at $($Matches[3]) Hz."}
@@ -512,7 +416,7 @@ function Show-StopHelp {
 $view.Add_PreviewMouseDown({
     param($sender,$mouse)
     if($mouse.ChangedButton -ne 'Left'){return}
-    foreach($widget in $Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Bright,$Light,$Save,$Check,$Start,$StopBtn,$UseColour,$Measure,$AutoWatch,$OpenEditor,$AddMode,$UndoMode){
+    foreach($widget in $Rates,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Bright,$Light,$Save,$Check,$Start,$StopBtn,$UseColour,$Measure,$AutoWatch,$OpenEditor,$AddMode,$UndoMode){
         if(!$widget.IsVisible){continue}
         $blocked=$widget -in @($AutoWatch,$OpenEditor,$AddMode,$UndoMode) -and (Running)
         if($widget.IsEnabled -and !$blocked){continue}
@@ -526,7 +430,7 @@ $view.Add_PreviewMouseDown({
         elseif($widget -in @($Bright,$Light)){
             if(!$Consent.IsChecked){Show-PilotDialog 'Brightness is off' 'Turn on VALORANT laptop stretch to use game brightness on the built-in screen.'}
             else{Show-PilotDialog 'Enable game brightness' 'Turn on Game brightness first, then move the slider.'}
-        }else{Show-PilotDialog 'Choose a game' 'Select a game on Display, then check your profile.'}
+        }else{Show-PilotDialog 'Check display' 'Choose a supported resolution and enable laptop stretch.'}
         return
     }
 })
@@ -624,13 +528,12 @@ $ThreeTwo.Add_Click({$NewMode.Text='2400x1600'})
 $AddMode.Add_Click({Edit-ScaledMode $false})
 $UndoMode.Add_Click({Edit-ScaledMode $true})
 function Test-AutoRoute([string]$game,[bool]$laptop){
-    return (!$laptop -or $game -eq 'VALORANT')
+    return ($laptop -and $game -eq "VALORANT")
 }
 function Profile-Key([bool]$laptop) {
     $driver=@(Get-CimInstance Win32_VideoController | Where-Object {$_.CurrentHorizontalResolution -and $_.DriverVersion} | ForEach-Object { $_.PNPDeviceID+'|'+$_.DriverVersion } | Sort-Object -Unique)
     if(!$driver.Count -or !$script:panelKey){throw 'Cannot verify the active graphics driver.'}
     $value=@((Game-Name),$laptop,$folder, $script:panelKey,($driver -join ' ; '),($d -join ','),$w,$h,$Bright.IsChecked,[int]$Light.Value) -join '|'
-    if(!$laptop -and (Game-Name) -eq 'VALORANT'){$value+='|resolution-only-v11'}
     $hash=[Security.Cryptography.SHA256]::Create()
     try {return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($value)))} finally {$hash.Dispose()}
 }
@@ -739,13 +642,13 @@ $ApplyPrefs.Add_Click({
             if(!(Validate-Profile)){return}
             $laptop=[bool]$Consent.IsChecked -and (Game-Name) -eq 'VALORANT'
             if(!(Test-AutoRoute (Game-Name) $laptop)){
-                Show-PilotDialog 'Check game profile' 'Laptop stretch requires VALORANT. Select resolution only for other games.'
+                Show-PilotDialog 'Check game profile' 'Enable laptop stretch on your built-in screen first.'
                 $Nav.SelectedIndex=0
                 return
             }
             $approval=Profile-Key $laptop
             if($approval -cne $script:approved){
-                $scope=if($laptop){'Laptop stretch temporarily disables the monitor entry and can change brightness.'}else{'Resolution only. This will not disable your monitor or adjust brightness. The game may keep black bars.'}
+                $scope="Laptop stretch temporarily disables the monitor entry and can change brightness."
                 if(!(Show-PilotDialog 'Start game detection automatically?' "When StretchPilot opens it will wait for $(Game-Name). $scope" 'Remember')){return}
             }
             Save-Options
@@ -788,8 +691,8 @@ $frame=New-Object Windows.Threading.DispatcherFrame
 $view.Add_Closed({$frame.Continue=$false})
 function Save-Options {
     $obj=@{game=(Game-Name);laptop=([bool]$Consent.IsChecked -and (Game-Name) -eq 'VALORANT');mode="${w}x$h";brightness=[bool]$Bright.IsChecked;level=[int]$Light.Value}
-    $script:catalog[$obj.game]=$obj
-    @{active=$obj.game;profiles=@($script:catalog.Values)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$settings.tmp" -Encoding UTF8
+    # Only persist the VALORANT profile.
+    $obj | ConvertTo-Json | Set-Content -LiteralPath "$settings.tmp" -Encoding UTF8
     Move-Item -LiteralPath "$settings.tmp" -Destination $settings -Force
 }
 $Save.Add_Click({
@@ -798,7 +701,7 @@ $Save.Add_Click({
 })
 $Copy.Add_Click({
     try {
-        $summary=@('StretchPilot alpha 5.1','Recent activity (no raw logs)')
+        $summary=@('StretchPilot 1.3.0','Recent activity (no raw logs)')
         foreach($test in 'preflight failed','Laptop mode applied','Game unfocused','Recovery complete','Recovery incomplete','Session skipped/aborted'){
             $count=@($script:raw -split "\n" | Where-Object {$_ -match $test}).Count
             $summary+="$test = $count"
@@ -816,10 +719,8 @@ function Notice([string]$message){
 }
 function Validate-Profile {
     if(Test-Path $StateFile){Notice 'Recovery pending. Close the game and click Stop and restore.';return $false}
-    $name=Game-Name
-    if($name -match '\.exe$' -or $name -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\z'){Notice 'Enter a game executable name without spaces or folders.';return $false}
-    $StandardGame=if($name -ne 'VALORANT'){$name}elseif(!$Consent.IsChecked){'VALORANT-Win64-Shipping'}
-    if((Test-Game) -or ($name -eq 'VALORANT' -and (Get-Game))){Notice 'Close the game first. Start StretchPilot before pressing Play.';return $false}
+    if(!$Consent.IsChecked){Notice 'Enable laptop stretch for a built-in display first.';return $false}
+    if(Test-Game){Notice 'Close VALORANT first. Start StretchPilot before pressing Play.';return $false}
     try {
         $MonitorId=Resolve-ActiveMonitor
         Assert-Panel
@@ -840,16 +741,16 @@ function Validate-Profile {
             Notice "$choice unavailable at $($d[2]) Hz. Use Recovery > Check hardware for alternatives."
             return $false
         }
-        if($name -eq 'VALORANT' -and $w*20 -lt $h*29){Notice 'Below 1.45:1. Windows accepts this mode, but VALORANT may reset it.';return $true}
+        if($w*20 -lt $h*29){Notice 'Below 1.45:1. Windows accepts this mode, but VALORANT may reset it.';return $true}
         Notice "Profile passed. Windows supports $choice at $($d[2]) Hz."
         return $true
-    } catch {Notice "Check failed. Use one healthy display. Turn off laptop stretch on external monitors. $_";return $false}
+    } catch {Notice "Check failed. Use one healthy display. Use the built-in screen. $_";return $false}
 }
 function Launch-Engine($options){
     $script:lastBusy=$null
     $script:worker=Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -File `"$folder\Engine.ps1`" $options"
     $Hint.Foreground='#CCCCCC'
-    foreach($item in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
+    foreach($item in $Rates,$Edit,$Wide,$Classic,$SquareMode,$Consent,$Modes,$Save,$Check,$Bright,$Start){$item.IsEnabled=$false}
     $StopBtn.IsEnabled=$true
     $Hint.Text='Starting display service. Check Activity for confirmation.'
 }
@@ -857,16 +758,7 @@ $Check.Add_Click({[void](Validate-Profile)})
 $Start.Add_Click({
     try {
         if((Running) -or !(Validate-Profile)){return}
-        if(!$Consent.IsChecked -or (Game-Name) -ne 'VALORANT'){
-            $processName=Game-Name
-            if($processName -eq 'VALORANT'){
-                if(!$script:approvedResolutionStart -and !(Show-PilotDialog 'Start without laptop stretch?' 'This changes only the Windows resolution. For stretched gameplay on a laptop, cancel and enable VALORANT laptop stretch first.' 'Resolution only')){return}
-                $processName='VALORANT-Win64-Shipping'
-            }
-            Save-Options
-            Launch-Engine "-StandardGame $processName -BaseW $($d[0]) -BaseH $($d[1]) -GameW $w -GameH $h"
-            return
-        }
+        if(!$Consent.IsChecked){return}
         $b=if($Bright.IsChecked){[int]$Light.Value}else{-1}
         Save-Options
         $detect=if($script:lightMode){'-EventOnly'}else{''}
@@ -930,12 +822,12 @@ function Update-Options {
     $idle=!(Running)
     Update-RatioHint
     $LaptopOptions.Visibility=if((Game-Name) -eq 'VALORANT'){'Visible'}else{'Collapsed'}
-    $kind=if($Consent.IsChecked){'Laptop stretch'}else{'Resolution only'}
+    $kind=if($Consent.IsChecked){'Laptop stretch'}else{'Stretch disabled'}
     $Target.Text=(Game-Name)+'   /   '+$kind
     $Consent.IsEnabled= $idle -and (Game-Name) -eq 'VALORANT'
     $Bright.IsEnabled= $idle -and $Consent.IsChecked
     $Light.IsEnabled=$Bright.IsEnabled -and $Bright.IsChecked
-    $Start.IsEnabled=[bool](Game-Name) -and $idle -and ![IO.File]::Exists($StateFile)
+    $Start.IsEnabled=[bool]$Consent.IsChecked -and $idle -and ![IO.File]::Exists($StateFile)
     $Light.IsHitTestVisible= $idle
     $Light.Focusable=$idle
     $Level.Text=if($Bright.IsChecked -and $Consent.IsChecked){"$([int]$Light.Value)%"}else{'Off'}
@@ -950,9 +842,129 @@ $Modes.AddHandler([Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent,[W
     Update-RatioHint
 })
 Update-Options
+# GitHub metadata and packages are fetched asynchronously. Only the installed
+# copy can stage an installer, inside the protected application directory.
+$script:pilotVersion=[version]'1.3.0'
+$script:updateTask=$null
+$script:updateAsset=$null
+function Get-StableInstaller($release){
+    if($release.draft -ne $false -or $release.prerelease -ne $false -or
+       $release.tag_name -cnotmatch '^v([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\z'){throw 'Unexpected release'}
+    if([version]$Matches[1] -le $script:pilotVersion){return}
+    $url="https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/download/$($release.tag_name)/StretchPilot-Setup.exe"
+    $files=@($release.assets | Where-Object {$_.name -ceq 'StretchPilot-Setup.exe'})
+    if($files.Count -ne 1 -or $files[0].browser_download_url -cne $url -or
+       $files[0].digest -cnotmatch '^sha256:[0-9a-fA-F]{64}\z'){throw 'No verified installer'}
+    return @{tag=$release.tag_name;url=$url;hash=$files[0].digest.Substring(7)}
+}
+function Test-UpdateMetadata {
+    $sample=@{draft=$false;prerelease=$false;tag_name='v1.10.0';assets=@(@{
+        name='StretchPilot-Setup.exe';digest=('sha256:'+('a'*64))
+        browser_download_url='https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/download/v1.10.0/StretchPilot-Setup.exe'})}
+    if((Get-StableInstaller $sample).tag -ne 'v1.10.0'){throw 'Version ordering failed'}
+    foreach($field in 'digest','browser_download_url'){
+        $old=$sample.assets[0][$field]
+        $sample.assets[0][$field]='invalid'
+        $blocked=$false
+        try{[void](Get-StableInstaller $sample)}catch{$blocked=$true}
+        if(!$blocked){throw "Invalid $field accepted"}
+        $sample.assets[0][$field]=$old
+    }
+    $sample.tag_name='v1.2.0'
+    if(Get-StableInstaller $sample){throw 'Downgrade offered'}
+}
+function Assert-UpdateIdle {
+    if(!(Test-Installed)){throw 'Portable copy. Download the new ZIP from GitHub Releases.'}
+    if((Running) -or (Test-Game) -or (Test-Path $StateFile)){
+        throw 'Close VALORANT and click Stop and restore before updating.'
+    }
+}
+function Request-PilotUpdate {
+    if($script:updateTask){return}
+    try {
+        $url='https://api.github.com/repos/AbidQayyumBaharuddin/StretchPilot/releases/latest'
+        if($script:updateAsset){
+            Assert-UpdateIdle
+            if(!(Show-PilotDialog 'Install update?' "Download $($script:updateAsset.tag) from GitHub, verify its SHA-256 digest and restart StretchPilot? This installer is unsigned. Keep VALORANT closed." 'Install')){return}
+            $url=$script:updateAsset.url
+        }
+        Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
+        $script:http=[Net.Http.HttpClient]::new()
+        $script:http.DefaultRequestHeaders.UserAgent.ParseAdd("StretchPilot/$script:pilotVersion")
+        $script:http.Timeout=[TimeSpan]::FromSeconds(60)
+        $script:http.MaxResponseContentBufferSize=32MB
+        $script:updateTask=$script:http.GetByteArrayAsync($url)
+        $CheckUpdates.IsEnabled=$false
+        $UpdateStatus.Text=if($script:updateAsset){'Downloading installer...'}else{'Checking GitHub...'}
+    }catch{$UpdateStatus.Text=$_.Exception.Message}
+}
+function Complete-PilotUpdate {
+    if(!$script:updateTask -or !$script:updateTask.IsCompleted){return}
+    try {
+        $bytes=$script:updateTask.GetAwaiter().GetResult()
+        if(!$script:updateAsset){
+            $release=[Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json -ErrorAction Stop
+            $script:updateAsset=Get-StableInstaller $release
+            if(!$script:updateAsset){$UpdateStatus.Text='No newer stable release available.';return}
+            $UpdateStatus.Text="Version $($script:updateAsset.tag) is available."
+            $CheckUpdates.Content="Install $($script:updateAsset.tag)"
+            if(!(Test-Installed)){
+                $UpdateStatus.Text+=' Portable copy. Download the new ZIP from GitHub Releases.'
+                $CheckUpdates.Content='Open releases'
+            }
+            if(!$view.IsVisible){$tray.ShowBalloonTip(6000,'StretchPilot update','Open About to review the new version.',[Windows.Forms.ToolTipIcon]::Info)}
+            return
+        }
+        Assert-UpdateIdle
+        $hash=[Security.Cryptography.SHA256]::Create()
+        try{$actual=[BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-','')}finally{$hash.Dispose()}
+        if($actual -ine $script:updateAsset.hash){throw 'Installer checksum mismatch'}
+        $leaf='update-'+[guid]::NewGuid().ToString('N')+'.exe'
+        $package=Join-Path $installRoot $leaf
+        [IO.File]::WriteAllBytes($package,$bytes)
+        # Only numeric PID, generated filename and hex digest enter the helper.
+        $helper={
+            $ErrorActionPreference='Stop'
+            $env:PSModulePath=Join-Path $PSHOME 'Modules'
+            $dir=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'StretchPilot'
+            $file=Join-Path $dir 'LEAF_TOKEN'
+            try{
+                $parent=Get-Process -Id PID_TOKEN -ErrorAction SilentlyContinue
+                if($parent -and !$parent.WaitForExit(15000)){throw 'Dashboard did not close'}
+                if(Get-Process -Name VALORANT,VALORANT-Win64-Shipping -ErrorAction SilentlyContinue){throw 'Game opened'}
+                if(Test-Path (Join-Path $env:LOCALAPPDATA 'StretchPilot\recovery.json')){throw 'Recovery pending'}
+                if((Get-FileHash -LiteralPath $file).Hash -ine 'HASH_TOKEN'){throw 'File changed'}
+                $setup=Start-Process $file -ArgumentList '/SILENT /NORESTART' -WorkingDirectory $dir -Wait -PassThru
+                if($setup.ExitCode){throw 'Install failed'}
+                Start-Process (Join-Path $dir 'StretchPilot.exe')
+            }catch{
+                Add-Type -AssemblyName PresentationFramework
+                [void][Windows.MessageBox]::Show('Update stopped. Check your installation before reopening StretchPilot.')
+            }finally{Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue}
+        }
+        $command=$helper.ToString().Replace('PID_TOKEN',[string]$PID).Replace('LEAF_TOKEN',$leaf).Replace('HASH_TOKEN',$actual)
+        Start-Process "$PSHOME\powershell.exe" -WindowStyle Hidden -WorkingDirectory $installRoot -ArgumentList ('-NoProfile -NonInteractive -Command "'+$command+'"') -ErrorAction Stop
+        $view.Close()
+    }catch{
+        if($package){Remove-Item -LiteralPath $package -Force -ErrorAction SilentlyContinue}
+        $UpdateStatus.Text='Update stopped. Check your connection, close VALORANT and stop detection, then retry. No installer was launched.'
+        $script:updateAsset=$null
+        $CheckUpdates.Content='Check for updates'
+    }finally{
+        $script:http.Dispose()
+        $script:updateTask=$null
+        $CheckUpdates.IsEnabled=$true
+    }
+}
+$CheckUpdates.Add_Click({
+    if($script:updateAsset -and !(Test-Installed)){Start-Process 'https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/latest'}
+    else{Request-PilotUpdate}
+})
+
 $timer=New-Object Windows.Threading.DispatcherTimer
 $timer.Interval=[TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({
+    Complete-PilotUpdate
     if($script:sampleClock -and $script:sampleClock.Elapsed.TotalSeconds -ge 30){Complete-Sample}
     if($showSignal.WaitOne(0)){Show-Dashboard}
     $busy=$null -ne $script:worker -and !$script:worker.HasExited
@@ -973,7 +985,7 @@ $timer.Add_Tick({
     if($script:lastBusy -ne $busy -or $script:lastPending -ne $pending){
         $script:lastBusy=$busy
         $script:lastPending=$pending
-        foreach($control in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
+        foreach($control in $Rates,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$control.IsEnabled=!$busy}
         $Status.Text=if($busy){'SERVICE ACTIVE'}elseif($pending){'RECOVERY PENDING'}else{'STANDBY'}
         $StopBtn.IsEnabled=$busy -or $pending
         Update-Options
@@ -990,7 +1002,7 @@ $timer.Add_Tick({
             $script:lastStamp=$stamp
             if($busy){
                 $Hint.Text=if($lastMessage -match 'service ready|Ready for the next'){
-                    if($Consent.IsChecked){'Laptop stretch ready. Press Play in Riot Client.'}else{'Resolution only ready. Laptop stretch is off.'}
+                    'Laptop stretch ready. Press Play in Riot Client.'
                 }else{'Service running. See Activity for details.'}
             }
             if($busy -and ($script:raw -split 'service ready|watcher started|Detected VALORANT')[-1] -match 'preflight failed'){$Hint.Foreground='#FFD698';$Hint.Text='Mode unavailable. Stop detection and open Recovery.'}
@@ -1030,7 +1042,7 @@ try {
         if(!(Get-LaptopChoice 'VALORANT' $null $true)){throw 'Laptop default failed'}
         if(Get-LaptopChoice 'VALORANT' @{laptop=$false} $true){throw 'Saved opt-out ignored'}
         if(Get-LaptopChoice 'VALORANT' @{laptop=$true} $false){throw 'External screen inherited laptop mode'}
-        if(Get-LaptopChoice 'cs2' @{laptop=$true} $true){throw 'Other game inherited laptop mode'}
+        if(Get-LaptopChoice 'other' @{laptop=$true} $true){throw 'Other game inherited laptop mode'}
         $testStop=[Threading.ManualResetEvent]::new($true)
         $testGate=$null
         try{
@@ -1048,19 +1060,12 @@ try {
         $blocked=$false
         try{[void](Find-ModeRecord '2320160000000165' '17401200' @(2560,1600,165,32) @('1920x1080') -Fixture)}catch{$blocked=$true}
         if(!$blocked){throw 'Unlisted reference accepted'}
-        if(!(Test-AutoRoute 'VALORANT' $false) -or !(Test-AutoRoute 'VALORANT' $true) -or (Test-AutoRoute 'cs2' $true) -or !(Test-AutoRoute 'cs2' $false)){throw 'Startup route guard failed'}
-        if((Simple-Event 'Resolution-only service ready.') -notmatch 'stretch is off'){throw 'Wrong startup status'}
+        if((Test-AutoRoute 'VALORANT' $false) -or !(Test-AutoRoute 'VALORANT' $true) -or (Test-AutoRoute 'other' $true)){throw 'Startup route guard failed'}
         $testTrigger=New-ScheduledTaskTrigger -AtLogOn -User $loginSid
         $testTrigger.Delay='PT12S'
         if(!$testTrigger.Delay){throw 'Sign-in trigger failed'}
         if((Read-Resources).memory -le 0){throw 'Resource counters unavailable'}
-        Select-Game 'VALORANT'
-        $Consent.IsChecked=$true
-        $script:catalog['cs2']=@{game='cs2';mode='1280x960';brightness=$false;level=100}
-        Select-Game 'cs2'
-        if($Consent.IsChecked -or $Modes.Text -ne '1280x960' -or $LaptopOptions.Visibility -ne 'Collapsed'){throw 'Game profile failed'}
-        Select-Game 'VALORANT'
-        if($Modes.Text -or $Consent.IsChecked){throw 'Profile isolation failed'}
+        Test-UpdateMetadata
         $sampleCode=Get-ModeCode '1740x1200'
         if((Get-ScaledRecord '2320160000000000' '23201600' $sampleCode 165) -cne '1740120000000000'){throw 'Scaled dimension encoding failed'}
         if((Get-ScaledRecord '2320160000000165' '23201600' '24001600' 165) -cne '2400160000000165'){throw 'Rate preservation failed'}
@@ -1099,9 +1104,6 @@ try {
         if((Find-Ratio $samples 4 3) -ne '1440x1080'){throw '4:3 preset failed'}
         Set-Chip '#128AFF'
         if($ToneGreen.Value -ne 138){throw 'Palette failed'}
-        $ExeBox.Text='cs2.exe'
-        if((Game-Name) -ne 'cs2' -or $Consent.IsEnabled){throw 'Game selection failed'}
-        $ExeBox.Text='VALORANT'
         $Consent.IsChecked=$true
         if($Level.Text -ne 'Off'){throw 'Invalid default controls'}
         $Bright.IsChecked=$true
@@ -1129,9 +1131,7 @@ try {
         if($Recovery.Visibility -ne 'Visible'){throw 'Recovery panel failed'}
         return
     }
-    [void](Register-Game 'VALORANT')
-    [void](Register-Game 'cs2')
-    $lastGame='VALORANT'
+    $saved=$null
     if(Test-Path $settings){
         try {
             $store=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
@@ -1139,23 +1139,26 @@ try {
             foreach($pref in $records){
                 if($pref.mode -notmatch '^[0-9]{3,4}x[0-9]{3,4}$' -or $pref.brightness -isnot [bool] -or [int]$pref.level -notin (1..100)){continue}
                 $key=if($pref.game){[string]$pref.game}else{'VALORANT'}
-                $entry=Register-Game $key
-                if(!$entry){continue}
-                $script:catalog[$entry.Tag]=@{game=$entry.Tag;mode=[string]$pref.mode;brightness=$pref.brightness;level=[int]$pref.level}
-                if($pref.laptop -is [bool]){$script:catalog[$entry.Tag].laptop=$pref.laptop}
-                $lastGame=$entry.Tag
+                if($key -ne 'VALORANT'){continue}
+                $saved=$pref
+                break
             }
-            if($store.active -and $script:catalog.ContainsKey([string]$store.active)){$lastGame=$store.active}
         } catch {Log 'Saved profile unreadable. Select settings again.'}
     }
     $script:internalScreen=if($resumeProcess){$resumePanel}else{Test-InternalScreen}
-    Select-Game $lastGame
+    $Consent.IsChecked=Get-LaptopChoice 'VALORANT' $saved $script:internalScreen
+    if($saved){
+        $Modes.Text=[string]$saved.mode
+        $Light.Value=[int]$saved.level
+        $Bright.IsChecked=$saved.brightness
+    }
+    Update-Options
     if(!(Test-Path $settings) -and (Test-Path $targetFile)){$Modes.Text=Get-Content $targetFile -First 1}
     if($resumeProcess){
         $script:worker=$resumeProcess
         $Consent.IsChecked=$resumePanel
         $Desktop.Text='Detection active'
-        foreach($item in $ExeBox,$Games,$Scan,$Rates,$Other,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$item.IsEnabled=$false}
+        foreach($item in $Rates,$Edit,$Wide,$Classic,$SquareMode,$Save,$Check,$Consent,$Modes,$Bright){$item.IsEnabled=$false}
         $StopBtn.IsEnabled=$true
         $Status.Text='SERVICE ACTIVE'
         $Hint.Text='Connected to detection. Stop and restore before editing.'
@@ -1181,7 +1184,7 @@ try {
         if($script:approved -and !$Reopen){
             try {
                 if(!(Test-AutoRoute (Game-Name) $script:approvedLaptop)){
-                    throw 'Select your game and verify laptop mode, then apply Settings again.'
+                    throw 'Verify laptop stretch, then apply Settings again.'
                 }
                 if(!$passed){throw 'Check profile failed. See Activity, then check the display again.'}
                 if([bool]$Consent.IsChecked -ne $script:approvedLaptop){throw 'Laptop stretch differs from your approval. Check Display, then apply Settings again.'}
@@ -1190,14 +1193,14 @@ try {
                 }
                 $Consent.IsChecked=$script:approvedLaptop
                 Update-Options
-                $script:approvedResolutionStart=!$script:approvedLaptop -and (Game-Name) -eq 'VALORANT'
-                try {$Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))}
-                finally {$script:approvedResolutionStart=$false}
+                $Start.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+                # The Start handler rechecks the display before launching.
                 if(!(Running)){throw 'Service did not start.'}
             }catch{$review=$true;Notice "Automatic start paused. $_"}
         }
     }
     $timer.Start()
+    if(!$Reopen -and !$resumeProcess -and !(Test-Game)){Request-PilotUpdate}
     $tray.Visible=$true
     if(!$LoginLaunch -or !$script:hideLogin -or (Test-Path $StateFile)){$view.Show()}
     elseif($review -or !$passed){
@@ -1207,6 +1210,7 @@ try {
     [Windows.Threading.Dispatcher]::PushFrame($frame)
 } finally {
     $timer.Stop()
+    if($script:updateTask){$script:http.Dispose()}
     $tray.Visible=$false
     $menu.Dispose()
     $tray.Dispose()
