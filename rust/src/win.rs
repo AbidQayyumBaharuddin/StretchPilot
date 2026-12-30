@@ -208,7 +208,8 @@ pub fn arm()->Result<()>{
     unsafe{
         if IsUserAnAdmin()==0{return Err("Restart as administrator for live tests".into())}
         // Held to process exit, using the stable engine's own exclusion name.
-        let lock=CreateMutexW(0,1,wide(r"Local\ValorantStretchV2").as_ptr());
+        let name=wide(r"Local\ValorantStretchV2");
+        let lock=CreateMutexW(0,1,name.as_ptr());
         if lock==0 || GetLastError()==183{return Err("Stop and exit the stable watcher or other alpha first".into())}
         if RegisterHotKey(0,41,0x4003,0x79)==0 || SetConsoleCtrlHandler(interrupt,1)==0{
             return Err("Could not arm Ctrl+Alt+F10 and console stop".into())

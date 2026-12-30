@@ -60,14 +60,24 @@ pub fn manual()->Result<()>{
 // helper after successful recovery. The child has no console of its own.
 pub struct Watchdog(Child);
 impl Watchdog{
-    pub fn start()->Result<Self>{
+    pub fn start()->Result<Self>{Self::spawn("--recovery-guard")}
+    fn spawn(arg:&str)->Result<Self>{
         let mut child=Command::new(std::env::current_exe().map_err(|e|e.to_string())?)
-            .arg("--recovery-guard").creation_flags(0x08000000)
+            .arg(arg).creation_flags(0x08000000)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn().map_err(|e|e.to_string())?;
-        let mut answer=String::new();
-        io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut answer).map_err(|e|e.to_string())?;
-        guard(answer.trim()=="ARMED","Recovery guard failed. No changes made.")?;
+        let output=child.stdout.take().unwrap();
+        let (tx,rx)=std::sync::mpsc::channel();
+        std::thread::spawn(move||{
+            let mut answer=String::new();
+            let _=io::BufReader::new(output).read_line(&mut answer);
+            let _=tx.send(answer);
+        });
+        if !rx.recv_timeout(Duration::from_secs(8)).is_ok_and(|s|s.trim()=="ARMED"){
+            let _=child.kill();
+            let _=child.wait();
+            return Err("Recovery guard failed. No changes made.".into())
+        }
         Ok(Self(child))
     }
     pub fn done(mut self){
@@ -75,15 +85,33 @@ impl Watchdog{
         let _=self.0.wait();
     }
 }
+fn disarmed()->Result<bool>{
+    println!("ARMED");
+    io::stdout().flush().map_err(|e|e.to_string())?;
+    let mut line=String::new();
+    Ok(io::stdin().read_line(&mut line).is_ok() && line.trim()=="DONE")
+}
+pub fn probe()->Result<()>{
+    // Exercise the real console-less IPC path, with no access to device operations.
+    for clean in [true,false]{
+        let mut helper=Watchdog::spawn("--probe-pipe")?;
+        let mut pipe=helper.0.stdin.take().unwrap();
+        if clean{writeln!(pipe,"DONE").map_err(|e|e.to_string())?}
+        drop(pipe);
+        let code=helper.0.wait().map_err(|e|e.to_string())?.code();
+        guard(code==Some(if clean{0}else{42}),"Recovery pipe test failed")?;
+    }
+    Ok(())
+}
+pub fn probe_child()->!{
+    std::process::exit(match disarmed(){Ok(true)=>0,Ok(false)=>42,Err(_)=>1})
+}
 pub fn child()->Result<()>{
     let record=Snapshot::load()?;
     let display=win::route()?;
     guard(display.panel()?==record.monitor_id && win::problem(&record.monitor_id)?==0 &&
           win::current()?==BASE,"Panel changed before guard startup")?;
-    println!("ARMED");
-    io::stdout().flush().map_err(|e|e.to_string())?;
-    let mut line=String::new();
-    if io::stdin().read_line(&mut line).is_ok() && line.trim()=="DONE"{return Ok(())}
+    if disarmed()? {return Ok(())}
     if !journal().exists(){return Ok(())}
     // Do not race the parent, a new watcher, or a recovery already in progress.
     win::recovery_lock()?;

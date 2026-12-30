@@ -209,6 +209,15 @@ fn run()->Result<()>{
     }
 }
 fn main(){
+    match std::env::args().nth(1).as_deref(){
+        Some("--probe-pipe")=>recovery::probe_child(),
+        Some("--self-test")=>{
+            recovery::probe().expect("Recovery IPC");
+            println!("Recovery disarm and parent disconnect passed");
+            return
+        }
+        _=>()
+    }
     if std::env::args().nth(1).as_deref()==Some("--recovery-guard"){
         if let Err(e)=recovery::child(){log(format!("Recovery guard stopped: {e}"))}
         return

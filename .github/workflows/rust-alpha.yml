@@ -21,6 +21,8 @@ jobs:
           Copy-Item target/release/stretchpilot-alpha.exe StretchPilot-Alpha.exe
           Copy-Item ../LICENSE .
           $env:LOCALAPPDATA = $env:RUNNER_TEMP
+          ./StretchPilot-Alpha.exe --self-test
+          if ($LASTEXITCODE) { throw 'Recovery guard smoke test failed' }
           $out = @('1','') | ./StretchPilot-Alpha.exe
           if ($LASTEXITCODE -or ($out -join ' ') -notmatch 'Stopped:|Checks passed') { throw 'Read-only launch failed' }
           Get-FileHash StretchPilot-Alpha.exe | ForEach-Object { "$($_.Hash)  StretchPilot-Alpha.exe" } | Set-Content SHA256.txt -Encoding ascii

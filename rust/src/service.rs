@@ -56,13 +56,14 @@ pub fn set(id:&str,value:u8)->Result<()>{
 pub struct Listener(Receiver<Result<()>>);
 impl Listener {
     pub fn start()->Result<Self>{
+        Self::subscribe("SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'VALORANT.exe' OR ProcessName = 'VALORANT-Win64-Shipping.exe'")
+    }
+    fn subscribe(query:&'static str)->Result<Self>{
         let (tx,rx)=mpsc::sync_channel(4);
         std::thread::spawn(move||{
             let listen=||->Result<()>{
                 let db=WMIConnection::new().map_err(error)?;
-                let events=db.raw_notification::<std::collections::HashMap<String,wmi::Variant>>(
-                    "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'VALORANT.exe' OR ProcessName = 'VALORANT-Win64-Shipping.exe'"
-                ).map_err(error)?;
+                let events=db.raw_notification::<std::collections::HashMap<String,wmi::Variant>>(query).map_err(error)?;
                 tx.send(Ok(())).map_err(error)?;
                 for event in events {
                     event.map_err(error)?;
@@ -134,5 +135,11 @@ impl Usage {
 mod tests{
     use super::*;
     #[test] fn rejects_ambiguous(){assert!(one(0..2).is_err());assert!(one(0..0).is_err());assert_eq!(one(3..4),Ok(3));}
+    #[test] fn windows_start_event(){
+        let listener=Listener::subscribe("SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'hostname.exe'").unwrap();
+        let program=PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("hostname.exe");
+        assert!(std::process::Command::new(program).output().unwrap().status.success());
+        listener.0.recv_timeout(Duration::from_secs(15)).unwrap().unwrap();
+    }
     #[test] fn counters(){assert!(sample().unwrap().1>0);assert_eq!(clock().len(),23);}
 }
