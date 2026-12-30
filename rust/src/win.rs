@@ -158,6 +158,15 @@ pub fn change(wanted:Mode,test:bool)->Result<()>{
     Err(format!("Mode unavailable: {wanted:?}"))
 }
 pub fn game()->Result<(bool,bool)>{
+    let ids=game_ids()?;
+    Ok((!ids.is_empty(),ids.contains(&foreground_pid())))
+}
+pub fn foreground_pid()->u32{
+    let mut fg=0;
+    unsafe{GetWindowThreadProcessId(GetForegroundWindow(),&mut fg);}
+    fg
+}
+pub fn game_ids()->Result<Vec<u32>>{
     unsafe {
         let mut session=0;
         if ProcessIdToSessionId(std::process::id(),&mut session)==0 || session==0{return Err("No interactive session".into())}
@@ -165,18 +174,16 @@ pub fn game()->Result<(bool,bool)>{
         if snapshot == -1 {return Err("Cannot list processes".into())}
         let mut p:Process=zeroed();
         p.size=size_of::<Process>() as u32;
-        let mut fg=0;
-        GetWindowThreadProcessId(GetForegroundWindow(),&mut fg);
+
         let mut ok=Process32FirstW(snapshot,&mut p);
-        let mut found=(false,false);
+        let mut found=Vec::new();
         while ok!=0 {
             if p.name[0]==86 || p.name[0]==118 {
                 let name=read(&p.name);
                 if name.eq_ignore_ascii_case("VALORANT.exe") || name.eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe"){
                     let mut other=0;
                     if ProcessIdToSessionId(p.pid,&mut other)!=0 && other==session{
-                        found.0=true;
-                        found.1 |= fg==p.pid;
+                        found.push(p.pid);
                     }
                 }
             }

@@ -1,4 +1,5 @@
 mod win;
+mod monitor;
 mod service;
 mod recovery;
 use std::{fs::{self, OpenOptions},io::{self, Write},path::PathBuf,sync::atomic::Ordering,thread::sleep,time::{Duration,Instant}};
@@ -12,7 +13,7 @@ fn journal()->PathBuf{root().join("recovery.json")}
 fn log(message:impl AsRef<str>){
     let message=format!("{}  {}",service::clock(),message.as_ref());
     let _=writeln!(io::stdout(),"{message}");
-    if let Ok(mut file)=OpenOptions::new().create(true).append(true).open(root().join("alpha2.log")){
+    if let Ok(mut file)=OpenOptions::new().create(true).append(true).open(root().join("alpha21.log")){
         let _=writeln!(file,"{message}");
     }
 }
@@ -117,33 +118,6 @@ impl Recovery<'_>{
 impl Drop for Recovery<'_>{
     fn drop(&mut self){if self.1 {let _=self.finish();}}
 }
-fn monitor(display:&Display,watch:bool)->Result<()>{
-    let start=Instant::now();
-    let mut usage=service::Usage::start();
-    let mut missing=None;
-    let mut mismatch=0;
-    let mut last=None;
-    loop{
-        check_stop()?;
-        guard(display.disabled(),"Display route or device changed")?;
-        let (game,foreground)=win::game()?;
-        let current=win::current()?;
-        if last!=Some((current,foreground)){
-            log(format!("+{:.1}s mode {current:?} | VALORANT focused: {foreground}",start.elapsed().as_secs_f32()));
-            last=Some((current,foreground));
-        }
-        if !watch {
-            if game || start.elapsed().as_secs()>=10 {return Ok(())}
-        }else{
-            if game {missing=None}
-            else if missing.get_or_insert_with(Instant::now).elapsed().as_secs()>=4 {return Ok(())}
-            if foreground && start.elapsed().as_secs()>=30 && current!=TARGET {mismatch+=1}else{mismatch=0}
-            guard(mismatch<4,"Persistent foreground mismatch. Restoring without forcing another mode.")?;
-        }
-        usage.report("Active",false);
-        pause(250);
-    }
-}
 fn execute(watch:bool)->Result<()>{
     win::arm()?;
     guard(!win::game()?.0,"Close VALORANT before starting")?;
@@ -154,18 +128,19 @@ fn execute(watch:bool)->Result<()>{
     guard(!win::game()?.0,"Close VALORANT and try again")?;
     if !watch {
         log("Starting 10-second preview. Do not launch VALORANT.");
-        return session(false)
+        return session(None)
     }
     let listener=service::Listener::start()?;
     loop{
         check_stop()?;
         listener.wait()?;
         log("VALORANT detected");
-        session(true)?;
+        session(Some(&listener))?;
         check_stop()?;
     }
 }
-fn session(watch:bool)->Result<()>{
+fn session(listener:Option<&service::Listener>)->Result<()>{
+    let watch=listener.is_some();
     let start=Instant::now();
     let mut display=Display::preflight()?;
     let t=Instant::now();
@@ -182,7 +157,7 @@ fn session(watch:bool)->Result<()>{
     log(format!("Recovery guard armed in {:?}",t.elapsed()));
     let result=display.apply(watch).and_then(|_|{
         log(format!("Preparation total {:?}",start.elapsed()));
-        monitor(&display,watch)
+        monitor::run(&display,listener)
     });
     log("Restoring original display...");
     let restored=recovery.finish();
@@ -192,7 +167,7 @@ fn session(watch:bool)->Result<()>{
 }
 fn run()->Result<()>{
     fs::create_dir_all(root()).map_err(|e|e.to_string())?;
-    log("StretchPilot Rust 2.0.0-alpha.2");
+    log("StretchPilot Rust 2.0.0-alpha.2.1");
     if journal().try_exists().map_err(|e|e.to_string())? {return recovery::manual()}
     match ask("1   Benchmark and read brightness (no display changes)\n2   Preview stretch and brightness for 10 seconds\n3   Watch repeated VALORANT launches\nEnter a number or press Enter to exit:").as_str(){
         "1"=>{
@@ -223,7 +198,7 @@ fn main(){
         return
     }
     if let Err(e)=run(){log(format!("Stopped: {e}"))}
-    ask("Log: %LOCALAPPDATA%\\StretchPilot\\alpha2.log | Press Enter to exit.");
+    ask("Log: %LOCALAPPDATA%\\StretchPilot\\alpha21.log | Press Enter to exit.");
 }
 #[cfg(test)]
 mod tests{

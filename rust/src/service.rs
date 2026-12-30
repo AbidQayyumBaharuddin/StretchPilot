@@ -76,6 +76,17 @@ impl Listener {
         rx.recv_timeout(Duration::from_secs(10)).map_err(error)??;
         Ok(Self(rx))
     }
+    pub fn changed(&self)->Result<bool>{
+        use mpsc::TryRecvError;
+        let mut changed=false;
+        loop {
+            match self.0.try_recv(){
+                Ok(event)=>{event?;changed=true;}
+                Err(TryRecvError::Empty)=>return Ok(changed),
+                Err(TryRecvError::Disconnected)=>return Err("Launch subscription disconnected".into())
+            }
+        }
+    }
     pub fn wait(&self)->Result<()>{
         log("Ready. Launch VALORANT. No idle process polling. Ctrl+Alt+F10 stops.");
         let mut usage=Usage::start();

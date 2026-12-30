@@ -1,0 +1,225 @@
+// Active sessions only. Windows callbacks set flags, never call the display
+// driver. Coalescing the flags keeps duplicate notifications from shortening
+// the foreground mismatch window.
+use super::*;
+use std::sync::atomic::AtomicBool;
+use std::ptr::null;
+
+const DISPLAY_CHANGE:u32=0x7e;
+const DEVICE_CHANGE:u32=0x219;
+const FOREGROUND:u32=3;
+static DIRTY:AtomicBool=AtomicBool::new(false);
+static FOCUS:AtomicBool=AtomicBool::new(false);
+type Proc=unsafe extern "system" fn(isize,u32,usize,isize)->isize;
+type Event=extern "system" fn(isize,u32,isize,i32,i32,u32,u32);
+#[repr(C)]
+struct Class{
+    style:u32, callback:Proc, class_extra:i32, window_extra:i32,
+    instance:isize, icon:isize, cursor:isize, brush:isize, menu:*const u16, name:*const u16,
+}
+#[link(name="kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name:*const u16)->isize;
+    fn OpenProcess(access:u32,inherit:i32,pid:u32)->isize;
+    fn WaitForSingleObject(handle:isize,ms:u32)->u32;
+    fn CloseHandle(handle:isize)->i32;
+}
+#[link(name="user32")]
+extern "system" {
+    fn RegisterClassW(class:*const Class)->u16;
+    fn UnregisterClassW(name:*const u16,instance:isize)->i32;
+    fn CreateWindowExW(ex:u32,class:*const u16,title:*const u16,style:u32,x:i32,y:i32,w:i32,h:i32,parent:isize,menu:isize,instance:isize,param:isize)->isize;
+    fn DefWindowProcW(hwnd:isize,msg:u32,w:usize,l:isize)->isize;
+    fn DestroyWindow(hwnd:isize)->i32;
+    fn SetWinEventHook(min:u32,max:u32,module:isize,callback:Event,pid:u32,tid:u32,flags:u32)->isize;
+    fn UnhookWinEvent(hook:isize)->i32;
+    fn PeekMessageW(msg:*mut [u64;6],hwnd:isize,min:u32,max:u32,remove:u32)->i32;
+    fn DispatchMessageW(msg:*const [u64;6])->isize;
+}
+
+unsafe extern "system" fn window_proc(hwnd:isize,msg:u32,w:usize,l:isize)->isize{
+    if matches!(msg,DISPLAY_CHANGE|DEVICE_CHANGE){DIRTY.store(true,Ordering::Relaxed);}
+    DefWindowProcW(hwnd,msg,w,l)
+}
+extern "system" fn focus_event(_:isize,_:u32,_:isize,_:i32,_:i32,_:u32,_:u32){
+    FOCUS.store(true,Ordering::Relaxed);
+}
+struct Notifications{hwnd:isize,hook:isize,instance:isize,name:Vec<u16>,registered:bool}
+impl Notifications{
+    fn new()->Self{
+        let name:Vec<u16>="StretchPilotMonitor21".encode_utf16().chain(Some(0)).collect();
+        unsafe{
+            let instance=GetModuleHandleW(null());
+            let class=Class{style:0,callback:window_proc,class_extra:0,window_extra:0,instance,
+                icon:0,cursor:0,brush:0,menu:null(),name:name.as_ptr()};
+            let registered=RegisterClassW(&class)!=0;
+            // A hidden top-level window receives broadcast display changes.
+            let hwnd=if registered {CreateWindowExW(0,name.as_ptr(),null(),0,0,0,0,0,0,0,instance,0)}else{0};
+            let hook=SetWinEventHook(FOREGROUND,FOREGROUND,0,focus_event,0,0,0);
+            Self{hwnd,hook,instance,name,registered}
+        }
+    }
+    fn events(&self)->(bool,bool){
+        // Dispatch only messages for our window. The separate stop handler owns
+        // thread hotkeys. PeekMessage also delivers out-of-context WinEvents.
+        if self.hwnd!=0{
+            let mut msg=[0u64;6];
+            for _ in 0..32{
+                unsafe{
+                    if PeekMessageW(&mut msg,self.hwnd,0,0,1)==0{break}
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        (DIRTY.swap(false,Ordering::Relaxed),FOCUS.swap(false,Ordering::Relaxed))
+    }
+}
+impl Drop for Notifications{
+    fn drop(&mut self){
+        unsafe{
+            if self.hook!=0{UnhookWinEvent(self.hook);}
+            if self.hwnd!=0{DestroyWindow(self.hwnd);}
+            if self.registered{UnregisterClassW(self.name.as_ptr(),self.instance);}
+        }
+    }
+}
+
+// SYNCHRONIZE allows exit signalling only. If Windows refuses a handle,
+// process snapshots remain authoritative. No process memory access.
+struct ExitSignal(isize);
+impl ExitSignal{
+    fn open(pid:u32)->Option<Self>{
+        let handle=unsafe{OpenProcess(0x100000,0,pid)};
+        if handle==0{None}else{Some(Self(handle))}
+    }
+    fn ended(&self)->bool{unsafe{WaitForSingleObject(self.0,0)!=258}}
+}
+impl Drop for ExitSignal{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
+
+#[derive(Default)]
+struct Processes{ids:Vec<u32>,signals:Vec<ExitSignal>,checked:Option<Instant>}
+impl Processes{
+    fn refresh(&mut self,force:bool)->Result<bool>{
+        let interval=if self.ids.is_empty(){250}else if self.signals.len()!=self.ids.len(){1000}else{10000};
+        let stale=self.checked.is_none_or(|t|t.elapsed()>=Duration::from_millis(interval));
+        if !force && !stale && !self.signals.iter().any(ExitSignal::ended){return Ok(false)}
+        let ids=win::game_ids()?;
+        if ids!=self.ids || self.signals.len()!=ids.len() || self.signals.iter().any(ExitSignal::ended){
+            self.signals=ids.iter().copied().filter_map(ExitSignal::open).collect();
+            self.ids=ids;
+        }
+        self.checked=Some(Instant::now());
+        Ok(true)
+    }
+}
+#[derive(Default)]
+struct Cost{calls:u32,elapsed:Duration}
+impl Cost{
+    fn add(&mut self,start:Instant){self.calls+=1;self.elapsed+=start.elapsed();}
+    fn summary(&self)->String{format!("{} calls/{:.2}ms",self.calls,self.elapsed.as_secs_f64()*1000.0)}
+}
+#[derive(Default)]
+struct Profile{scans:Cost,panel:Cost,mode:Cost,focus:Cost}
+impl Profile{
+    fn report(&mut self){
+        log(format!("Monitor wall time | snapshots {} | panel {} | mode {} | focus {}",
+            self.scans.summary(),self.panel.summary(),self.mode.summary(),self.focus.summary()));
+        *self=Self::default();
+    }
+}
+fn mismatch_count(previous:u8,focused:bool,elapsed:Duration,mode:Mode)->u8{
+    if focused && elapsed>=Duration::from_secs(30) && mode!=TARGET {previous.saturating_add(1)}else{0}
+}
+
+pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<()>{
+    let start=Instant::now();
+    let mut usage=service::Usage::start();
+    let mut profile=Profile::default();
+    let mut report=start;
+    let events=Notifications::new();
+    let mut processes=Processes::default();
+    let mut last=None;
+    let mut missing=None;
+    let mut mismatch=0;
+    let mut last_check=None;
+    let mut last_fg=0;
+    let mut burst_until=start+Duration::from_secs(2);
+    loop{
+        check_stop()?;
+        let (changed,focus_event)=events.events();
+        let t=Instant::now();
+        let fg=win::foreground_pid();
+        profile.focus.add(t);
+        let focus_changed=focus_event || last_fg!=fg;
+        last_fg=fg;
+        let new_launch=match listener{Some(l)=>l.changed()?,None=>true};
+        let t=Instant::now();
+        let refreshed=processes.refresh(new_launch || (focus_changed && !processes.ids.contains(&fg)))?;
+        if refreshed{profile.scans.add(t);}
+        if last.is_none(){
+            log(format!("Monitor | display notifications {} | foreground notifications {} | exit signals {}/{}",
+                events.hwnd!=0,events.hook!=0,processes.signals.len(),processes.ids.len()));
+        }
+        let game=!processes.ids.is_empty();
+        let focused=processes.ids.contains(&fg);
+        if listener.is_none(){
+            if game || start.elapsed()>=Duration::from_secs(10){break}
+        }else if game {missing=None}
+        else if missing.get_or_insert_with(Instant::now).elapsed()>=Duration::from_secs(4){break}
+
+        if changed || focus_changed {burst_until=Instant::now()+Duration::from_secs(1);}
+        let fast=listener.is_none() || events.hwnd==0 || mismatch>0 || Instant::now()<burst_until;
+        let due=last_check.is_none_or(|t:Instant|t.elapsed()>=Duration::from_secs(2));
+        if fast || due || refreshed {
+            let t=Instant::now();
+            guard(display.disabled(),"Display route or device changed")?;
+            profile.panel.add(t);
+            let t=Instant::now();
+            let current=win::current()?;
+            profile.mode.add(t);
+            last_check=Some(Instant::now());
+            if last!=Some((current,focused)){
+                log(format!("+{:.1}s mode {current:?} | VALORANT focused: {focused}",start.elapsed().as_secs_f32()));
+                last=Some((current,focused));
+            }
+            mismatch=mismatch_count(mismatch,focused,start.elapsed(),current);
+            guard(mismatch<4,"Persistent foreground mismatch. Restoring without forcing another mode.")?;
+        }
+        if report.elapsed()>=Duration::from_secs(30){
+            usage.report("Active",true);
+            profile.report();
+            report=Instant::now();
+        }
+        pause(250);
+    }
+    usage.report("Active",true);
+    profile.report();
+    Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn foreground_grace_and_reset(){
+        let grace=Duration::from_secs(29);
+        let active=Duration::from_secs(31);
+        assert_eq!(mismatch_count(2,true,grace,BASE),0);
+        assert_eq!(mismatch_count(3,false,active,BASE),0);
+        assert_eq!(mismatch_count(3,true,active,TARGET),0);
+        assert_eq!(mismatch_count(3,true,active,BASE),4);
+    }
+    #[test] fn exit_signal(){
+        let mut child=std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list").stdout(std::process::Stdio::null()).spawn().unwrap();
+        let signal=ExitSignal::open(child.id()).unwrap();
+        child.wait().unwrap();
+        assert!(signal.ended());
+    }
+    #[test] fn notification_lifecycle(){
+        for _ in 0..2{
+            let source=Notifications::new();
+            assert_ne!(source.hwnd,0);
+            unsafe{window_proc(source.hwnd,DISPLAY_CHANGE,0,0);}
+            assert!(source.events().0);
+        }
+    }
+}
