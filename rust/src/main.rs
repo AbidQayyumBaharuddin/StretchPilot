@@ -190,6 +190,20 @@ mod tests{
             assert!(win::panel_id(bad).is_err());
         }
     }
-    #[test] fn guard_blocks(){assert!(guard(false,"stop").is_err());}
+    #[test] fn process_enumeration(){
+        // No device edits in any CI test.
+        match win::game() {
+            Ok(state) => assert_eq!(state, (false,false)),
+            Err(e) => assert_eq!(e,"No interactive session"),
+        }
+    }
+    #[test] fn invalid_modes_are_rejected(){
+        assert!(win::change([0,0,0,0],true).is_err());
+    }
+    #[test] fn cancelled_session_does_not_apply(){
+        let mut ran=false;
+        let result=guard(false,"stop").map(|_|ran=true);
+        assert!(result.is_err() && !ran);
+    }
     #[test] fn deadline(){assert!(wait_for(||false,0,false).is_err());}
 }

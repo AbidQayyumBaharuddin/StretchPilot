@@ -23,7 +23,7 @@ struct DevMode {
     device: [u16; 32],
     spec: u16, driver: u16, size: u16, extra: u16,
     fields: u32,
-    settings: [u32; 25],
+    settings: [u32; 23],
     depth: u32, width: u32, height: u32, flags: u32, hz: u32,
     tail: [u32; 8],
 }
@@ -36,6 +36,9 @@ struct Process {
 
 const _: () = {
     assert!(size_of::<DevMode>() == 220);
+    assert!(std::mem::offset_of!(DevMode, depth) == 168);
+    assert!(std::mem::offset_of!(DevMode, hz) == 184);
+    assert!(std::mem::offset_of!(Process, name) == 44);
     assert!(size_of::<Name>() == 420);
     assert!(size_of::<Path>() == 72);
     assert!(size_of::<Process>() == 568);
