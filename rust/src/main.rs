@@ -171,7 +171,7 @@ fn run()->Result<()>{
     log(format!("\nStretchPilot Rust 2.0.0-alpha.1 | {:?}",std::time::SystemTime::now()));
     guard(!journal().try_exists().map_err(|e|e.to_string())?,"Recovery pending. Use 1.3.0 Stop and restore first.")?;
     match ask("1   Check panel and benchmark (no display changes)\n2   Preview 2320x1600 for 10 seconds\n3   Watch one VALORANT launch\nEnter a number or press Enter to exit:").as_str(){
-        "1"=>{for _ in 0..5{Display::preflight()?} log("Checks passed. No display changes.");Ok(())},
+        "1"=>{for _ in 0..5{Display::preflight()?;} log("Checks passed. No display changes.");Ok(())},
         "2"=>execute(false),
         "3"=>execute(true),
         _=>Ok(())
