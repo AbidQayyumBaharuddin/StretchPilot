@@ -1,7 +1,7 @@
 name: Rust alpha for Windows x64
 on:
   push:
-    branches: [rust-alpha1]
+    branches: [rust-alpha2]
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
       - working-directory: rust
         shell: pwsh
         run: |
-          cargo test
+          cargo test -- --test-threads=1
           if ($LASTEXITCODE) { throw 'Tests failed' }
           cargo build --release
           if ($LASTEXITCODE) { throw 'Build failed' }
@@ -26,7 +26,7 @@ jobs:
           Get-FileHash StretchPilot-Alpha.exe | ForEach-Object { "$($_.Hash)  StretchPilot-Alpha.exe" } | Set-Content SHA256.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-2.0.0-alpha.1-win64
+          name: StretchPilot-2.0.0-alpha.2-win64
           path: |
             rust/StretchPilot-Alpha.exe
             rust/SHA256.txt

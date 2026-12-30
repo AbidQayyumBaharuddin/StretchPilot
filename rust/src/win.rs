@@ -216,3 +216,16 @@ pub fn arm()->Result<()>{
     }
     Ok(())
 }
+
+pub fn recovery_lock()->Result<()>{
+    #[link(name="kernel32")]
+    extern "system" { fn WaitForSingleObject(handle:isize,timeout:u32)->u32; }
+    unsafe{
+        if IsUserAnAdmin()==0{return Err("Administrator required".into())}
+        let lock=CreateMutexW(0,0,wide(r"Local\ValorantStretchV2").as_ptr());
+        if lock==0 || !matches!(WaitForSingleObject(lock,8000),0|128){
+            return Err("Recovery guard could not acquire lock".into())
+        }
+    }
+    Ok(())
+}

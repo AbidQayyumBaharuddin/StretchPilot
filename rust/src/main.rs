@@ -1,4 +1,6 @@
 mod win;
+mod service;
+mod recovery;
 use std::{fs::{self, OpenOptions},io::{self, Write},path::PathBuf,sync::atomic::Ordering,thread::sleep,time::{Duration,Instant}};
 type Result<T>=std::result::Result<T,String>;
 type Mode=[u32;4];
@@ -8,9 +10,10 @@ fn pause(ms:u64){sleep(Duration::from_millis(ms))}
 fn root()->PathBuf{PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("Windows user profile required")).join("StretchPilot")}
 fn journal()->PathBuf{root().join("recovery.json")}
 fn log(message:impl AsRef<str>){
-    let _=writeln!(io::stdout(),"{}",message.as_ref());
-    if let Ok(mut file)=OpenOptions::new().create(true).append(true).open(root().join("alpha1.log")){
-        let _=writeln!(file,"{}",message.as_ref());
+    let message=format!("{}  {}",service::clock(),message.as_ref());
+    let _=writeln!(io::stdout(),"{message}");
+    if let Ok(mut file)=OpenOptions::new().create(true).append(true).open(root().join("alpha2.log")){
+        let _=writeln!(file,"{message}");
     }
 }
 fn ask(label:&str)->String{
@@ -32,7 +35,7 @@ fn wait_for(mut test:impl FnMut()->bool,ms:u64,interruptible:bool)->Result<()>{
         pause(60);
     }
 }
-struct Display {path:win::Path,id:String}
+struct Display {path:win::Path,id:String,brightness:u8}
 impl Display {
     fn verify(&self)->Result<()>{
         let now=win::route()?;
@@ -42,7 +45,7 @@ impl Display {
         let start=Instant::now();
         let path=win::route()?;
         let id=path.panel()?;
-        let display=Self{path,id};
+        let display=Self{path,id,brightness:0};
         display.verify()?;
         let desktop=win::current()?;
         guard(desktop==BASE,&format!("Expected {BASE:?}, got {desktop:?}. No changes made."))?;
@@ -55,15 +58,16 @@ impl Display {
     fn disabled(&self)->bool{
         win::route().is_ok_and(|r|r.same(&self.path)) && win::problem(&self.id)==Ok(22)
     }
-    fn save(&self)->Result<()>{
-        let text=format!(r#"{{"monitorId":"{}","mode":[2560,1600,165,32],"disableMonitor":true,"brightness":null,"version":51}}"#,self.id.replace('\\',"\\\\"));
-        let mut file=OpenOptions::new().write(true).create_new(true).open(journal()).map_err(|e|format!("Cannot create recovery journal: {e}"))?;
-        file.write_all(text.as_bytes()).and_then(|_|file.sync_all()).map_err(|e|format!("Could not flush journal: {e}"))
-    }
     fn apply(&self,watch:bool)->Result<()>{
         check_stop()?;
         self.verify()?;
         guard(win::current()?==BASE && win::game()?.0==watch,"Desktop or game changed")?;
+        let t=Instant::now();
+        service::set(&self.id,100)?;
+        log(format!("Brightness verified 100% in {:?}",t.elapsed()));
+        check_stop()?;
+        self.verify()?;
+        guard(win::current()?==BASE && win::game()?.0==watch,"Game or display changed during brightness adjustment")?;
         let t=Instant::now();
         win::toggle(&self.id,false)?;
         wait_for(||self.disabled(),2200,true)?;
@@ -81,6 +85,11 @@ impl Display {
         wait_for(||self.verify().is_ok(),4000,false)?;
         if win::current()?!=BASE {win::change(BASE,false)?}
         wait_for(||self.verify().is_ok() && win::current()==Ok(BASE),2000,false)?;
+        let t=Instant::now();
+        service::set(&self.id,self.brightness)?;
+        log(format!("Brightness restored and verified {}% in {:?}",self.brightness,t.elapsed()));
+        self.verify()?;
+        guard(win::current()?==BASE,"Desktop changed during recovery")?;
         fs::remove_file(journal()).map_err(|e|format!("Desktop restored but journal retained: {e}"))?;
         Ok(())
     }
@@ -110,6 +119,7 @@ impl Drop for Recovery<'_>{
 }
 fn monitor(display:&Display,watch:bool)->Result<()>{
     let start=Instant::now();
+    let mut usage=service::Usage::start();
     let mut missing=None;
     let mut mismatch=0;
     let mut last=None;
@@ -130,6 +140,7 @@ fn monitor(display:&Display,watch:bool)->Result<()>{
             if foreground && start.elapsed().as_secs()>=30 && current!=TARGET {mismatch+=1}else{mismatch=0}
             guard(mismatch<4,"Persistent foreground mismatch. Restoring without forcing another mode.")?;
         }
+        usage.report("Active",false);
         pause(250);
     }
 }
@@ -138,48 +149,72 @@ fn execute(watch:bool)->Result<()>{
     guard(!win::game()?.0,"Close VALORANT before starting")?;
     Display::preflight()?;
     let confirm=if watch {"PLAY"}else{"TEST"};
-    guard(ask(&format!("This temporarily disables the monitor entry and changes resolution. Ctrl+Alt+F10 stops. Type {confirm} to proceed."))==confirm,"Cancelled")?;
+    guard(ask(&format!("This sets brightness to 100%, temporarily disables the monitor entry and changes resolution. Ctrl+Alt+F10 stops. Type {confirm} to proceed."))==confirm,"Cancelled")?;
     check_stop()?;
     guard(!win::game()?.0,"Close VALORANT and try again")?;
-    if watch {
-        log("Ready. Press Play in Riot Client within five minutes. Ctrl+Alt+F10 stops.");
-        let waiting=Instant::now();
-        while !win::game()?.0 {
-            check_stop()?;
-            guard(waiting.elapsed().as_secs()<300,"Launch timeout")?;
-            pause(150);
-        }
+    if !watch {
+        log("Starting 10-second preview. Do not launch VALORANT.");
+        return session(false)
+    }
+    let listener=service::Listener::start()?;
+    loop{
+        check_stop()?;
+        listener.wait()?;
         log("VALORANT detected");
-    }else{log("Starting 10-second preview. Do not launch VALORANT.")}
+        session(true)?;
+        check_stop()?;
+    }
+}
+fn session(watch:bool)->Result<()>{
     let start=Instant::now();
-    let display=Display::preflight()?;
+    let mut display=Display::preflight()?;
     let t=Instant::now();
-    display.save()?;
+    display.brightness=service::brightness(&display.id)?;
+    log(format!("Original brightness {}% captured in {:?}",display.brightness,t.elapsed()));
+    check_stop()?;
+    let t=Instant::now();
+    recovery::Snapshot::new(display.id.clone(),display.brightness).save()?;
     let mut recovery=Recovery(&display,true);
     win::ACTIVE.store(true,Ordering::SeqCst);
     log(format!("Recovery journal {:?}",t.elapsed()));
+    let t=Instant::now();
+    let watchdog=recovery::Watchdog::start()?;
+    log(format!("Recovery guard armed in {:?}",t.elapsed()));
     let result=display.apply(watch).and_then(|_|{
         log(format!("Preparation total {:?}",start.elapsed()));
         monitor(&display,watch)
     });
     log("Restoring original display...");
-    recovery.finish()?;
+    let restored=recovery.finish();
+    watchdog.done();
+    restored?;
     result
 }
 fn run()->Result<()>{
     fs::create_dir_all(root()).map_err(|e|e.to_string())?;
-    log(format!("\nStretchPilot Rust 2.0.0-alpha.1 | {:?}",std::time::SystemTime::now()));
-    guard(!journal().try_exists().map_err(|e|e.to_string())?,"Recovery pending. Use 1.3.0 Stop and restore first.")?;
-    match ask("1   Check panel and benchmark (no display changes)\n2   Preview 2320x1600 for 10 seconds\n3   Watch one VALORANT launch\nEnter a number or press Enter to exit:").as_str(){
-        "1"=>{for _ in 0..5{Display::preflight()?;} log("Checks passed. No display changes.");Ok(())},
+    log("StretchPilot Rust 2.0.0-alpha.2");
+    if journal().try_exists().map_err(|e|e.to_string())? {return recovery::manual()}
+    match ask("1   Benchmark and read brightness (no display changes)\n2   Preview stretch and brightness for 10 seconds\n3   Watch repeated VALORANT launches\nEnter a number or press Enter to exit:").as_str(){
+        "1"=>{
+            for _ in 0..5{Display::preflight()?;}
+            let t=Instant::now();
+            let level=service::brightness(&win::route()?.panel()?)?;
+            log(format!("Brightness read {level}% in {:?}",t.elapsed()));
+            log("Checks passed. No display changes.");
+            Ok(())
+        },
         "2"=>execute(false),
         "3"=>execute(true),
         _=>Ok(())
     }
 }
 fn main(){
+    if std::env::args().nth(1).as_deref()==Some("--recovery-guard"){
+        if let Err(e)=recovery::child(){log(format!("Recovery guard stopped: {e}"))}
+        return
+    }
     if let Err(e)=run(){log(format!("Stopped: {e}"))}
-    ask("Log: %LOCALAPPDATA%\\StretchPilot\\alpha1.log | Press Enter to exit.");
+    ask("Log: %LOCALAPPDATA%\\StretchPilot\\alpha2.log | Press Enter to exit.");
 }
 #[cfg(test)]
 mod tests{
