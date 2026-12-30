@@ -1,0 +1,215 @@
+// Windows x64 ABI. The only mutable device operations take a verified DISPLAY ID.
+use super::{Mode, Result};
+use std::{mem::{size_of, zeroed}, ptr::{null, null_mut}, sync::atomic::{AtomicBool, Ordering}};
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Path {
+    source: [u32; 5],
+    target: [u32; 12],
+    flags: u32,
+}
+
+#[repr(C)]
+struct Name {
+    header: [u32; 5],
+    details: [u32; 4],
+    label: [u16; 64],
+    path: [u16; 128],
+}
+
+#[repr(C)]
+struct DevMode {
+    device: [u16; 32],
+    spec: u16, driver: u16, size: u16, extra: u16,
+    fields: u32,
+    settings: [u32; 25],
+    depth: u32, width: u32, height: u32, flags: u32, hz: u32,
+    tail: [u32; 8],
+}
+
+#[repr(C)]
+struct Process {
+    size: u32, usage: u32, pid: u32, heap: usize,
+    rest: [u32; 5], name: [u16; 260],
+}
+
+const _: () = {
+    assert!(size_of::<DevMode>() == 220);
+    assert!(size_of::<Name>() == 420);
+    assert!(size_of::<Path>() == 72);
+    assert!(size_of::<Process>() == 568);
+};
+
+#[link(name="user32")]
+extern "system" {
+    fn GetDisplayConfigBufferSizes(flags:u32, paths:*mut u32, modes:*mut u32)->i32;
+    fn QueryDisplayConfig(flags:u32, n:*mut u32, paths:*mut Path, m:*mut u32, modes:*mut [u64;8], topology:*mut u32)->i32;
+    fn DisplayConfigGetDeviceInfo(name:*mut Name)->i32;
+    fn EnumDisplaySettingsW(device:*const u16, idx:u32, mode:*mut DevMode)->i32;
+    fn ChangeDisplaySettingsExW(device:*const u16, mode:*mut DevMode, hwnd:isize, flags:u32, param:isize)->i32;
+    fn RegisterHotKey(hwnd:isize,id:i32,modifiers:u32,vk:u32)->i32;
+    fn PeekMessageW(msg:*mut [u64;6],hwnd:isize,min:u32,max:u32,remove:u32)->i32;
+    fn GetForegroundWindow()->isize;
+    fn GetWindowThreadProcessId(hwnd:isize,pid:*mut u32)->u32;
+}
+#[link(name="cfgmgr32")]
+extern "system" {
+    fn CM_Locate_DevNodeW(node:*mut u32,id:*mut u16,flags:u32)->u32;
+    fn CM_Get_DevNode_Status(status:*mut u32,problem:*mut u32,node:u32,flags:u32)->u32;
+    fn CM_Disable_DevNode(node:u32,flags:u32)->u32;
+    fn CM_Enable_DevNode(node:u32,flags:u32)->u32;
+}
+#[link(name="kernel32")]
+extern "system" {
+    fn CreateMutexW(attributes:isize,owned:i32,name:*const u16)->isize;
+    fn GetLastError()->u32;
+    fn CreateToolhelp32Snapshot(flags:u32,id:u32)->isize;
+    fn Process32FirstW(snapshot:isize,p:*mut Process)->i32;
+    fn Process32NextW(snapshot:isize,p:*mut Process)->i32;
+    fn ProcessIdToSessionId(pid:u32,session:*mut u32)->i32;
+    fn CloseHandle(handle:isize)->i32;
+    fn SetConsoleCtrlHandler(handler:extern "system" fn(u32)->i32,add:i32)->i32;
+}
+#[link(name="shell32")]
+extern "system" { fn IsUserAnAdmin()->i32; }
+
+fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
+fn read(s:&[u16])->String{
+    String::from_utf16_lossy(&s[..s.iter().position(|x|*x==0).unwrap_or(s.len())])
+}
+fn check(code:i64, op:&str)->Result<()>{
+    if code==0 {Ok(())} else {Err(format!("{op} failed ({code})"))}
+}
+
+pub fn route()->Result<Path>{
+    let (mut n,mut m)=(0,0);
+    unsafe {
+        check(GetDisplayConfigBufferSizes(2,&mut n,&mut m) as i64,"Display count")?;
+        if !(1..=64).contains(&n) || !(1..=256).contains(&m){return Err("Unexpected topology".into())}
+        let mut paths=vec![Path::default();n as usize];
+        let mut modes=vec![[0u64;8];m as usize];
+        check(QueryDisplayConfig(2,&mut n,paths.as_mut_ptr(),&mut m,modes.as_mut_ptr(),null_mut()) as i64,"Display route")?;
+        if n!=1 {return Err("Use only the laptop screen".into())}
+        Ok(paths[0])
+    }
+}
+impl Path {
+    pub fn same(&self,other:&Self)->bool{
+        self.source[..3]==other.source[..3] && self.target[..3]==other.target[..3]
+    }
+    pub fn panel(&self)->Result<String>{
+        if !matches!(self.target[4],6|11|0x80000000){return Err("No internal panel".into())}
+        let mut name:Name=unsafe{zeroed()};
+        name.header=[2,size_of::<Name>() as u32,self.target[0],self.target[1],self.target[2]];
+        check(unsafe{DisplayConfigGetDeviceInfo(&mut name)} as i64,"Panel identity")?;
+        panel_id(&read(&name.path))
+    }
+}
+pub fn panel_id(path:&str)->Result<String>{
+    let path=path.to_ascii_uppercase();
+    let parts:Vec<_>=path.split('#').collect();
+    if parts.len()!=4 || parts[0]!=r"\\?\DISPLAY" || !parts[3].starts_with('{')
+        || parts[1..3].iter().any(|s|s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b"&_-".contains(&b))){
+        return Err("Unrecognized display interface".into())
+    }
+    Ok(format!(r"DISPLAY\{}\{}",parts[1],parts[2]))
+}
+fn node(id:&str)->Result<u32>{
+    let mut dev=0;
+    check(unsafe{CM_Locate_DevNodeW(&mut dev,wide(id).as_mut_ptr(),0)} as i64,"Locate panel")?;
+    Ok(dev)
+}
+pub fn problem(id:&str)->Result<u32>{
+    let (mut flags,mut code)=(0,0);
+    check(unsafe{CM_Get_DevNode_Status(&mut flags,&mut code,node(id)?,0)} as i64,"Panel status")?;
+    Ok(if flags & 0x400!=0 {code} else {0})
+}
+pub fn toggle(id:&str,enable:bool)->Result<()>{
+    let dev=node(id)?;
+    if problem(id)?!=if enable {22}else{0}{return Err("Panel state changed".into())}
+    // CM_DISABLE_UI_NOT_OK only. Never persist a disable across reboot.
+    let code=unsafe{if enable{CM_Enable_DevNode(dev,0)}else{CM_Disable_DevNode(dev,1)}};
+    check(code as i64,"Panel transition")
+}
+fn mode(index:u32)->Option<DevMode>{
+    let mut dm:DevMode=unsafe{zeroed()};
+    dm.size=size_of::<DevMode>() as u16;
+    (unsafe{EnumDisplaySettingsW(null(),index,&mut dm)}!=0).then_some(dm)
+}
+impl DevMode {
+    fn value(&self)->Mode{[self.width,self.height,self.hz,self.depth]}
+}
+pub fn current()->Result<Mode>{
+    mode(u32::MAX).map(|dm| dm.value()).ok_or_else(||"Cannot read desktop".into())
+}
+pub fn change(wanted:Mode,test:bool)->Result<()>{
+    for i in 0..4096 {
+        let Some(mut dm)=mode(i) else {break};
+        if dm.value()!=wanted {continue}
+        dm.fields=0x5c0000;
+        if unsafe{ChangeDisplaySettingsExW(null(),&mut dm,0,2,0)}!=0 {continue}
+        if test {return Ok(())}
+        return check(unsafe{ChangeDisplaySettingsExW(null(),&mut dm,0,0,0)} as i64,"Change mode")
+    }
+    Err(format!("Mode unavailable: {wanted:?}"))
+}
+pub fn game()->Result<(bool,bool)>{
+    unsafe {
+        let mut session=0;
+        if ProcessIdToSessionId(std::process::id(),&mut session)==0 || session==0{return Err("No interactive session".into())}
+        let snapshot=CreateToolhelp32Snapshot(2,0);
+        if snapshot == -1 {return Err("Cannot list processes".into())}
+        let mut p:Process=zeroed();
+        p.size=size_of::<Process>() as u32;
+        let mut fg=0;
+        GetWindowThreadProcessId(GetForegroundWindow(),&mut fg);
+        let mut ok=Process32FirstW(snapshot,&mut p);
+        let mut found=(false,false);
+        while ok!=0 {
+            if p.name[0]==86 || p.name[0]==118 {
+                let name=read(&p.name);
+                if name.eq_ignore_ascii_case("VALORANT.exe") || name.eq_ignore_ascii_case("VALORANT-Win64-Shipping.exe"){
+                    let mut other=0;
+                    if ProcessIdToSessionId(p.pid,&mut other)!=0 && other==session{
+                        found.0=true;
+                        found.1 |= fg==p.pid;
+                    }
+                }
+            }
+            ok=Process32NextW(snapshot,&mut p);
+        }
+        let end=GetLastError();
+        CloseHandle(snapshot);
+        if end!=18 {return Err(format!("Process enumeration failed ({end})"))}
+        Ok(found)
+    }
+}
+static STOP:AtomicBool=AtomicBool::new(false);
+pub static ACTIVE:AtomicBool=AtomicBool::new(false);
+extern "system" fn interrupt(event:u32)->i32{
+    STOP.store(true,Ordering::SeqCst);
+    if event>=2 {
+        for _ in 0..90 {
+            if !ACTIVE.load(Ordering::SeqCst){break}
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    1
+}
+pub fn stopped()->bool{
+    let mut msg=[0u64;6];
+    STOP.load(Ordering::SeqCst) || unsafe{PeekMessageW(&mut msg,0,0x312,0x312,1)}!=0
+}
+pub fn arm()->Result<()>{
+    unsafe{
+        if IsUserAnAdmin()==0{return Err("Restart as administrator for live tests".into())}
+        // Held to process exit, using the stable engine's own exclusion name.
+        let lock=CreateMutexW(0,1,wide(r"Local\ValorantStretchV2").as_ptr());
+        if lock==0 || GetLastError()==183{return Err("Stop and exit the stable watcher or other alpha first".into())}
+        if RegisterHotKey(0,41,0x4003,0x79)==0 || SetConsoleCtrlHandler(interrupt,1)==0{
+            return Err("Could not arm Ctrl+Alt+F10 and console stop".into())
+        }
+    }
+    Ok(())
+}

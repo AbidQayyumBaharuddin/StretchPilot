@@ -1,0 +1,34 @@
+name: Rust alpha for Windows x64
+on:
+  push:
+    branches: [rust-alpha1]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - working-directory: rust
+        shell: pwsh
+        run: |
+          cargo test
+          if ($LASTEXITCODE) { throw 'Tests failed' }
+          cargo build --release
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          Copy-Item target/release/stretchpilot-alpha.exe StretchPilot-Alpha.exe
+          Copy-Item ../LICENSE .
+          $env:LOCALAPPDATA = $env:RUNNER_TEMP
+          $out = @('1','') | ./StretchPilot-Alpha.exe
+          if ($LASTEXITCODE -or ($out -join ' ') -notmatch 'Stopped:|Checks passed') { throw 'Read-only launch failed' }
+          Get-FileHash StretchPilot-Alpha.exe | ForEach-Object { "$($_.Hash)  StretchPilot-Alpha.exe" } | Set-Content SHA256.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StretchPilot-2.0.0-alpha.1-win64
+          path: |
+            rust/StretchPilot-Alpha.exe
+            rust/SHA256.txt
+            rust/LICENSE
+            rust/README.md
