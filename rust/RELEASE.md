@@ -5,10 +5,12 @@ StretchPilot 2.0 is a rewrite as a small native Windows app. It detects VALORANT
 ## Changes since Beta 1
 
 - Dragging the brightness slider no longer makes the other buttons flash white. It also uses about a third of the processor time it did.
+- After a game that ran for at least 30 seconds, the display is restored about 2 seconds after it closes instead of about 5. Right after a launch the longer wait stays, in case the game is still starting.
+- Less background work while you play. In a one-minute test with a stand-in program, processor use fell from about 0.2% to 0.1% of one core or less.
 
 ## What has been tested
 
-- Automated tests, and a live test of Beta 1 on one laptop with a stand-in program in place of the game. That covered previews, repeated launches, stopping, quitting and a forced crash. The display was restored every time.
+- Automated tests, and live tests on one laptop with a stand-in program in place of the game. That covered previews, repeated launches, stopping, quitting and a forced crash. The display was restored every time.
 - Not tested: VALORANT itself, locking the PC or signing out during a game, and starting at sign-in.
 
 ## Requirements

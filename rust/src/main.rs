@@ -51,7 +51,7 @@ fn wait_for(mut test:impl FnMut()->bool,ms:u64,interruptible:bool)->Result<()>{
         if interruptible {check_stop()?}
         if test(){return Ok(())}
         if t.elapsed()>=Duration::from_millis(ms){return Err("Display verification timed out".into())}
-        pause(60);
+        pause(20);
     }
 }
 include!("session.rs");

@@ -1,6 +1,6 @@
 # StretchPilot 2.0.0-beta.2
 
-Portable Windows x64 test build for VALORANT. The desktop baseline is one internal panel at **2560 × 1600, 165 Hz, 32-bit colour**. Keep version 1.3.0 available for recovery. **Beta 1 passed an automated display test on the reference laptop with a stand-in program. Beta 2 only changes how the dashboard is drawn. Neither has been tested with VALORANT yet.** This beta has its own preferences and log. It shares the engine lock and recovery journal with earlier builds.
+Portable Windows x64 test build for VALORANT. The desktop baseline is one internal panel at **2560 × 1600, 165 Hz, 32-bit colour**. Keep version 1.3.0 available for recovery. **This build passed an automated display test on the reference laptop with a stand-in program. It has not yet been tested with VALORANT.** This beta has its own preferences and log. It shares the engine lock and recovery journal with earlier builds.
 
 ## First session
 
@@ -27,7 +27,7 @@ If Windows refuses display queries, for example while the PC is locked, monitori
 
 ## Performance and recovery
 
-Hiding the dashboard destroys its controls and fonts, keeping the tray host and any active engine. Compare 30-second readings with the dashboard open and hidden. Working set and CPU cover the main process only. A separate recovery guard and Windows WMI services are excluded. CPU is expressed relative to one logical core. Monitor timings measure elapsed time, including waits. During steady play, a missed notification can take about two seconds to detect.
+Hiding the dashboard destroys its controls and fonts, keeping the tray host and any active engine. Compare 30-second readings with the dashboard open and hidden. Working set and CPU cover the main process only. A separate recovery guard and Windows WMI services are excluded. CPU is expressed relative to one logical core. Monitor timings measure elapsed time, including waits. During steady play, a missed notification can take about two seconds to detect. Restoration begins about one second after the game closes, or four seconds if it closes within 30 seconds of starting.
 
 Use **Ctrl + Alt + F10** to request a stop. Keep both processes running during recovery. The helper attempts restoration if the main app unexpectedly exits. It cannot cover a system hang, power loss or termination of both processes. If recovery remains pending, close VALORANT, open **Recovery** and select **Recover saved session**. If necessary restart Windows and use 1.3.0 **Stop and restore**. Preserve recovery.json. Older journal formats require 1.3.0.
 
