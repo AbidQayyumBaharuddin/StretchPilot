@@ -15,16 +15,22 @@ jobs:
       - working-directory: rust
         shell: pwsh
         run: |
-          cargo test --locked -- --test-threads=1
-          if ($LASTEXITCODE) { throw 'Tests failed' }
+          # Shows the reason on the page of the run, which needs no sign-in to read.
+          trap { Write-Host "::error::$_"; break }
+          cargo test --locked -- --test-threads=1 | Tee-Object -Variable results
+          if ($LASTEXITCODE) { throw "Tests failed. $($results -match ' FAILED$|panicked at' -join ' ')" }
           cargo build --release --locked
           if ($LASTEXITCODE) { throw 'Build failed' }
           Copy-Item target/release/stretchpilot-alpha.exe StretchPilot-Beta.exe
           Copy-Item ../LICENSE .
           $env:LOCALAPPDATA = $env:RUNNER_TEMP
           foreach ($arg in '--self-test','--ui-test') {
-            $proc=Start-Process .\StretchPilot-Beta.exe -ArgumentList $arg -PassThru
-            if (!$proc.WaitForExit(30000) -or $proc.ExitCode -ne 0) { throw "Failed $arg with exit $($proc.ExitCode)" }
+            $start=[Diagnostics.ProcessStartInfo]::new("$PWD\StretchPilot-Beta.exe",$arg)
+            $start.UseShellExecute=$false
+            $start.RedirectStandardError=$true
+            $proc=[Diagnostics.Process]::Start($start)
+            if (!$proc.WaitForExit(30000)) { $proc.Kill(); $proc.WaitForExit() }
+            if ($proc.ExitCode -ne 0) { throw "Failed $arg with exit $($proc.ExitCode). $($proc.StandardError.ReadToEnd())" }
             Write-Host "Passed $arg"
           }
           # sample
@@ -52,6 +58,7 @@ jobs:
         working-directory: rust
         shell: pwsh
         run: |
+          trap { Write-Host "::error::$_"; break }
           $version=(Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
           New-Item -ItemType Directory installer/stage | Out-Null
           Copy-Item StretchPilot-Beta.exe installer/stage/StretchPilot.exe

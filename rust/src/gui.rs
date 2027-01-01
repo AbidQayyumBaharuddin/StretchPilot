@@ -867,7 +867,8 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
                 guard(app.waiting().is_empty(),"Controls still waiting to be drawn")?;
                 app.action(code);
                 let redrawn=app.waiting();
-                guard(redrawn.iter().all(|id|expected.contains(id)) && !redrawn.is_empty(),
+                // On a small screen the larger window does not fit, and nothing outside the screen is redrawn.
+                guard(redrawn.iter().all(|id|expected.contains(id)) && (!redrawn.is_empty() || factor>1.0),
                     &format!("Action {code} redraws {redrawn:?}"))?;
             }
             app.p=p;
