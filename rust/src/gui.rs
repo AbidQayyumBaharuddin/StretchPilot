@@ -124,6 +124,12 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
             SetTextColor(dc,color);SetBkColor(dc,BG);
             return GetClassLongPtrW(h,GCLP_HBRBACKGROUND) as isize
         }
+        // Windows clears a button before it is drawn. The default is light grey,
+        // which shows as a white flash on this background.
+        WM_CTLCOLORBTN=>{
+            SetDCBrushColor(w as isize,skin::base(GetDlgCtrlID(l) as u32));
+            return GetStockObject(DC_BRUSH)
+        }
         WM_COMMAND if w>>16==0=>post(w&65535),
         WM_CLOSE=>post(70),
         WM_SIZE if w==1=>post(70),
@@ -252,9 +258,7 @@ impl App{
         let pending=journal().exists();
         let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.icon,active:running,pending}));
         let previous=old.map(|s|s.page);
-        let m=preferences::PRESETS[self.p.preset].0;
-        let value=wide(&format!("{} × {}",m[0],m[1]));
-        SetWindowTextW(GetDlgItem(self.window,20),value.as_ptr());
+        self.resolution_text();
         for &c in &self.controls{
             let id=GetDlgCtrlID(c);
             let visible=match id{
@@ -281,6 +285,33 @@ impl App{
         }
         if self.page==2 && previous!=Some(2){self.refresh_log();}
         InvalidateRect(self.window,null(),0);
+    }
+    // Dragging the slider arrives here many times a second. Repaint only what a
+    // profile change can affect, because a full render redraws every button.
+    unsafe fn adjust(&mut self){
+        if self.window==0{return}
+        let Some(mut scene)=skin::SCENE.get() else{return self.render()};
+        let old=std::mem::replace(&mut scene.prefs,self.p);
+        skin::SCENE.set(Some(scene));
+        if old.preset!=self.p.preset{self.resolution_text();}
+        let (controls,areas)=skin::affected(old,self.p);
+        for id in controls{InvalidateRect(GetDlgItem(self.window,id),null(),0);}
+        self.repaint(&areas);
+    }
+    unsafe fn resolution_text(&self){
+        let m=preferences::PRESETS[self.p.preset].0;
+        SetWindowTextW(GetDlgItem(self.window,20),wide(&format!("{} × {}",m[0],m[1])).as_ptr());
+    }
+    unsafe fn repaint(&self,areas:&[[i32;4]]){
+        for [x,y,w,h] in areas{
+            let r=RECT{left:self.px(*x),top:self.px(*y),right:self.px(x+w),bottom:self.px(y+h)};
+            InvalidateRect(self.window,&r,0);
+        }
+    }
+    // Controls waiting to be redrawn, for the interface test.
+    unsafe fn waiting(&self)->Vec<i32>{
+        self.controls.iter().filter(|&&c|IsWindowVisible(c)!=0 && GetUpdateRect(c,std::ptr::null_mut(),0)!=0)
+            .map(|&c|GetDlgCtrlID(c)).collect()
     }
     unsafe fn resolutions(&self){
         let menu=CreatePopupMenu();
@@ -310,7 +341,12 @@ impl App{
         if busy() && matches!(id,20..=34|40..=50|100..=104|210..=300){return true}
         if matches!(id,22..=27|100..=104|210..=300){
             if (210..=300).contains(&id) && self.p.brightness==(id-200) as u8{return true}
-            *STATUS.lock().unwrap()="Profile changed. Check before starting.".into();
+            const CHANGED:&str="Profile changed. Check before starting.";
+            let mut status=STATUS.lock().unwrap();
+            if *status!=CHANGED{
+                *status=CHANGED.into();
+                self.repaint(&skin::STATUS_AREAS);
+            }
         }
         match id{
             10..=15=>{if self.page==id-10{return true}self.page=id-10;}
@@ -366,9 +402,7 @@ impl App{
             80=>{
                 self.tray=keep_icon(|op|self.notify(op));
                 if self.page==2 && self.window!=0{self.refresh_log();}
-                if self.window!=0{
-                    InvalidateRect(self.window,null(),0);
-                }
+                if self.window!=0{self.repaint(&skin::STATUS_AREAS);}
                 return true
             }
             81=>{if self.page==2 && self.window!=0{self.refresh_log()}return true}
@@ -381,7 +415,7 @@ impl App{
             85=>{self.open();}
             _=>return true
         }
-        self.render();
+        if matches!(id,22..=27|41..=44|100..=104|210..=300){self.adjust();}else{self.render();}
         true
     }
 }
@@ -436,6 +470,18 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
                 guard(app.controls.len()>=12 && !app.controls.contains(&0),"Missing dashboard control")?;
             }
             app.action(10);
+            // A slider step may only redraw the slider, or the other buttons flash.
+            for (code,expected) in [(260,vec![21]),(23,vec![21]),(24,vec![20,24,25,26,27])]{
+                RedrawWindow(app.window,null(),0,RDW_UPDATENOW|RDW_ALLCHILDREN);
+                guard(app.waiting().is_empty(),"Controls still waiting to be drawn")?;
+                app.action(code);
+                let redrawn=app.waiting();
+                guard(redrawn.iter().all(|id|expected.contains(id)) && !redrawn.is_empty(),
+                    &format!("Action {code} redraws {redrawn:?}"))?;
+            }
+            (app.p.brightness,app.p.preset)=(p.brightness,p.preset);
+            status("Standby   /   Start before pressing Play");
+            app.render();
             if factor==1.0 && std::env::var_os("CI").is_some(){skin::sample(app.window)?;}
             BUSY.store(true,Ordering::SeqCst);
             app.render();

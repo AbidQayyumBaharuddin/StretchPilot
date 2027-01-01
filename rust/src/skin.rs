@@ -19,6 +19,24 @@ pub struct Scene{
     pub active:bool,pub pending:bool,
 }
 thread_local! {pub static SCENE:Cell<Option<Scene>>=const{Cell::new(None)};}
+// Where the page shows the status text and the profile, in logical pixels.
+pub const STATUS_AREAS:[[i32;4];2]=[[231,416,242,69],[212,561,323,47]];
+const IN_GAME:[i32;4]=[231,309,248,33];
+const PERCENT:[i32;4]=[914,310,62,27];
+pub fn affected(old:Settings,new:Settings)->(Vec<i32>,Vec<[i32;4]>){
+    let (mut controls,mut areas)=(vec![],vec![]);
+    if old.preset!=new.preset{controls.extend([20,24,25,26,27]);areas.push(IN_GAME);}
+    if old.brightness!=new.brightness{controls.push(21);areas.push(PERCENT);}
+    let switches=|p:Settings|[p.login,p.detect,p.hidden,p.updates];
+    for (i,(a,b)) in switches(old).into_iter().zip(switches(new)).enumerate(){
+        if a!=b{controls.push(41+i as i32);}
+    }
+    (controls,areas)
+}
+// The page colour behind each button.
+pub fn base(id:u32)->u32{
+    match id{10..=15|70|74=>SIDE,31|33|35=>FOOT,34|62|63=>CARD,_=>BG}
+}
 struct Canvas{dc:HDC,s:Scene}
 impl Canvas{
     fn p(&self,n:i32)->i32{(n as f64*self.s.scale).round() as i32}
@@ -77,13 +95,14 @@ impl Canvas{
                 self.block(215,270,274,92,9,CARD);
                 self.line("In game",231,282,230,24,0,MUTED);
                 let m=PRESETS[p.preset].0;
-                self.line(&format!("{} × {}   /   {} Hz",m[0],m[1],m[2]),231,309,248,33,1,WHITE);
+                self.line(&format!("{} × {}   /   {} Hz",m[0],m[1],m[2]),IN_GAME[0],IN_GAME[1],IN_GAME[2],IN_GAME[3],1,WHITE);
                 self.block(215,374,274,120,9,CARD);
                 self.line("Latest event",231,385,230,24,0,MUTED);
-                self.para(&status,231,416,242,69,WHITE);
+                let [x,y,w,h]=STATUS_AREAS[0];
+                self.para(&status,x,y,w,h,WHITE);
                 self.line("Windows must support this resolution at 165 Hz.",514,266,465,25,0,MUTED);
                 self.line("Game brightness",514,310,258,27,1,WHITE);
-                self.line(&format!("{}%",p.brightness),914,310,62,27,1,GOLD);
+                self.line(&format!("{}%",p.brightness),PERCENT[0],PERCENT[1],PERCENT[2],PERCENT[3],1,GOLD);
                 self.para("Stretch temporarily disables the built-in monitor entry. The screen may blink. Your original brightness returns after you exit VALORANT.",514,397,455,70,MUTED);
             }
             1=>{
@@ -121,7 +140,8 @@ impl Canvas{
         }
         self.block(185,552,840,105,0,FOOT);
         self.block(185,552,840,1,0,LINE);
-        self.write(&status,self.rect(212,561,323,47),0,WHITE,DT_WORDBREAK);
+        let [x,y,w,h]=STATUS_AREAS[1];
+        self.para(&status,x,y,w,h,WHITE);
         self.line("Ctrl + Alt + F10 to stop",212,607,320,24,3,MUTED);
     }
     unsafe fn button(&self,item:&DRAWITEMSTRUCT){
@@ -136,7 +156,7 @@ impl Canvas{
         let active=nav && id==10+self.s.page as u32 ||
             (24..=27).contains(&id) && [25,26,25,27,24][self.s.prefs.preset]==id;
         let primary=matches!(id,33|34|50);
-        let base=match id{10..=15|70|74=>SIDE,31|33|35=>FOOT,34|62|63=>CARD,_=>BG};
+        let base=base(id);
         self.box_px(r,0,base,base);
         let fill=if disabled{0x1d1d1d}else if down && !nav{0x404040}else if primary{GOLD}else if active{0x292929}
             else if nav || id==74 || id==21{base}else if id==20{0x121212}else{0x232323};
@@ -173,26 +193,46 @@ impl Canvas{
         }
         if item.itemState&16!=0 && item.itemState&0x200==0{
             let mut focus=item.rcItem;
-            InflateRect(&mut focus,-3,-3);DrawFocusRect(item.hDC,&focus);
+            InflateRect(&mut focus,-3,-3);DrawFocusRect(self.dc,&focus);
         }
     }
 }
+// Compose off screen, then show the result in one step.
+unsafe fn buffered(out:HDC,r:&RECT,compose:impl FnOnce(HDC)){
+    let (w,h)=(r.right-r.left,r.bottom-r.top);
+    if w<=0 || h<=0{return}
+    let dc=CreateCompatibleDC(out);
+    let bmp=CreateCompatibleBitmap(out,w,h);
+    let old=SelectObject(dc,bmp);
+    SetViewportOrgEx(dc,-r.left,-r.top,std::ptr::null_mut());
+    compose(dc);
+    BitBlt(out,r.left,r.top,w,h,dc,r.left,r.top,SRCCOPY);
+    SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
+}
 pub unsafe fn draw(item:&DRAWITEMSTRUCT){
-    if let Some(s)=SCENE.get(){Canvas{dc:item.hDC,s}.button(item);}
+    if let Some(s)=SCENE.get(){buffered(item.hDC,&item.rcItem,|dc|Canvas{dc,s}.button(item));}
 }
 pub unsafe fn paint(h:HWND){
     let mut ps=zeroed();
     let out=BeginPaint(h,&mut ps);
-    if let Some(s)=SCENE.get(){
-        let mut r=zeroed();GetClientRect(h,&mut r);
-        let dc=CreateCompatibleDC(out);
-        let bmp=CreateCompatibleBitmap(out,r.right,r.bottom);
-        let old=SelectObject(dc,bmp);
-        Canvas{dc,s}.page();
-        BitBlt(out,0,0,r.right,r.bottom,dc,0,0,SRCCOPY);
-        SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
-    }
+    if let Some(s)=SCENE.get(){buffered(out,&ps.rcPaint,|dc|Canvas{dc,s}.page());}
     EndPaint(h,&ps);
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn a_profile_change_only_affects_what_shows_it(){
+        let p=Settings::default();
+        let with=|edit:fn(&mut Settings)|{let mut new=p;edit(&mut new);affected(p,new)};
+        assert_eq!(affected(p,p),(vec![],vec![]));
+        assert_eq!(with(|p|p.brightness=35),(vec![21],vec![PERCENT]));
+        assert_eq!(with(|p|p.preset=3),(vec![20,24,25,26,27],vec![IN_GAME]));
+        assert_eq!(with(|p|p.login=!p.login).0,[41]);
+        assert_eq!(with(|p|p.updates=!p.updates).0,[44]);
+    }
+    #[test] fn nothing_is_cleared_to_a_light_colour(){
+        for id in 0..1000{assert!(base(id).to_le_bytes().iter().all(|&c|c<0x20),"{id}");}
+    }
 }
 
 // CI runs this only on the default profile in a fresh temporary directory.

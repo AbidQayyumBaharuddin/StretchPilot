@@ -2,9 +2,13 @@
 
 StretchPilot 2.0 is a rewrite as a small native Windows app. It detects VALORANT, switches a laptop to a stretched resolution and restores the desktop when the game closes.
 
+## Changes since Beta 1
+
+- Dragging the brightness slider no longer makes the other buttons flash white. It also uses about a third of the processor time it did.
+
 ## What has been tested
 
-- Automated tests, and a live test of the same source code on one laptop with a stand-in program in place of the game. That covered previews, repeated launches, stopping, quitting and a forced crash. The display was restored every time.
+- Automated tests, and a live test of Beta 1 on one laptop with a stand-in program in place of the game. That covered previews, repeated launches, stopping, quitting and a forced crash. The display was restored every time.
 - Not tested: VALORANT itself, locking the PC or signing out during a game, and starting at sign-in.
 
 ## Requirements
