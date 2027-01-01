@@ -1,6 +1,6 @@
 # StretchPilot 2.0.0-beta.1
 
-Portable Windows x64 test build for VALORANT. The desktop baseline is one internal panel at **2560 × 1600, 165 Hz, 32-bit colour**. Keep version 1.3.0 available for recovery. **This build has passed automated tests but has not yet been tested with a real display or game.** This beta has its own preferences and log. It shares the engine lock and recovery journal with earlier builds.
+Portable Windows x64 test build for VALORANT. The desktop baseline is one internal panel at **2560 × 1600, 165 Hz, 32-bit colour**. Keep version 1.3.0 available for recovery. **This build passed an automated test on the reference laptop with a stand-in program. It has not yet been tested with VALORANT.** This beta has its own preferences and log. It shares the engine lock and recovery journal with earlier builds.
 
 ## First session
 

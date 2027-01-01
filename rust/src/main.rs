@@ -16,6 +16,11 @@ thread_local! {static PROFILE:std::cell::Cell<(Mode,u8)>=const{std::cell::Cell::
 fn target()->Mode{PROFILE.with(|p|p.get().0)}
 fn level()->u8{PROFILE.with(|p|p.get().1)}
 fn pause(ms:u64){sleep(Duration::from_millis(ms))}
+// Unit tests must never reach the user's settings, log or recovery record. This
+// folder is never created, so anything that slips through writes nothing.
+#[cfg(test)]
+fn root()->PathBuf{std::env::temp_dir().join("stretchpilot-unit-tests-must-not-write")}
+#[cfg(not(test))]
 fn root()->PathBuf{PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("Windows user profile required")).join("StretchPilot")}
 fn journal()->PathBuf{root().join("recovery.json")}
 fn log(message:impl AsRef<str>){
@@ -121,6 +126,12 @@ mod tests{
         let mut ran=false;
         let result=guard(false,"stop").map(|_|ran=true);
         assert!(result.is_err() && !ran);
+    }
+    #[test] fn tests_cannot_reach_user_data(){
+        let real=PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("StretchPilot");
+        assert!(!root().starts_with(&real) && !journal().starts_with(&real));
+        log("isolation check");
+        assert!(!root().exists());
     }
     #[test] fn log_size_is_bounded_and_recent_lines_survive(){
         let dir=std::env::temp_dir().join(format!("stretchpilot-test-{}-log",std::process::id()));
