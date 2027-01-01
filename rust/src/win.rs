@@ -95,6 +95,16 @@ pub fn route()->Result<Path>{
     })
 }
 pub fn blocked()->bool{matches!(query_route(),Err(RouteError::Blocked))}
+pub const ONLY_LAPTOP:&str="Use only the laptop screen";
+// Another screen is in use, beside the laptop screen or instead of it.
+pub fn other_screen()->bool{crowded(&query_route())}
+fn crowded(answer:&std::result::Result<Path,RouteError>)->bool{
+    match answer{
+        Err(RouteError::Topology(reason))=>*reason==ONLY_LAPTOP,
+        Ok(path)=>!path.internal(),
+        _=>false
+    }
+}
 fn query_error(code:i32,op:&str)->std::result::Result<(),RouteError>{
     if code==5{return Err(RouteError::Blocked)}
     check(code as i64,op).map_err(RouteError::Query)
@@ -107,7 +117,7 @@ pub fn query_route()->std::result::Result<Path,RouteError>{
         let mut paths=vec![Path::default();n as usize];
         let mut modes=vec![[0u64;8];m as usize];
         query_error(QueryDisplayConfig(2,&mut n,paths.as_mut_ptr(),&mut m,modes.as_mut_ptr(),null_mut()),"Display route")?;
-        if n!=1 {return Err(RouteError::Topology("Use only the laptop screen"))}
+        if n!=1 {return Err(RouteError::Topology(ONLY_LAPTOP))}
         Ok(paths[0])
     }
 }
@@ -115,12 +125,14 @@ impl Path {
     pub fn same(&self,other:&Self)->bool{
         self.source[..3]==other.source[..3] && self.target[..3]==other.target[..3]
     }
+    pub fn internal(&self)->bool{matches!(self.target[4],6|11|0x80000000)}
     pub fn panel(&self)->Result<String>{
-        if !matches!(self.target[4],6|11|0x80000000){return Err("No internal panel".into())}
+        if !self.internal(){return Err("No internal panel".into())}
         let mut name:Name=unsafe{zeroed()};
         name.header=[2,size_of::<Name>() as u32,self.target[0],self.target[1],self.target[2]];
         check(unsafe{DisplayConfigGetDeviceInfo(&mut name)} as i64,"Panel identity")?;
-        panel_id(&read(&name.path))
+        // Windows gives no usable name while the monitor is disabled.
+        panel_id(&read(&name.path)).map_err(|_|"Built-in monitor unavailable. Restart Windows and try again".into())
     }
 }
 pub fn panel_id(path:&str)->Result<String>{
@@ -154,22 +166,32 @@ fn mode(index:u32)->Option<DevMode>{
     dm.size=size_of::<DevMode>() as u16;
     (unsafe{EnumDisplaySettingsW(null(),index,&mut dm)}!=0).then_some(dm)
 }
+// Every mode Windows offers on the main display.
+pub fn modes()->Vec<Mode>{(0..4096).map_while(mode).map(|dm|dm.value()).collect()}
 impl DevMode {
     fn value(&self)->Mode{[self.width,self.height,self.hz,self.depth]}
 }
 pub fn current()->Result<Mode>{
     mode(u32::MAX).map(|dm| dm.value()).ok_or_else(||"Cannot read desktop".into())
 }
-pub fn change(wanted:Mode,test:bool)->Result<()>{
+// The mode Windows returns to when a full-screen program lets go of the screen.
+pub fn saved()->Result<Mode>{
+    mode(u32::MAX-1).map(|dm| dm.value()).ok_or_else(||"Cannot read the saved desktop".into())
+}
+pub fn change(wanted:Mode,test:bool)->Result<()>{commit(wanted,if test{None}else{Some(0)})}
+// Applies the mode and saves it as the desktop: CDS_UPDATEREGISTRY. Saving alone, with
+// CDS_NORESET, reported success in a live test but was not kept during a full-screen game.
+pub fn keep(wanted:Mode)->Result<()>{commit(wanted,Some(1))}
+fn commit(wanted:Mode,flags:Option<u32>)->Result<()>{
     for i in 0..4096 {
         let Some(mut dm)=mode(i) else {break};
         if dm.value()!=wanted {continue}
         dm.fields=0x5c0000;
         if unsafe{ChangeDisplaySettingsExW(null(),&mut dm,0,2,0)}!=0 {continue}
-        if test {return Ok(())}
-        return check(unsafe{ChangeDisplaySettingsExW(null(),&mut dm,0,0,0)} as i64,"Change mode")
+        let Some(flags)=flags else{return Ok(())};
+        return check(unsafe{ChangeDisplaySettingsExW(null(),&mut dm,0,flags,0)} as i64,"Change mode")
     }
-    Err(format!("Mode unavailable: {wanted:?}"))
+    Err(format!("Windows does not offer {} x {} at {} Hz on this screen. Choose another resolution. No changes made",wanted[0],wanted[1],wanted[2]))
 }
 pub fn game()->Result<(bool,bool)>{
     let ids=game_ids()?;
@@ -257,6 +279,16 @@ pub fn recovery_lock()->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn another_screen_is_told_apart_from_other_answers(){
+        let on=|kind|{let mut path=Path::default();path.target[4]=kind;Ok(path)};
+        // Embedded DisplayPort, LVDS and internal. Then HDMI, DisplayPort and wireless.
+        for kind in [11,6,0x80000000]{assert!(!crowded(&on(kind)));}
+        for kind in [5,10,15]{assert!(crowded(&on(kind)));}
+        assert!(crowded(&Err(RouteError::Topology(ONLY_LAPTOP))));
+        for other in [RouteError::Blocked,RouteError::Query("x".into()),RouteError::Topology("Unexpected topology")]{
+            assert!(!crowded(&Err(other)));
+        }
+    }
     #[test] fn only_access_denied_counts_as_blocked(){
         assert!(query_error(0,"x").is_ok());
         assert!(matches!(query_error(5,"x"),Err(RouteError::Blocked)));

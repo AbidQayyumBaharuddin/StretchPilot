@@ -88,7 +88,7 @@ fn plan(loaded:&Loaded,next:Settings,apply:bool,changed:bool,mut confirm:impl Fn
     }
     let (old,_)=loaded.initial();
     if next.detect && (!old.detect || old.preset!=next.preset || old.brightness!=next.brightness) &&
-        !confirm(&format!("Start detection automatically for {}? The monitor entry will be temporarily disabled when VALORANT opens.",next.summary())){
+        !confirm(&format!("Start detection automatically with {} The monitor entry will be temporarily disabled when VALORANT opens. Continue?",next.summary())){
         return Ok(Action::Cancel)
     }
     // Without readable settings nobody knows whether an old entry remains.

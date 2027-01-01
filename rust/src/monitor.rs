@@ -128,7 +128,7 @@ impl<S> Processes<S>{
 struct Cost{calls:u32,elapsed:Duration}
 impl Cost{
     fn add(&mut self,start:Instant){self.calls+=1;self.elapsed+=start.elapsed();}
-    fn summary(&self)->String{format!("{} calls/{:.2}ms",self.calls,self.elapsed.as_secs_f64()*1000.0)}
+    fn summary(&self)->String{format!("{} calls in {:.2}ms",self.calls,self.elapsed.as_secs_f64()*1000.0)}
 }
 #[derive(Default)]
 struct Profile{scans:Cost,panel:Cost,mode:Cost,focus:Cost}
@@ -141,15 +141,19 @@ impl Profile{
 }
 const STARTING:Duration=Duration::from_secs(30);
 fn mismatch_count(previous:u8,focused:bool,elapsed:Duration,mode:Mode)->u8{
-    if focused && elapsed>=STARTING && mode!=target() {previous.saturating_add(1)}else{0}
+    if focused && elapsed>=STARTING && !showing_target(mode) {previous.saturating_add(1)}else{0}
 }
 
 #[derive(Debug,PartialEq)]
 pub enum End{Complete,Mismatch}
 
 #[derive(Default)]
-struct Watch{mismatch:u8,last:Option<(Mode,bool)>,blocked:bool}
+struct Watch{mismatch:u8,last:Option<(Mode,bool)>,rate:Option<u32>,blocked:bool}
 impl Watch{
+    // Only while stretched, so a change made on the desktop is noticed on returning.
+    fn new_rate(&mut self,mode:Mode)->bool{
+        showing_target(mode) && self.rate.replace(mode[2]).unwrap_or(target()[2])!=mode[2]
+    }
     // True means a persistent mismatch. A refused query is not evidence of any
     // change, so nothing is decided until Windows answers again.
     fn check(&mut self,panel:Panel,mode:impl FnOnce()->Result<Mode>,focused:bool,elapsed:Duration)->Result<bool>{
@@ -161,6 +165,7 @@ impl Watch{
         if self.blocked{self.mismatch=0;return Ok(false)}
         let current=mode()?;
         if self.last!=Some((current,focused)){
+            if self.new_rate(current){log(format!("{RATE}{} Hz. The stretch stays on.",current[2]));}
             log(format!("+{:.1}s mode {current:?} | VALORANT focused: {focused}",elapsed.as_secs_f32()));
             self.last=Some((current,focused));
         }
@@ -227,7 +232,7 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
         let refreshed=processes.refresh(new_launch || (focus_changed && !processes.ids.contains(&fg)))?;
         if refreshed{profile.scans.add(t);}
         if std::mem::take(&mut first){
-            log(format!("Monitor | display notifications {} | foreground notifications {} | exit signals {}/{}",
+            log(format!("Monitor | display notifications {} | foreground notifications {} | exit signals {} of {}",
                 events.hwnd!=0,events.hook!=0,processes.signals.len(),processes.ids.len()));
         }
         let game=!processes.ids.is_empty();
@@ -390,6 +395,25 @@ mod tests{
             assert!(w.check(Panel::Changed,||panic!(),true,active).is_err());
         }
         assert_eq!(Watch::default().check(Panel::Disabled,||Err("mode".into()),true,active),Err("mode".into()));
+    }
+    #[test] fn a_lower_refresh_rate_does_not_end_the_stretch(){
+        let active=Duration::from_secs(60);
+        let battery=[target()[0],target()[1],60,32];
+        let mut w=Watch::default();
+        for mode in [target(),battery,battery,target()]{
+            for _ in 0..500{assert_eq!(w.check(Panel::Disabled,||Ok(mode),true,active),Ok(false));}
+        }
+        // Each new rate is reported once, also when it changed on the desktop.
+        let mut w=Watch::default();
+        let desktop=[2560,1600,60,32];
+        assert_eq!([target(),desktop,battery,battery,desktop,target()].map(|m|w.new_rate(m)),[false,false,true,false,false,true]);
+        // Any other resolution or colour depth still ends it, at any refresh rate.
+        for mode in [[2560,1600,60,32],[1920,1080,165,32],[target()[0],target()[1],165,16]]{
+            let mut w=Watch::default();
+            for expected in [false,false,false,true]{
+                assert_eq!(w.check(Panel::Disabled,||Ok(mode),true,active),Ok(expected),"{mode:?}");
+            }
+        }
     }
     #[test] fn foreground_grace_and_reset(){
         let grace=Duration::from_secs(29);

@@ -1,17 +1,23 @@
-**Not yet tested with VALORANT.** This is a test build. Use [version 1.3.0](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/tag/v1.3.0) if you want the stable app, and keep it available for recovery.
+**Not yet tested with VALORANT.** This is a test build. Use [version 1.3.0](https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/tag/v1.3.0) if you want the stable app.
 
 StretchPilot 2.0 is a rewrite as a small native Windows app. It detects VALORANT, switches a laptop to a stretched resolution and restores the desktop when the game closes.
 
-## Changes since Beta 1
+## Changes since Beta 2
 
-- Dragging the brightness slider no longer makes the other buttons flash white. It also uses about a third of the processor time it did.
-- After a game that ran for at least 30 seconds, the display is restored about 2 seconds after it closes instead of about 5. Right after a launch the longer wait stays, in case the game is still starting.
-- Less background work while you play. In a one-minute test with a stand-in program, processor use fell from about 0.2% to 0.1% of one core or less.
+- Unplugging the charger during a game no longer ends the stretch or leaves the desktop stretched afterwards. This happened when a tool such as G-Helper lowered the refresh rate on battery.
+- New resolution menu, grouped by ratio, with more resolutions. It lists only what Windows offers on your screen, and warns when a ratio is more stretched than VALORANT allows.
+- Cleaner texts and labels throughout the app. No more dotted rectangles around the control you used last, and a clearer button on the Recovery page.
+- The name in the sidebar opens this project on GitHub.
+- Recovery no longer depends on version 1.3.0. A session left unfinished by 1.3.0 on the same 2560 × 1600, 165 Hz desktop is restored too.
+- A saved session that cannot be used no longer blocks the app for good, for example when its file is damaged or it names a monitor that was replaced. StretchPilot first checks that your display is back to normal, then asks you, and keeps the file.
+- Connecting another screen during a session no longer leaves recovery pending. StretchPilot asks you to disconnect it, then finishes restoring.
+- Clearer messages when recovery needs a Windows restart.
 
 ## What has been tested
 
-- Automated tests, and live tests on one laptop with a stand-in program in place of the game. That covered previews, repeated launches, stopping, quitting and a forced crash. The display was restored every time.
-- Not tested: VALORANT itself, locking the PC or signing out during a game, and starting at sign-in.
+- Automated tests, and live tests on one laptop with a stand-in program in place of the game. That covered previews, repeated launches, stopping, quitting, and recovery after both the app and its recovery helper were ended while the screen was stretched. The display was restored every time.
+- Connecting another screen during a session has only been simulated.
+- Not tested: VALORANT itself, restarting Windows while stretched, locking the PC or signing out during a game, and starting at sign-in.
 
 ## Requirements
 

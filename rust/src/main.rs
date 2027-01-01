@@ -11,7 +11,11 @@ type Mode=[u32;4];
 const BASE:Mode=[2560,1600,165,32];
 const VERSION:&str=env!("CARGO_PKG_VERSION");
 // Short name for titles. A test keeps it in step with the version.
-const LABEL:&str="Beta 2";
+const LABEL:&str="Beta 4";
+// Logged by the session, and recognised by the dashboard to tell the user what to do.
+const OTHER_SCREEN:&str="Another screen is connected. Restoration continues after you disconnect it.";
+// The start of the line that reports a new refresh rate while stretched.
+const RATE:&str="The refresh rate is now ";
 thread_local! {static PROFILE:std::cell::Cell<(Mode,u8)>=const{std::cell::Cell::new(([2320,1600,165,32],100))};}
 fn target()->Mode{PROFILE.with(|p|p.get().0)}
 fn level()->u8{PROFILE.with(|p|p.get().1)}

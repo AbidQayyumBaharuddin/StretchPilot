@@ -3,10 +3,32 @@ use windows_sys::Win32::Networking::WinHttp::*;
 use std::{os::windows::ffi::OsStrExt,path::Path,ptr::{null,null_mut}};
 
 pub fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
-pub const PRESETS:[(Mode,&str);5]=[
+// Saved by position, so only add at the end. The menu sorts them itself.
+pub const PRESETS:[(Mode,&str);23]=[
     ([2320,1600,165,32],"1.45 : 1"),([2400,1600,165,32],"3 : 2"),
-    ([1740,1200,165,32],"1.45 : 1"),([1920,1440,165,32],"4 : 3"),([1920,1080,165,32],"16 : 9")
+    ([1740,1200,165,32],"1.45 : 1"),([1920,1440,165,32],"4 : 3"),([1920,1080,165,32],"16 : 9"),
+    ([1280,1024,165,32],"5 : 4"),
+    ([2048,1536,165,32],"4 : 3"),([1600,1200,165,32],"4 : 3"),([1440,1080,165,32],"4 : 3"),([1280,960,165,32],"4 : 3"),([1024,768,165,32],"4 : 3"),
+    ([1568,1080,165,32],"1.45 : 1"),
+    ([2160,1440,165,32],"3 : 2"),([1800,1200,165,32],"3 : 2"),
+    ([2560,1600,165,32],"16 : 10"),([1920,1200,165,32],"16 : 10"),([1680,1050,165,32],"16 : 10"),([1600,1000,165,32],"16 : 10"),([1440,900,165,32],"16 : 10"),([1280,800,165,32],"16 : 10"),
+    ([2560,1440,165,32],"16 : 9"),([1600,900,165,32],"16 : 9"),([1280,720,165,32],"16 : 9"),
 ];
+// Most stretched first.
+pub const RATIOS:[&str;6]=["5 : 4","4 : 3","1.45 : 1","3 : 2","16 : 10","16 : 9"];
+// VALORANT stretches up to 1.45 : 1. Narrower pictures get black bars.
+pub fn too_narrow(mode:Mode)->bool{mode[0]*100<mode[1]*145}
+pub const TOO_NARROW:&str="More stretch than VALORANT allows (1.45 : 1). Expect black bars.";
+// Positions in PRESETS that Windows offers, largest first.
+pub fn choices(ratio:&str,offered:&[Mode])->Vec<usize>{
+    let mut found:Vec<usize>=(0..PRESETS.len()).filter(|&i|PRESETS[i].1==ratio && offered.contains(&PRESETS[i].0)).collect();
+    found.sort_by_key(|&i|std::cmp::Reverse(PRESETS[i].0[0]*PRESETS[i].0[1]));
+    found
+}
+// The best one for a ratio button. Without any, the first, which the page marks as unavailable.
+pub fn best(ratio:&str,offered:&[Mode])->usize{
+    choices(ratio,offered).first().copied().or_else(||PRESETS.iter().position(|p|p.1==ratio)).unwrap_or(0)
+}
 // Far above the size of a real settings file.
 const LIMIT:usize=8192;
 #[derive(Clone,Copy,Debug,PartialEq,serde::Serialize,serde::Deserialize)]
@@ -86,7 +108,8 @@ impl Settings{
     pub fn apply(self){PROFILE.with(|p|p.set((PRESETS[self.preset].0,self.brightness)))}
     pub fn summary(self)->String{
         let (m,ratio)=PRESETS[self.preset];
-        format!("{} × {}    /    {}    /    {} Hz    /    {}% brightness",m[0],m[1],ratio,m[2],self.brightness)
+        let warning=if too_narrow(m){format!(" {TOO_NARROW}")}else{String::new()};
+        format!("{} × {} ({ratio}) at {} Hz with {}% brightness.{warning}",m[0],m[1],m[2],self.brightness)
     }
 }
 // The Run key value, or None to remove it. Removal never depends on the path.
@@ -206,17 +229,36 @@ mod tests{
     }
     #[test] fn presets_keep_their_saved_index(){
         // The index is stored on disk, so reordering would change a saved resolution.
-        let expected=[(2320,1600,1.45,"1.45 : 1"),(2400,1600,1.5,"3 : 2"),(1740,1200,1.45,"1.45 : 1"),
-            (1920,1440,4.0/3.0,"4 : 3"),(1920,1080,16.0/9.0,"16 : 9")];
-        assert_eq!(PRESETS.len(),expected.len());
-        for (i,(w,h,ratio,label)) in expected.into_iter().enumerate(){
-            assert_eq!(PRESETS[i],([w,h,BASE[2],BASE[3]],label));
-            assert!((w as f64/h as f64-ratio).abs()<1e-9 && w<=BASE[0] && h<=BASE[1]);
-            let p=Settings{preset:i,brightness:40,..Default::default()};
-            assert_eq!(p.summary(),format!("{w} × {h}    /    {label}    /    165 Hz    /    40% brightness"));
-            p.apply();
-            assert_eq!((target(),level()),([w,h,165,32],40));
+        for (i,size) in [[2320,1600],[2400,1600],[1740,1200],[1920,1440],[1920,1080],[1280,1024]].into_iter().enumerate(){
+            assert_eq!(PRESETS[i].0[..2],size);
         }
+        for (i,(mode,label)) in PRESETS.into_iter().enumerate(){
+            let parts:Vec<f64>=label.split(" : ").map(|n|n.parse().unwrap()).collect();
+            let [w,h,hz,depth]=mode;
+            // 1568 x 1080 is the usual rounding of 1.45 : 1.
+            assert!((w as f64/h as f64-parts[0]/parts[1]).abs()<0.003 && w<=BASE[0] && h<=BASE[1] && [hz,depth]==BASE[2..],"{mode:?}");
+            assert!(RATIOS.contains(&label) && PRESETS.iter().filter(|p|p.0==mode).count()==1,"{mode:?}");
+            assert_eq!(too_narrow(mode),["5 : 4","4 : 3"].contains(&label),"{mode:?}");
+            let p=Settings{preset:i,brightness:40,..Default::default()};
+            let text=format!("{w} × {h} ({label}) at 165 Hz with 40% brightness.");
+            assert_eq!(p.summary(),if too_narrow(mode){format!("{text} {TOO_NARROW}")}else{text});
+            p.apply();
+            assert_eq!((target(),level()),(mode,40));
+        }
+        Settings::default().apply();
+    }
+    #[test] fn only_offered_resolutions_are_choices_largest_first(){
+        // What the reference laptop offers at 165 Hz.
+        let offered=[[1280,1024],[1024,768],[1600,1200],[2048,1536],[1740,1200],[2320,1600],[2560,1600],[1920,1200],[1920,1080]]
+            .map(|[w,h]|[w,h,165,32]);
+        let sizes=|ratio|choices(ratio,&offered).into_iter().map(|i|PRESETS[i].0[0]).collect::<Vec<_>>();
+        assert_eq!(RATIOS.map(sizes),[vec![1280],vec![2048,1600,1024],vec![2320,1740],vec![],vec![2560,1920],vec![1920]]);
+        // The same size at another refresh rate does not count.
+        assert!(choices("16 : 9",&[[1920,1080,60,32]]).is_empty());
+        assert_eq!((PRESETS[best("4 : 3",&offered)].0[0],best("3 : 2",&offered),best("1.45 : 1",&[])),(2048,1,0));
+        // Most stretched first.
+        let widths=RATIOS.map(|r|{let m=PRESETS[best(r,&[])].0;m[0]*1000/m[1]});
+        assert!(widths.is_sorted(),"{widths:?}");
     }
     #[test] fn format_is_unchanged(){
         assert_eq!(String::from_utf8(serde_json::to_vec_pretty(&STORED).unwrap()).unwrap(),SAVED);
@@ -243,7 +285,7 @@ mod tests{
         for level in 0..=255u8{
             if level!=75{assert_eq!(decode(with("brightness",&level.to_string())).is_some(),(10..=100).contains(&level),"{level}");}
         }
-        for preset in ["5","6","255","4294967296","18446744073709551615","18446744073709551616","-1","1.5","\"1\"","null"]{
+        for preset in [&PRESETS.len().to_string()[..],"255","4294967296","18446744073709551615","18446744073709551616","-1","1.5","\"1\"","null"]{
             assert_eq!(decode(with("preset",preset)),None,"{preset}");
         }
         for level in ["256","-1","75.5","1e2","\"75\"","null","true"]{assert_eq!(decode(with("brightness",level)),None,"{level}");}

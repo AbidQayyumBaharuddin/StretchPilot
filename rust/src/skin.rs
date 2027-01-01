@@ -1,31 +1,39 @@
 // All geometry is in logical pixels. Each frame is composed off-screen once.
 // Native button handles remain alive across navigation for keyboard and focus.
 use crate::{LABEL,VERSION};
-use super::{STATUS,UPDATE,BG,WHITE,GOLD,guard,Result};
-use crate::preferences::{Settings,PRESETS,wide};
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{Controls::DRAWITEMSTRUCT,WindowsAndMessaging::*}};
+use super::{STATUS,UPDATE,KEYS,BG,WHITE,GOLD,guard,Result};
+use crate::{Mode,preferences::{Settings,PRESETS,RATIOS,TOO_NARROW,choices,too_narrow,wide}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{Controls::{DRAWITEMSTRUCT,MEASUREITEMSTRUCT,ODT_MENU},WindowsAndMessaging::*}};
 use std::{cell::Cell,mem::zeroed};
 
 const SIDE:u32=0x161616;
 const MUTED:u32=0xb4b4b4;
-const CARD:u32=0x1b1b1b;
+pub const CARD:u32=0x1b1b1b;
 const FOOT:u32=0x131313;
 const LINE:u32=0x303030;
+const PILL:u32=0x2b2b2b;
+const WARNING:u32=0x5a8cff;
+const OUTLINE:u32=0x9a9a9a;
+// The ratio buttons, 24 to 27.
+pub const BUTTONS:[&str;4]=["16 : 9","1.45 : 1","3 : 2","4 : 3"];
 pub const NAV:[&str;6]=["Display","Guide","Activity","Recovery","Settings","About"];
 const TITLES:[&str;6]=["Your VALORANT display","How to play","Activity log","Display recovery","Startup and detection","About StretchPilot"];
 #[derive(Clone,Copy)]
 pub struct Scene{
     pub page:usize,pub fonts:[HFONT;6],pub scale:f64,pub prefs:Settings,pub icon:HICON,
     pub active:bool,pub pending:bool,
+    // Whether Windows has the chosen resolution.
+    pub offered:bool,
 }
 thread_local! {pub static SCENE:Cell<Option<Scene>>=const{Cell::new(None)};}
 // Where the page shows the status text and the profile, in logical pixels.
 pub const STATUS_AREAS:[[i32;4];2]=[[231,416,242,69],[212,561,323,47]];
 const IN_GAME:[i32;4]=[231,309,248,33];
 const PERCENT:[i32;4]=[914,310,62,27];
+const NOTE:[i32;4]=[514,264,462,42];
 pub fn affected(old:Settings,new:Settings)->(Vec<i32>,Vec<[i32;4]>){
     let (mut controls,mut areas)=(vec![],vec![]);
-    if old.preset!=new.preset{controls.extend([20,24,25,26,27]);areas.push(IN_GAME);}
+    if old.preset!=new.preset{controls.extend([20,24,25,26,27]);areas.extend([IN_GAME,NOTE]);}
     if old.brightness!=new.brightness{controls.push(21);areas.push(PERCENT);}
     let switches=|p:Settings|[p.login,p.detect,p.hidden,p.updates];
     for (i,(a,b)) in switches(old).into_iter().zip(switches(new)).enumerate(){
@@ -35,8 +43,17 @@ pub fn affected(old:Settings,new:Settings)->(Vec<i32>,Vec<[i32;4]>){
 }
 // The page colour behind each button.
 pub fn base(id:u32)->u32{
-    match id{10..=15|70|74=>SIDE,31|33|35=>FOOT,34|62|63=>CARD,_=>BG}
+    match id{10..=15|70|74|75=>SIDE,31|33|35=>FOOT,34|62|63=>CARD,_=>BG}
 }
+// The GitHub mark as Bezier curves, in hundredths of a 16 x 16 square.
+const GITHUB:[(i32,i32);76]=[
+    (800,0),(1242,0),(1600,358),(1600,800),(1600,1144),(1381,1449),(1055,1559),(1015,1567),(1000,1542),(1000,1521),(1000,1494),(1001,1408),
+    (1001,1301),(1001,1226),(976,1178),(947,1153),(1125,1133),(1312,1065),(1312,758),(1312,670),(1281,599),(1230,543),(1238,523),(1266,441),
+    (1222,331),(1222,331),(1155,309),(1002,413),(938,395),(870,386),(802,386),(734,386),(666,395),(602,413),(449,310),(382,331),(382,331),(338,441),
+    (366,523),(374,543),(323,599),(292,671),(292,758),(292,1064),(478,1133),(656,1153),(633,1173),(612,1208),(605,1260),(559,1281),(444,1315),
+    (372,1194),(357,1170),(312,1111),(249,1112),(182,1113),(222,1150),(250,1165),(284,1184),(323,1255),(332,1278),(348,1323),(400,1409),(601,1372),
+    (601,1439),(602,1502),(602,1521),(602,1542),(587,1566),(547,1559),(220,1450),(0,1144),(0,800),(0,358),(358,0),(800,0),
+];
 struct Canvas{dc:HDC,s:Scene}
 impl Canvas{
     fn p(&self,n:i32)->i32{(n as f64*self.s.scale).round() as i32}
@@ -56,6 +73,29 @@ impl Canvas{
         else{RoundRect(dc,r.left,r.top,r.right,r.bottom,self.p(radius*2),self.p(radius*2));}
         SelectObject(dc,old_p);SelectObject(dc,old_b);
     }
+    // Drawn four times as large and scaled down, because GDI does not smooth edges.
+    unsafe fn github(&self,x:i32,y:i32,size:i32,color:u32,back:u32){
+        let big=size*4;
+        let dc=CreateCompatibleDC(self.dc);
+        let bmp=CreateCompatibleBitmap(self.dc,big,big);
+        let old=SelectObject(dc,bmp);
+        Canvas{dc,s:self.s}.box_px(RECT{left:0,top:0,right:big,bottom:big},0,back,back);
+        let points=GITHUB.map(|(x,y)|POINT{x:x*big/1600,y:y*big/1600});
+        BeginPath(dc);PolyBezier(dc,points.as_ptr(),points.len() as u32);EndPath(dc);
+        let old_b=SelectObject(dc,GetStockObject(DC_BRUSH));
+        SetDCBrushColor(dc,color);FillPath(dc);SelectObject(dc,old_b);
+        SetStretchBltMode(self.dc,HALFTONE);SetBrushOrgEx(self.dc,0,0,std::ptr::null_mut());
+        StretchBlt(self.dc,x,y,size,size,dc,0,0,big,big,SRCCOPY);
+        SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
+    }
+    unsafe fn outline(&self,r:RECT,radius:i32,color:u32){
+        let pen=CreatePen(PS_SOLID,self.p(1).max(1),color);
+        let old_b=SelectObject(self.dc,GetStockObject(NULL_BRUSH));
+        let old_p=SelectObject(self.dc,pen);
+        RoundRect(self.dc,r.left,r.top,r.right,r.bottom,self.p(radius*2),self.p(radius*2));
+        SelectObject(self.dc,old_p);SelectObject(self.dc,old_b);
+        DeleteObject(pen);
+    }
     unsafe fn write(&self,text:&str,mut rect:RECT,font:usize,color:u32,flags:u32){
         let old=SelectObject(self.dc,self.s.fonts[font]);
         SetBkMode(self.dc,TRANSPARENT as i32);
@@ -69,6 +109,42 @@ impl Canvas{
     unsafe fn para(&self,text:&str,x:i32,y:i32,w:i32,h:i32,color:u32){
         self.write(text,self.rect(x,y,w,h),0,color,DT_WORDBREAK);
     }
+    unsafe fn width(&self,text:&str,font:usize)->i32{
+        let old=SelectObject(self.dc,self.s.fonts[font]);
+        let mut r=zeroed();
+        DrawTextW(self.dc,wide(text).as_ptr(),-1,&mut r,DT_SINGLELINE|DT_CALCRECT|DT_NOPREFIX);
+        SelectObject(self.dc,old);
+        r.right
+    }
+    unsafe fn pill(&self,text:&str,x:i32,y:i32,w:i32,h:i32,color:u32){
+        self.block(x,y,w,h,h/2,PILL);
+        self.write(text,self.rect(x,y,w,h),3,color,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
+    }
+    unsafe fn size(&self,m:Mode,[x,y,w,h]:[i32;4]){
+        self.line(&format!("{} × {}",m[0],m[1]),x,y,w-70,h,1,WHITE);
+        self.pill(&format!("{} Hz",m[2]),x+w-66,y+5,60,23,MUTED);
+    }
+    // One row of the resolution menu.
+    unsafe fn row(&self,item:&DRAWITEMSTRUCT,row:&Row){
+        let mut r=item.rcItem;
+        self.box_px(r,0,CARD,CARD);
+        let (left,right)=(r.left+self.p(14),r.right-self.p(14));
+        if row.choice.is_some() && item.itemState&1!=0{
+            self.box_px(RECT{left:r.left+self.p(5),top:r.top+1,right:r.right-self.p(5),bottom:r.bottom-1},6,0x383838,0x383838);
+        }
+        let chosen=item.itemState&8!=0;
+        if chosen{
+            let (x,y,d)=(left+self.p(3),(r.top+r.bottom)/2,self.p(3));
+            self.box_px(RECT{left:x-d,top:y-d,right:x+d+1,bottom:y+d+1},3,GOLD,GOLD);
+        }
+        let heading=row.choice.is_none() && !row.empty;
+        if heading && !row.first{self.box_px(RECT{left,top:r.top+self.p(3),right,bottom:r.top+self.p(3)+1},0,LINE,LINE);}
+        if heading{r.top+=self.p(6);}
+        r.left=left+if heading{0}else{self.p(16)};r.right=right;
+        let flags=DT_SINGLELINE|DT_VCENTER;
+        self.write(&row.title,r,if heading{1}else{0},if heading || chosen{GOLD}else if row.empty{0x888888}else{WHITE},flags);
+        self.write(row.note,r,3,if row.warn{WARNING}else{MUTED},flags|DT_RIGHT);
+    }
     unsafe fn page(&self){
         let s=self.s;
         let p=s.prefs;
@@ -78,29 +154,43 @@ impl Canvas{
         self.block(184,0,1,656,0,LINE);
         DrawIconEx(self.dc,self.p(20),self.p(26),s.icon,self.p(28),self.p(28),0,0,DI_NORMAL);
         self.line("StretchPilot",55,23,125,32,4,WHITE);
-        self.line(&format!("WINDOWS    /    {}",LABEL.to_uppercase()),21,62,158,23,3,MUTED);
+        self.pill(LABEL,21,62,58,23,GOLD);
+        self.line("for Windows",88,62,90,23,3,MUTED);
         self.line("Single display",23,451,150,22,0,MUTED);
         let state=if s.active{"SERVICE ACTIVE"}else if s.pending{"RECOVERY PENDING"}else{"STANDBY"};
         self.line(state,23,475,158,22,5,GOLD);
-        self.line("Abid Qayyum",23,513,146,24,0,WHITE);
         self.line(TITLES[s.page],214,20,765,45,2,WHITE);
         match s.page{
             0=>{
-                self.line("Close VALORANT      /      Check your profile      /      Press Play when ready",215,76,762,30,1,GOLD);
+                let mut x=self.p(215);
+                let (y,d)=(self.p(79),self.p(24));
+                for (number,step) in [("1","Close VALORANT"),("2","Check your profile"),("3","Press Play when ready")]{
+                    let circle=RECT{left:x,top:y,right:x+d,bottom:y+d};
+                    self.box_px(circle,12,GOLD,GOLD);
+                    self.write(number,circle,5,BG,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
+                    x+=d+self.p(9);
+                    let w=self.width(step,1);
+                    self.write(step,RECT{left:x,top:y,right:x+w,bottom:y+d},1,WHITE,DT_SINGLELINE|DT_VCENTER);
+                    x+=w+self.p(30);
+                }
                 self.line("Display status",215,126,255,28,1,WHITE);
-                self.line("VALORANT    /    Laptop stretch",513,126,460,28,1,WHITE);
+                self.line("Game resolution",513,126,460,28,1,WHITE);
                 self.block(215,166,274,92,9,CARD);
                 self.line("Desktop profile",231,177,240,24,0,MUTED);
-                self.line("2560 × 1600   /   165 Hz",231,204,248,33,1,WHITE);
+                self.size(crate::BASE,[231,204,248,33]);
                 self.block(215,270,274,92,9,CARD);
                 self.line("In game",231,282,230,24,0,MUTED);
                 let m=PRESETS[p.preset].0;
-                self.line(&format!("{} × {}   /   {} Hz",m[0],m[1],m[2]),IN_GAME[0],IN_GAME[1],IN_GAME[2],IN_GAME[3],1,WHITE);
+                self.size(m,IN_GAME);
                 self.block(215,374,274,120,9,CARD);
                 self.line("Latest event",231,385,230,24,0,MUTED);
                 let [x,y,w,h]=STATUS_AREAS[0];
                 self.para(&status,x,y,w,h,WHITE);
-                self.line("Windows must support this resolution at 165 Hz.",514,266,465,25,0,MUTED);
+                let (note,color)=if !s.offered{("Windows does not offer this at 165 Hz. Choose another one.",WARNING)}
+                    else if too_narrow(m){(TOO_NARROW,WARNING)}
+                    else if m==crate::BASE{("The screen's own resolution, without stretch.",MUTED)}
+                    else{("Available on this screen at 165 Hz.",MUTED)};
+                self.para(note,NOTE[0],NOTE[1],NOTE[2],NOTE[3],color);
                 self.line("Game brightness",514,310,258,27,1,WHITE);
                 self.line(&format!("{}%",p.brightness),PERCENT[0],PERCENT[1],PERCENT[2],PERCENT[3],1,GOLD);
                 self.para("Stretch temporarily disables the built-in monitor entry. The screen may blink. Your original brightness returns after you exit VALORANT.",514,397,455,70,MUTED);
@@ -123,7 +213,7 @@ impl Canvas{
                 self.block(215,98,758,188,10,CARD);
                 self.line(if s.active{"Detection active"}else if s.pending{"Saved display session found"}else{"No recovery pending"},239,117,670,32,4,WHITE);
                 self.para("During a live session, use Stop and restore or Ctrl + Alt + F10. Close VALORANT before manual recovery.",239,162,675,62,MUTED);
-                self.para("If the screen stays black, restart Windows. Keep recovery.json and use version 1.3.0 if recovery still fails.",216,324,708,70,MUTED);
+                self.para("If the screen stays black, restart Windows, then return here. If the saved session cannot be used, StretchPilot checks the display and helps you finish.",216,324,708,70,MUTED);
             }
             4=>{
                 self.line("Choose what happens when StretchPilot opens.",215,76,745,26,0,MUTED);
@@ -131,8 +221,8 @@ impl Canvas{
             }
             _=>{
                 self.block(215,98,758,286,10,CARD);
-                self.line(&format!("StretchPilot    /    {VERSION}"),239,119,645,36,4,GOLD);
-                self.line("Native Windows utility for VALORANT   /   Abid Qayyum",239,168,680,28,1,WHITE);
+                self.line(&format!("StretchPilot {VERSION}"),239,119,645,36,4,GOLD);
+                self.line("Native Windows utility for VALORANT by Abid Qayyum",239,168,680,28,1,WHITE);
                 self.para("This portable beta checks stable release versions on GitHub. Updates are installed manually.",239,211,672,54,MUTED);
                 self.para(&UPDATE.lock().unwrap().clone(),239,326,692,50,GOLD);
                 self.line("Apache License 2.0",215,415,500,28,0,MUTED);
@@ -154,14 +244,17 @@ impl Canvas{
         let len=GetWindowTextW(item.hwndItem,text.as_mut_ptr(),256);
         let label=String::from_utf16_lossy(&text[..len as usize]);
         let active=nav && id==10+self.s.page as u32 ||
-            (24..=27).contains(&id) && [25,26,25,27,24][self.s.prefs.preset]==id;
+            (24..=27).contains(&id) && BUTTONS[id as usize-24]==PRESETS[self.s.prefs.preset].1;
         let primary=matches!(id,33|34|50);
         let base=base(id);
+        let focus=item.itemState&16!=0 && KEYS.load(std::sync::atomic::Ordering::Relaxed);
         self.box_px(r,0,base,base);
-        let fill=if disabled{0x1d1d1d}else if down && !nav{0x404040}else if primary{GOLD}else if active{0x292929}
-            else if nav || id==74 || id==21{base}else if id==20{0x121212}else{0x232323};
-        let fg=if disabled{0x888888}else if primary{BG}else if active{GOLD}else if nav || id==74{0xc6c6c6}else{WHITE};
-        self.box_px(r,7,fill,if id==20{0x505050}else if active && !nav{GOLD}else{fill});
+        // Nothing to recover is the normal case, so this one has to stay easy to find.
+        let waiting=disabled && id==34;
+        let fill=if waiting{0x303030}else if disabled{0x1d1d1d}else if down && !nav{0x404040}else if primary{GOLD}else if active{0x292929}
+            else if nav || matches!(id,21|74|75){base}else if id==20{0x121212}else{0x232323};
+        let fg=if waiting{0xb0b0b0}else if disabled{0x888888}else if primary{BG}else if active{GOLD}else if nav || id==74{0xc6c6c6}else{WHITE};
+        self.box_px(r,7,fill,if id==20 || waiting{0x505050}else if active && !nav{GOLD}else{fill});
         if id==21{
             let track=(r.bottom/2)-self.p(2);
             let pad=self.p(9);
@@ -169,9 +262,15 @@ impl Canvas{
             let color=if disabled{0x666666}else{GOLD};
             self.box_px(RECT{left:pad,right:r.right-pad,top:track,bottom:track+self.p(4)},2,0x404040,0x404040);
             if knob>pad{self.box_px(RECT{left:pad,right:knob,top:track,bottom:track+self.p(4)},2,color,color);}
+            if focus{self.box_px(RECT{left:knob-self.p(11),right:knob+self.p(11),top:track-self.p(9),bottom:track+self.p(13)},11,0x1b5f7a,0x1b5f7a);}
             self.box_px(RECT{left:knob-self.p(7),right:knob+self.p(7),top:track-self.p(5),bottom:track+self.p(9)},7,color,color);
         }else{
-            let left=nav || id==20 || (41..=44).contains(&id);
+            if id==75{
+                let size=self.p(18);
+                self.github(r.left+self.p(9),r.top+(r.bottom-r.top-size)/2,size,WHITE,fill);
+                r.left+=self.p(21);
+            }
+            let left=nav || matches!(id,20|75) || (41..=44).contains(&id);
             if left{r.left+=self.p(14);}
             if id==20{
                 r.right-=self.p(14);
@@ -191,9 +290,11 @@ impl Canvas{
             }
             self.write(&label,r,if primary || nav || id==20{1}else{0},fg,DT_SINGLELINE|DT_VCENTER|if left{DT_LEFT}else{DT_CENTER});
         }
-        if item.itemState&16!=0 && item.itemState&0x200==0{
-            let mut focus=item.rcItem;
-            InflateRect(&mut focus,-3,-3);DrawFocusRect(self.dc,&focus);
+        if focus && id!=21{
+            let mut r=item.rcItem;
+            let inset=if primary{self.p(3)}else{0};
+            InflateRect(&mut r,-inset,-inset);
+            self.outline(r,if primary{5}else{7},if primary{BG}else{OUTLINE});
         }
     }
 }
@@ -210,7 +311,63 @@ unsafe fn buffered(out:HDC,r:&RECT,compose:impl FnOnce(HDC)){
     SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
 }
 pub unsafe fn draw(item:&DRAWITEMSTRUCT){
-    if let Some(s)=SCENE.get(){buffered(item.hDC,&item.rcItem,|dc|Canvas{dc,s}.button(item));}
+    let Some(s)=SCENE.get() else{return};
+    buffered(item.hDC,&item.rcItem,|dc|{
+        let canvas=Canvas{dc,s};
+        if item.CtlType==ODT_MENU{canvas.row(item,&*(item.itemData as *const Row));}else{canvas.button(item);}
+    });
+}
+// Paints over the light grey frame of the menu, which the app cannot draw otherwise.
+pub unsafe fn frame(menu:HWND){
+    let (mut outer,mut inner)=(zeroed::<RECT>(),zeroed::<RECT>());
+    let mut origin=POINT{x:0,y:0};
+    GetWindowRect(menu,&mut outer);GetClientRect(menu,&mut inner);
+    MapWindowPoints(menu,0,&mut origin,1);
+    OffsetRect(&mut inner,origin.x-outer.left,origin.y-outer.top);
+    OffsetRect(&mut outer,-outer.left,-outer.top);
+    let dc=GetWindowDC(menu);
+    ExcludeClipRect(dc,inner.left,inner.top,inner.right,inner.bottom);
+    SetDCBrushColor(dc,CARD);
+    FillRect(dc,&outer,GetStockObject(DC_BRUSH));
+    ReleaseDC(menu,dc);
+}
+pub unsafe fn measure(item:&mut MEASUREITEMSTRUCT){
+    let Some(s)=SCENE.get() else{return};
+    if item.CtlType!=ODT_MENU{return}
+    let row=&*(item.itemData as *const Row);
+    let canvas=Canvas{dc:0,s};
+    item.itemHeight=canvas.p(if row.choice.is_some() || row.empty{28}else{36}) as u32;
+    // Windows adds the width of a check mark.
+    item.itemWidth=(canvas.p(459)-GetSystemMetrics(SM_CXMENUCHECK)) as u32;
+}
+// Windows gives the first three fields to screen readers, as drawn rows have no text.
+#[repr(C)]
+pub struct Row{
+    signature:u32,len:u32,text:*const u16,spoken:Vec<u16>,
+    title:String,note:&'static str,warn:bool,first:bool,empty:bool,
+    // The position in PRESETS. Headings have none.
+    pub choice:Option<usize>,
+}
+pub fn rows(current:usize,offered:&[Mode])->Vec<Row>{
+    let mut rows=vec![];
+    let mut add=|title:String,note:&'static str,warn:bool,empty:bool,choice:Option<usize>|{
+        let spoken=wide(&format!("{title} {note}"));
+        rows.push(Row{signature:0xaa0df00d,len:spoken.len() as u32-1,text:spoken.as_ptr(),spoken,title,note,warn,first:rows.is_empty(),empty,choice});
+    };
+    for ratio in RATIOS{
+        let mut found=choices(ratio,offered);
+        // Keep showing the saved choice, even if Windows no longer offers it.
+        if PRESETS[current].1==ratio && !found.contains(&current){found.push(current);}
+        let narrow=PRESETS.iter().any(|p|p.1==ratio && too_narrow(p.0));
+        add(ratio.into(),match ratio{"1.45 : 1"=>"Most stretch VALORANT allows","16 : 10"=>"No stretch",_ if narrow=>"Black bars likely",_=>""},narrow,false,None);
+        if found.is_empty(){add("None offered by Windows on this screen".into(),"",false,true,None);}
+        for i in found{
+            let m=PRESETS[i].0;
+            let (note,warn)=if !offered.contains(&m){("Not available",true)}else if m==crate::BASE{("Native",false)}else{("",false)};
+            add(format!("{} × {}",m[0],m[1]),note,warn,false,Some(i));
+        }
+    }
+    rows
 }
 pub unsafe fn paint(h:HWND){
     let mut ps=zeroed();
@@ -226,9 +383,57 @@ mod tests{
         let with=|edit:fn(&mut Settings)|{let mut new=p;edit(&mut new);affected(p,new)};
         assert_eq!(affected(p,p),(vec![],vec![]));
         assert_eq!(with(|p|p.brightness=35),(vec![21],vec![PERCENT]));
-        assert_eq!(with(|p|p.preset=3),(vec![20,24,25,26,27],vec![IN_GAME]));
+        assert_eq!(with(|p|p.preset=3),(vec![20,24,25,26,27],vec![IN_GAME,NOTE]));
         assert_eq!(with(|p|p.login=!p.login).0,[41]);
         assert_eq!(with(|p|p.updates=!p.updates).0,[44]);
+    }
+    // The dotted rectangle of Windows was visible to mouse users on every control.
+    #[test] fn a_control_used_with_the_mouse_looks_like_any_other(){unsafe{
+        SCENE.set(Some(Scene{page:0,fonts:[0;6],scale:1.0,prefs:Settings::default(),icon:0,active:false,pending:false,offered:true}));
+        let picture=|id:u32,state:u32,keys:bool|{
+            KEYS.store(keys,std::sync::atomic::Ordering::Relaxed);
+            let dc=CreateCompatibleDC(0);
+            let mut info:BITMAPINFO=zeroed();
+            (info.bmiHeader.biSize,info.bmiHeader.biWidth,info.bmiHeader.biHeight)=(40,200,40);
+            (info.bmiHeader.biPlanes,info.bmiHeader.biBitCount)=(1,32);
+            let mut data=std::ptr::null_mut();
+            let bmp=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&mut data,0,0);
+            assert!(!data.is_null());
+            let old=SelectObject(dc,bmp);
+            let mut item:DRAWITEMSTRUCT=zeroed();
+            (item.CtlID,item.itemState,item.hDC,item.rcItem)=(id,state,dc,RECT{left:0,top:0,right:200,bottom:40});
+            draw(&item);
+            GdiFlush();
+            let pixels=std::slice::from_raw_parts(data as *const u32,200*40).to_vec();
+            SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
+            pixels
+        };
+        for id in [10,11,20,21,22,24,31,33,34,40,41,50,62,70,74,75]{
+            // 16 is the focus. 0x200 is set while Windows hides its own rectangle.
+            for state in [16,16|0x200]{
+                assert!(picture(id,state,false)==picture(id,0,false),"{id}");
+                assert!(picture(id,state,true)!=picture(id,0,true),"{id}");
+            }
+        }
+        KEYS.store(false,std::sync::atomic::Ordering::Relaxed);
+        SCENE.set(None);
+    }}
+    #[test] fn the_menu_lists_every_ratio_and_marks_problems(){
+        let offered=[PRESETS[0].0,PRESETS[2].0,PRESETS[6].0,PRESETS[10].0,crate::BASE];
+        let text=|current|rows(current,&offered).into_iter().map(|r|{
+            assert_eq!(r.len as usize,r.spoken.len()-1);
+            assert!(r.text==r.spoken.as_ptr());
+            format!("{}{}{}|{}",if r.choice.is_some(){"  "}else{""},r.title,if r.warn{" !"}else{""},r.note)
+        }).collect::<Vec<_>>();
+        let none="None offered by Windows on this screen|";
+        assert_eq!(text(0),["5 : 4 !|Black bars likely",none,"4 : 3 !|Black bars likely","  2048 × 1536|","  1024 × 768|",
+            "1.45 : 1|Most stretch VALORANT allows","  2320 × 1600|","  1740 × 1200|","3 : 2|",none,
+            "16 : 10|No stretch","  2560 × 1600|Native","16 : 9|",none]);
+        assert!(text(1).contains(&"  2400 × 1600 !|Not available".into()));
+    }
+    #[test] fn the_github_mark_is_one_closed_shape(){
+        assert_eq!((GITHUB.len()%3,GITHUB[0]),(1,GITHUB[GITHUB.len()-1]));
+        assert!(GITHUB.iter().all(|&(x,y)|(0..=1600).contains(&x) && (0..=1600).contains(&y)));
     }
     #[test] fn nothing_is_cleared_to_a_light_colour(){
         for id in 0..1000{assert!(base(id).to_le_bytes().iter().all(|&c|c<0x20),"{id}");}

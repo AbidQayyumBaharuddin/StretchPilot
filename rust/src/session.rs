@@ -1,21 +1,30 @@
 // Shared verbatim by the Windows app and the in-memory simulation tests.
-struct Display {path:win::Path,id:String,brightness:u8}
+struct Display {path:win::Path,id:String,brightness:Option<u8>}
 #[derive(Clone,Copy,Debug,PartialEq)]
 enum Panel{Disabled,Changed,Blocked}
+// The refresh rate may differ. Tools such as G-Helper lower it on battery, and the
+// picture is still stretched. Applying and restoring check the exact mode.
+fn showing_target(mode:Mode)->bool{mode[..2]==target()[..2] && mode[3]==target()[3]}
+fn leftover(mode:Mode)->bool{showing_target(mode) && mode[..2]!=BASE[..2]}
 impl Display {
     fn verify(&self)->Result<()>{
         let now=win::route()?;
         guard(now.same(&self.path) && now.panel()?==self.id && win::problem(&self.id)?==0,"Original panel is unavailable")
     }
-    fn preflight()->Result<Self>{
-        let start=Instant::now();
+    // The normal desktop, verified. Changes nothing.
+    fn healthy()->Result<Self>{
         let path=win::route()?;
         let id=path.panel()?;
-        let display=Self{path,id,brightness:0};
+        let display=Self{path,id,brightness:None};
         display.verify()?;
         let desktop=win::current()?;
         guard(desktop==BASE,&format!("Set Windows to {} x {} at {} Hz first. It is now {} x {} at {} Hz. No changes made",
             BASE[0],BASE[1],BASE[2],desktop[0],desktop[1],desktop[2]))?;
+        Ok(display)
+    }
+    fn preflight()->Result<Self>{
+        let start=Instant::now();
+        let display=Self::healthy()?;
         let panel=start.elapsed();
         win::change(BASE,true)?;
         win::change(target(),true)?;
@@ -46,55 +55,92 @@ impl Display {
         log(format!("Panel transition {:?}",t.elapsed()));
         guard(win::game()?.0==watch && self.disabled(),"Route or game changed")?;
         check_stop()?;
+        // Otherwise switching away from the game would not show the normal desktop.
+        // The stretch itself does not depend on it, so a failure can wait for restoring.
+        if win::saved().is_ok_and(|mode|mode!=BASE){
+            log(match Self::keep_desktop(){
+                Ok(())=>"Windows had another mode saved as your desktop. Corrected.".into(),
+                Err(e)=>format!("Windows has another mode saved as your desktop. Not corrected yet: {e}"),
+            });
+        }
         let t=Instant::now();
         win::change(target(),false)?;
         wait_for(||self.disabled() && win::current()==Ok(target()),2000,true)?;
         log(format!("Target verified {}x{} @ 165 Hz in {:?}",target()[0],target()[1],t.elapsed()));
         Ok(())
     }
+    // Windows returns to its saved mode whenever a full-screen game lets go of the
+    // screen. A tool that changes the refresh rate during a game also saves the
+    // stretched resolution there, and the desktop would stay stretched afterwards.
+    // This also applies the desktop mode, so never call it while the stretch is in use.
+    fn keep_desktop()->Result<()>{
+        if win::saved()?==BASE{return Ok(())}
+        win::keep(BASE)?;
+        guard(win::saved()?==BASE,"Windows did not save the desktop mode")
+    }
+    // Only for a closed game. A running one may still be using its own mode.
+    fn settle(&self)->Result<()>{
+        if leftover(win::saved()?) || leftover(win::current()?){
+            log("Windows went back to the stretched mode after the game closed. Restoring the desktop again.");
+            retry(||{
+                self.verify()?;
+                let kept=Self::keep_desktop();
+                if leftover(win::current()?){win::change(BASE,false)?}
+                wait_for(||self.verify().is_ok() && !win::current().is_ok_and(leftover),2000,false)?;
+                kept
+            }).map_err(|e|format!("Windows still has the stretched mode as your desktop. Set it to {} x {} at {} Hz. {e}",BASE[0],BASE[1],BASE[2]))?;
+        }
+        self.verify()?;
+        guard(win::current()?==BASE,"Desktop mode changed after restoration. Check display settings before restarting.")
+    }
     fn restore(&self)->Result<()>{
         if win::problem(&self.id)?==22 {win::toggle(&self.id,true)?}
         wait_for(||self.verify().is_ok(),4000,false)?;
+        // Reported at the end, so a failure does not hold back the rest.
+        let kept=Self::keep_desktop();
         if win::current()?!=BASE {win::change(BASE,false)?}
         wait_for(||self.verify().is_ok() && win::current()==Ok(BASE),2000,false)?;
-        let t=Instant::now();
-        service::set(&self.id,self.brightness)?;
-        log(format!("Brightness restored and verified {}% in {:?}",self.brightness,t.elapsed()));
+        if let Some(level)=self.brightness{
+            let t=Instant::now();
+            service::set(&self.id,level)?;
+            log(format!("Brightness restored and verified {level}% in {:?}",t.elapsed()));
+        }
         self.verify()?;
         guard(win::current()?==BASE,"Desktop changed during recovery")?;
+        kept?;
         fs::remove_file(journal()).map_err(|e|format!("Desktop restored but journal retained: {e}"))?;
         Ok(())
+    }
+}
+// Three attempts. Nothing can be verified on a locked PC or beside another screen.
+// Giving up would leave the display changed, so only count attempts that could work.
+fn retry(mut attempt:impl FnMut()->Result<()>)->Result<()>{
+    let (mut tries,mut waiting)=(0,None);
+    loop{
+        let Err(e)=attempt() else{return Ok(())};
+        let obstacle=if win::blocked(){"Windows is not allowing display queries. Restoration continues after you unlock."}
+            else if win::other_screen(){OTHER_SCREEN}
+            else{""};
+        if obstacle.is_empty(){
+            tries+=1;
+            if tries==3{return Err(e)}
+        }else if waiting!=Some(obstacle){
+            waiting=Some(obstacle);
+            log(obstacle);
+        }
+        pause(300);
     }
 }
 struct Recovery<'a>(&'a Display,bool);
 impl Recovery<'_>{
     fn finish(&mut self)->Result<()>{
         let t=Instant::now();
-        let mut last=String::new();
-        let (mut tries,mut waiting)=(0,false);
-        while tries<3{
-            match self.0.restore(){
-                Ok(())=>{
-                    self.1=false;
-                    win::ACTIVE.store(false,Ordering::SeqCst);
-                    log(format!("Restored 2560x1600 @ 165 Hz, panel healthy in {:?}",t.elapsed()));
-                    return Ok(())
-                }
-                Err(e)=>{
-                    last=e;
-                    // A locked PC can refuse every query. Giving up would leave
-                    // the display changed, so only count attempts that could work.
-                    if !win::blocked(){tries+=1;}
-                    else if !waiting{
-                        waiting=true;
-                        log("Windows is not allowing display queries. Restoration continues after you unlock.");
-                    }
-                    pause(300)
-                }
-            }
-        }
+        let result=retry(||self.0.restore());
         self.1=false;
-        Err(format!("RECOVERY PENDING: {last}. Keep recovery.json. Restart Windows and use 1.3.0 Stop and restore."))
+        result.map_err(|last|format!("RECOVERY PENDING: {last}. Restart Windows, then open Recovery."))?;
+        win::ACTIVE.store(false,Ordering::SeqCst);
+        log(format!("Restored 2560x1600 @ 165 Hz, panel healthy in {:?}",t.elapsed()));
+        Ok(())
     }
 }
 impl Drop for Recovery<'_>{
@@ -172,11 +218,12 @@ fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
     let start=Instant::now();
     let mut display=Display::preflight()?;
     let t=Instant::now();
-    display.brightness=service::brightness(&display.id)?;
-    log(format!("Original brightness {}% captured in {:?}",display.brightness,t.elapsed()));
+    let original=service::brightness(&display.id)?;
+    display.brightness=Some(original);
+    log(format!("Original brightness {original}% captured in {:?}",t.elapsed()));
     check_stop()?;
     let t=Instant::now();
-    recovery::Snapshot::new(display.id.clone(),display.brightness).save()?;
+    recovery::Snapshot::new(display.id.clone(),original).save()?;
     let mut recovery=Recovery(&display,true);
     win::ACTIVE.store(true,Ordering::SeqCst);
     log(format!("Recovery journal {:?}",t.elapsed()));
@@ -198,10 +245,11 @@ fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
     let restored=recovery.finish();
     watchdog.done();
     after_restore(watch,restored,result,||{
-        monitor::wait_for_exit(listener.ok_or("Unexpected preview mismatch")?)?;
-        check_stop()?;
-        // The game may have changed mode again after restoration. Only observe.
-        display.verify()?;
-        guard(win::current()?==BASE,"Desktop mode changed after restoration. Check display settings before restarting.")
+        let waited=monitor::wait_for_exit(listener.ok_or("Unexpected preview mismatch")?);
+        if waited.is_err() && win::saved().is_ok_and(leftover){let _=Display::keep_desktop();}
+        waited?;
+        // The game may have changed mode again after restoration. Only undo our own.
+        display.settle()?;
+        check_stop()
     })
 }

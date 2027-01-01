@@ -26,15 +26,20 @@ fn post(code:usize){
     if hwnd!=0{unsafe{PostMessageW(hwnd,ACTION,code,0);}}
 }
 fn status(s:&str){*STATUS.lock().unwrap()=s.into();post(80)}
+// Stopping cannot finish before the user has done this, so keep saying it.
+const DISCONNECT:&str="Disconnect the other screen to finish restoring";
+fn progress(s:&str){if *STATUS.lock().unwrap()!=DISCONNECT{status(s)}}
 pub fn event(s:&str){
     if HOST.load(Ordering::Relaxed)==0{return}
-    if s.starts_with("Ready."){status("Ready   /   Press Play in Riot Client")}
-    else if s.starts_with("VALORANT detected"){status("VALORANT detected   /   Preparing display")}
-    else if s.starts_with("Target verified"){status("Stretch active   /   165 Hz")}
+    if s.starts_with("Ready."){status("Ready. Press Play in Riot Client")}
+    else if s.starts_with("VALORANT detected"){status("VALORANT detected. Preparing the display…")}
+    else if s.starts_with("Target verified"){status("Game display active at 165 Hz")}
+    else if let Some(rate)=s.strip_prefix(RATE){status(&format!("Game display active at {}",rate.split('.').next().unwrap_or("")))}
     else if s.starts_with("Restoring"){status("Restoring desktop and brightness…")}
-    else if s.starts_with("Desktop restored. Waiting"){status("Desktop restored   /   Waiting for game exit")}
+    else if s.starts_with("Desktop restored. Waiting"){status("Desktop restored. Waiting for VALORANT to close")}
     else if s.starts_with("Launch detection interrupted"){status("Reconnecting launch detection…")}
     else if s.starts_with("Windows is not allowing"){status("Unlock the PC to finish restoring")}
+    else if s==OTHER_SCREEN{status(DISCONNECT);post(85)}
     else if s.starts_with("Check passed"){status(s)}
     else{post(81)}
 }
@@ -44,7 +49,7 @@ pub fn event(s:&str){
 static DEFERRED:Mutex<Vec<usize>>=Mutex::new(vec![]);
 fn defer(code:usize){
     let mut waiting=DEFERRED.lock().unwrap();
-    if matches!(code,71|73|74|80..=85) && !waiting.contains(&code){waiting.push(code);}
+    if matches!(code,71|73|74|80..=86) && !waiting.contains(&code){waiting.push(code);}
 }
 fn deferred()->Option<usize>{
     let mut waiting=DEFERRED.lock().unwrap();
@@ -60,7 +65,7 @@ fn keep_icon(mut notify:impl FnMut(u32)->bool)->bool{notify(NIM_MODIFY) || notif
 pub fn alert(s:&str){warn(0,s)}
 fn warn(h:HWND,s:&str){unsafe{MessageBoxW(h,wide(s).as_ptr(),wide("StretchPilot").as_ptr(),MB_ICONWARNING);}}
 fn confirm(h:HWND,s:&str)->bool{unsafe{
-    MessageBoxW(h,wide(s).as_ptr(),wide("StretchPilot   /   Confirm").as_ptr(),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES
+    MessageBoxW(h,wide(s).as_ptr(),wide("StretchPilot").as_ptr(),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES
 }}
 fn check_update(){
     if CHECKING.swap(true,Ordering::SeqCst){return}
@@ -72,29 +77,64 @@ fn check_update(){
     });
 }
 fn busy()->bool{BUSY.load(Ordering::SeqCst)}
+// Set when a saved session is of no use but the display is already normal.
+static LEFTOVER:Mutex<Option<recovery::Leftover>>=Mutex::new(None);
+fn recover()->Result<()>{
+    let Some(left)=recovery::manual()? else{return Ok(())};
+    *LEFTOVER.lock().unwrap()=Some(left);
+    Err("Your display is normal. The saved session is still pending".into())
+}
+fn set_aside()->Result<()>{
+    let left=LEFTOVER.lock().unwrap().take();
+    recovery::set_aside(&left.ok_or("Open Recovery and try again")?)
+}
+fn leftover_question(brightness:Option<u8>)->String{
+    format!("StretchPilot could not use the saved display session, but your screen is already back to 2560 x 1600 at 165 Hz with the monitor on.\n\n{}\n\nDoes the screen look right? Choose Yes to put the saved session away so that StretchPilot can start again. The file is kept.",
+        brightness.map_or("Its original brightness is unknown, so please set it yourself.".into(),
+            |b|format!("Your brightness was {b}% before that session. Please set it yourself if it is different.")))
+}
 fn work(id:usize,p:Settings){
     if BUSY.swap(true,Ordering::SeqCst){return}
     win::reset();
-    status(match id{31=>"Checking display…",34=>"Restoring…",_=>"Starting…"});
+    status(match id{31=>"Checking display…",34=>"Restoring…",36=>"Checking display…",_=>"Starting…"});
     std::thread::spawn(move||{
         let outcome=std::panic::catch_unwind(||{
             p.apply();
-            match id{31=>benchmark(),32=>execute(false),33=>execute(true),34=>recovery::manual(),_=>Err("Invalid action".into())}
+            match id{31=>benchmark(),32=>execute(false),33=>execute(true),34=>recover(),36=>set_aside(),_=>Err("Invalid action".into())}
         }).unwrap_or_else(|_|Err("Engine interrupted. Check Recovery.".into()));
         match outcome{
             Ok(()) if id==31=>(),
-            Ok(())=>status("Desktop restored   /   Standby"),
-            Err(e) if e=="Stop requested"=>{log("Stop requested");status("Stopped   /   Standby");}
+            Ok(()) if id==36=>{log("Saved session put away. The display was already normal.");status("Standby. The saved session was put away")}
+            Ok(())=>status("Standby. Desktop restored"),
+            Err(e) if e=="Stop requested"=>{log("Stop requested");status("Standby. Detection stopped");}
             Err(e)=>{log(format!("Stopped: {e}"));status(&e);post(85);}
         }
         BUSY.store(false,Ordering::SeqCst);
         post(83);
+        if id==34{post(86);}
     });
 }
 
 #[path="skin.rs"]
 mod skin;
 static SLIDER_PROC:AtomicIsize=AtomicIsize::new(0);
+// Whether the user last moved through the window with the keyboard. Only then the
+// control in use gets an outline. Windows also shows its own to mouse users.
+static KEYS:AtomicBool=AtomicBool::new(false);
+fn by_keyboard(message:u32,key:usize)->Option<bool>{
+    match message{
+        WM_KEYDOWN if matches!(key,9|37..=40)=>Some(true),
+        WM_LBUTTONDOWN|WM_RBUTTONDOWN|WM_MBUTTONDOWN=>Some(false),
+        _=>None
+    }
+}
+// The resolution menu is open. Windows draws owner-drawn menus with hard corners.
+static LIST:AtomicBool=AtomicBool::new(false);
+unsafe fn dwm(window:HWND,attribute:u32,value:i32){
+    #[link(name="dwmapi")]
+    extern "system" {fn DwmSetWindowAttribute(hwnd:isize,attribute:u32,value:*const i32,size:u32)->i32;}
+    DwmSetWindowAttribute(window,attribute,&value,4);
+}
 unsafe extern "system" fn slider(h:HWND,msg:u32,w:usize,l:isize)->isize{
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetCapture,ReleaseCapture,GetCapture,SetFocus};
     match msg{
@@ -117,6 +157,9 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
     match msg{
         WM_PAINT if h!=HOST.load(Ordering::Relaxed)=>{skin::paint(h);return 0}
         WM_ERASEBKGND if h!=HOST.load(Ordering::Relaxed)=>return 1,
+        // The menu is on screen. Windows 10 ignores the rounding.
+        WM_ENTERIDLE if w==2 && l!=0 && LIST.load(Ordering::Relaxed)=>{dwm(l,33,2);skin::frame(l);}
+        WM_MEASUREITEM if l!=0=>{skin::measure(&mut *(l as *mut MEASUREITEMSTRUCT));return 1}
         WM_DRAWITEM if l!=0=>{skin::draw(&*(l as *const DRAWITEMSTRUCT));return 1}
         WM_CTLCOLORSTATIC|WM_CTLCOLOREDIT=>{
             let dc=w as isize;
@@ -130,6 +173,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
             SetDCBrushColor(w as isize,skin::base(GetDlgCtrlID(l) as u32));
             return GetStockObject(DC_BRUSH)
         }
+        WM_SETCURSOR if GetDlgCtrlID(w as isize)==75=>{SetCursor(LoadCursorW(0,IDC_HAND));return 1}
         WM_COMMAND if w>>16==0=>post(w&65535),
         WM_CLOSE=>post(70),
         WM_SIZE if w==1=>post(70),
@@ -154,7 +198,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
 struct App{
     host:HWND,window:HWND,instance:HINSTANCE,icon:HICON,scale:f64,
     fonts:[HFONT;6],p:Settings,page:usize,controls:Vec<HWND>,
-    tray:bool,quit:bool,smoke:bool,saved:startup::Loaded,
+    tray:bool,quit:bool,smoke:bool,saved:startup::Loaded,modes:Vec<Mode>,
 }
 impl App{
     fn px(&self,v:i32)->i32{(v as f64*self.scale).round() as i32}
@@ -176,12 +220,10 @@ impl App{
             let (width,height)=(bounds.right-bounds.left,bounds.bottom-bounds.top);
             let x=(GetSystemMetrics(SM_CXSCREEN)-width).max(0)/2;
             let y=(GetSystemMetrics(SM_CYSCREEN)-height-40).max(0)/2;
-            self.window=CreateWindowExW(WS_EX_COMPOSITED,wide("StretchPilotAlpha3").as_ptr(),wide(&format!("StretchPilot    /    VALORANT     •     {LABEL}")).as_ptr(),
+            self.window=CreateWindowExW(WS_EX_COMPOSITED,wide("StretchPilotAlpha3").as_ptr(),wide(&format!("StretchPilot {LABEL} for VALORANT")).as_ptr(),
                 style,x,y,width,height,0,0,self.instance,null());
             if self.window==0{return}
-            #[link(name="dwmapi")]
-            extern "system" {fn DwmSetWindowAttribute(hwnd:isize,attribute:u32,value:*const i32,size:u32)->i32;}
-            DwmSetWindowAttribute(self.window,20,&1,4);
+            dwm(self.window,20,1);
             for (i,size) in [15,16,27,12,19,12].iter().enumerate(){
                 self.fonts[i]=CreateFontW(-self.px(*size),0,0,0,if i==0 || i==3{400}else if i==2 || i==4{700}else{600},0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
             }
@@ -191,6 +233,7 @@ impl App{
         ShowWindow(self.window,SW_RESTORE);
         SetForegroundWindow(self.window);
     }
+    fn offered(&self)->bool{self.modes.is_empty() || self.modes.contains(&preferences::PRESETS[self.p.preset].0)}
     unsafe fn hide(&mut self){
         if self.window==0{return}
         if !self.tray && !self.smoke{ShowWindow(self.window,SW_RESTORE);warn(self.window,"Tray unavailable. Use Quit to close.");return}
@@ -212,12 +255,13 @@ impl App{
     }
     unsafe fn build(&mut self){
         for (i,title) in skin::NAV.iter().enumerate(){self.add(10+i as i32,title,14,105+i as i32*50,156,42);}
+        self.add(75,"Abid Qayyum",14,508,156,34);
         self.add(70,"Hide in tray",18,551,148,38);
         self.add(74,"Quit",18,593,148,35);
         self.add(31,"Check profile",544,574,131,47);
         self.add(35,"Stop and restore",685,574,158,47);
         self.add(33,"▶   Start",853,574,121,47);
-        for (i,ratio) in ["16 : 9","1.45 : 1","3 : 2","4 : 3"].iter().enumerate(){
+        for (i,ratio) in skin::BUTTONS.iter().enumerate(){
             self.add(24+i as i32,ratio,514+i as i32*117,166,108,38);
         }
         self.add(20,"Resolution",514,216,459,43);
@@ -256,7 +300,9 @@ impl App{
         if self.window==0{return}
         let running=busy();
         let pending=journal().exists();
-        let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.icon,active:running,pending}));
+        // A disabled monitor entry can change the list, so read it only on the normal desktop.
+        if !running && !pending{self.modes=win::modes();}
+        let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.icon,active:running,pending,offered:self.offered()}));
         let previous=old.map(|s|s.page);
         self.resolution_text();
         for &c in &self.controls{
@@ -292,6 +338,7 @@ impl App{
         if self.window==0{return}
         let Some(mut scene)=skin::SCENE.get() else{return self.render()};
         let old=std::mem::replace(&mut scene.prefs,self.p);
+        scene.offered=self.offered();
         skin::SCENE.set(Some(scene));
         if old.preset!=self.p.preset{self.resolution_text();}
         let (controls,areas)=skin::affected(old,self.p);
@@ -313,16 +360,30 @@ impl App{
         self.controls.iter().filter(|&&c|IsWindowVisible(c)!=0 && GetUpdateRect(c,std::ptr::null_mut(),0)!=0)
             .map(|&c|GetDlgCtrlID(c)).collect()
     }
-    unsafe fn resolutions(&self){
+    unsafe fn resolutions(&mut self){
+        self.modes=win::modes();
+        // The rows have to outlive the menu, which only keeps their addresses.
+        let rows=skin::rows(self.p.preset,&self.modes);
         let menu=CreatePopupMenu();
-        for (i,(m,ratio)) in preferences::PRESETS.iter().enumerate(){
-            let flags=if self.p.preset==i{MF_CHECKED}else{MF_STRING};
-            AppendMenuW(menu,flags,100+i,wide(&format!("{} × {}     {}     {} Hz",m[0],m[1],ratio,m[2])).as_ptr());
+        let back=CreateSolidBrush(skin::CARD);
+        let mut info:MENUINFO=zeroed();
+        (info.cbSize,info.fMask,info.hbrBack)=(size_of::<MENUINFO>() as u32,MIM_BACKGROUND,back);
+        SetMenuInfo(menu,&info);
+        for row in &rows{
+            let (flags,id)=match row.choice{
+                Some(i) if i==self.p.preset=>(MF_CHECKED,100+i),
+                Some(i)=>(MF_STRING,100+i),
+                None=>(MF_DISABLED,0),
+            };
+            AppendMenuW(menu,MF_OWNERDRAW|flags,id,row as *const skin::Row as *const u16);
         }
         let mut rect=zeroed();
         GetWindowRect(GetDlgItem(self.window,20),&mut rect);
-        let selected=TrackPopupMenu(menu,TPM_RETURNCMD,rect.left,rect.bottom,0,self.window,null());
+        LIST.store(true,Ordering::Relaxed);
+        let selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NOANIMATION,rect.left,rect.bottom,0,self.window,null());
+        LIST.store(false,Ordering::Relaxed);
         DestroyMenu(menu);
+        DeleteObject(back);
         if selected!=0{post(selected as usize);}
     }
     unsafe fn menu(&self){
@@ -338,8 +399,8 @@ impl App{
         if selected!=0{post(selected as usize)}
     }
     unsafe fn action(&mut self,id:usize)->bool{
-        if busy() && matches!(id,20..=34|40..=50|100..=104|210..=300){return true}
-        if matches!(id,22..=27|100..=104|210..=300){
+        if busy() && matches!(id,20..=34|40..=50|100..=139|210..=300){return true}
+        if matches!(id,22..=27|100..=139|210..=300){
             if (210..=300).contains(&id) && self.p.brightness==(id-200) as u8{return true}
             const CHANGED:&str="Profile changed. Check before starting.";
             let mut status=STATUS.lock().unwrap();
@@ -352,20 +413,20 @@ impl App{
             10..=15=>{if self.page==id-10{return true}self.page=id-10;}
             20=>{self.resolutions();return true}
             21=>return true,
-            24..=27=>self.p.preset=[4,0,1,3][id-24],
-            100..=104=>self.p.preset=id-100,
+            24..=27=>self.p.preset=preferences::best(skin::BUTTONS[id-24],&self.modes),
+            100..=139=>self.p.preset=(id-100).min(preferences::PRESETS.len()-1),
             210..=300=>self.p.brightness=(id-200) as u8,
             22=>self.p.brightness=self.p.brightness.saturating_sub(10).max(10),
             23=>self.p.brightness=(self.p.brightness+10).min(100),
             31=>work(id,self.p),
             32|33=>{
                 if journal().exists(){self.page=3;}
-                else if id==33 || confirm(self.window,&format!("Preview {} for ten seconds? The built-in monitor entry will be temporarily disabled.",self.p.summary())){
+                else if id==33 || confirm(self.window,&format!("Preview {} The built-in monitor entry will be disabled for ten seconds. Continue?",self.p.summary())){
                     work(id,self.p)
                 }
             }
             34=>if !journal().exists(){status("No recovery pending")}else if confirm(self.window,"Restore the saved monitor, desktop and brightness?"){work(id,self.p)},
-            35=>if busy(){status("Stopping…");win::stop()},
+            35=>if busy(){progress("Stopping…");win::stop()},
             40|50=>{
                 match startup::save(self.p,id==50,self.saved,|question|confirm(self.window,question)){
                     Ok(true)=>{self.saved=startup::Loaded::Saved(self.p);status("Profile and settings saved");}
@@ -385,6 +446,7 @@ impl App{
             61=>{self.refresh_log();return true}
             62=>check_update(),
             63=>{ShellExecuteW(self.window,wide("open").as_ptr(),wide("https://github.com/AbidQayyumBaharuddin/StretchPilot/releases").as_ptr(),null(),null(),SW_SHOWNORMAL);return true}
+            75=>{ShellExecuteW(self.window,wide("open").as_ptr(),wide("https://github.com/AbidQayyumBaharuddin/StretchPilot").as_ptr(),null(),null(),SW_SHOWNORMAL);return true}
             70=>{self.hide();return true}
             71=>{self.open();return true}
             72=>{self.menu();return true}
@@ -396,7 +458,7 @@ impl App{
                 return true
             }
             74=>{
-                if busy(){self.quit=true;win::stop();status("Restoring before exit…");}
+                if busy(){self.quit=true;win::stop();progress("Restoring before exit…");}
                 else{return false}
             }
             80=>{
@@ -413,9 +475,18 @@ impl App{
                 if journal().exists(){self.page=3;self.open();}
             }
             85=>{self.open();}
+            86=>{
+                // Released before the question, which runs its own message loop.
+                let found=LEFTOVER.lock().unwrap().as_ref().map(|left|left.brightness);
+                if let Some(brightness)=found{
+                    if confirm(self.window,&leftover_question(brightness)){work(36,self.p)}
+                    else{LEFTOVER.lock().unwrap().take();}
+                }
+                return true
+            }
             _=>return true
         }
-        if matches!(id,22..=27|41..=44|100..=104|210..=300){self.adjust();}else{self.render();}
+        if matches!(id,22..=27|41..=44|100..=139|210..=300){self.adjust();}else{self.render();}
         true
     }
 }
@@ -455,8 +526,8 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     // and the tray icon never returns after Explorer restarts.
     ChangeWindowMessageFilterEx(host,SHELL.load(Ordering::Relaxed),MSGFLT_ALLOW,std::ptr::null_mut());
     let scale=(GetDpiForSystem() as f64/96.0).min(GetSystemMetrics(SM_CYSCREEN) as f64/740.0).min(GetSystemMetrics(SM_CXSCREEN) as f64/1040.0);
-    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved};
-    status(warning.unwrap_or("Standby   /   Start before pressing Play"));
+    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved,modes:vec![]};
+    status(warning.unwrap_or("Standby. Press Start before you press Play"));
     if smoke{
         for factor in [1.0,1.75]{
             app.scale=factor;
@@ -480,7 +551,7 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
                     &format!("Action {code} redraws {redrawn:?}"))?;
             }
             (app.p.brightness,app.p.preset)=(p.brightness,p.preset);
-            status("Standby   /   Start before pressing Play");
+            status("Standby. Press Start before you press Play");
             app.render();
             if factor==1.0 && std::env::var_os("CI").is_some(){skin::sample(app.window)?;}
             BUSY.store(true,Ordering::SeqCst);
@@ -505,12 +576,15 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
         if !p.hidden || !app.tray{app.open();}
         if detect{work(33,p);}
     }else{
-        app.page=3;status("Recovery pending   /   Close VALORANT first");app.open();
+        app.page=3;status("Recovery pending. Close VALORANT first");app.open();
     }
     if p.updates{check_update();}
     let mut msg:MSG=zeroed();
     while GetMessageW(&mut msg,0,0,0)>0{
         let mut open=true;
+        if let Some(keys)=by_keyboard(msg.message,msg.wParam){
+            if KEYS.swap(keys,Ordering::Relaxed)!=keys{InvalidateRect(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus(),null(),0);}
+        }
         if msg.hwnd==host && msg.message==ACTION{
             open=app.action(msg.wParam);
         }else if app.window==0 || IsDialogMessageW(app.window,&msg)==0{
@@ -559,11 +633,11 @@ mod tests{
         let h=CreateWindowExW(0,name.as_ptr(),null(),0,0,0,0,0,HWND_MESSAGE,0,0,null());
         assert_ne!(h,0);
         // A start, save and toggle click are dropped. Repeats are merged.
-        for code in [80,33,83,80,50,41,74,71]{PostMessageW(h,ACTION,code,0);}
+        for code in [80,33,83,86,80,50,41,36,74,71]{PostMessageW(h,ACTION,code,0);}
         let mut msg:MSG=zeroed();
         while PeekMessageW(&mut msg,h,0,0,PM_REMOVE)!=0{DispatchMessageW(&msg);}
         DestroyWindow(h);
-        assert_eq!(std::iter::from_fn(deferred).collect::<Vec<_>>(),[80,83,74,71]);
+        assert_eq!(std::iter::from_fn(deferred).collect::<Vec<_>>(),[80,83,86,74,71]);
     }}
     #[test] fn end_of_session_waits_for_restoration_but_not_forever(){
         let mut left=3;
@@ -574,6 +648,44 @@ mod tests{
         let start=Instant::now();
         settle(||true,||pause(5),Duration::from_millis(60));
         assert!(start.elapsed()>=Duration::from_millis(60) && start.elapsed()<Duration::from_secs(5));
+    }
+    #[test] fn putting_a_session_away_says_what_is_known_about_brightness(){
+        assert!(leftover_question(Some(60)).contains("was 60%"));
+        assert!(leftover_question(None).contains("unknown"));
+        // Only ever follows a question, so without one there is nothing to put away.
+        assert_eq!(set_aside(),Err("Open Recovery and try again".into()));
+    }
+    #[test] fn only_the_keyboard_outlines_a_control(){
+        for key in [9,37,38,39,40]{assert_eq!(by_keyboard(WM_KEYDOWN,key),Some(true));}
+        for button in [WM_LBUTTONDOWN,WM_RBUTTONDOWN,WM_MBUTTONDOWN]{assert_eq!(by_keyboard(button,0),Some(false));}
+        // Moving the mouse, typing and repainting change nothing.
+        for (message,key) in [(WM_MOUSEMOVE,0),(WM_KEYDOWN,32),(WM_KEYUP,9),(WM_PAINT,0)]{assert_eq!(by_keyboard(message,key),None);}
+    }
+    // Every text the user can see, including the activity log. Addresses are fine.
+    #[test] fn no_slash_is_shown(){
+        for source in [include_str!("gui.rs"),include_str!("skin.rs"),include_str!("startup.rs"),include_str!("preferences.rs"),include_str!("main.rs"),
+            include_str!("session.rs"),include_str!("monitor.rs"),include_str!("service.rs"),include_str!("recovery.rs"),include_str!("win.rs")]{
+            let code=source.split("#[cfg(test)]\nmod").next().unwrap().split("#[cfg(test)]\r\nmod").next().unwrap().replace("'\"'","");
+            for line in code.lines(){
+                let (mut text,mut inside,mut last)=(String::new(),false,' ');
+                for c in line.chars(){
+                    if !inside && c=='/' && last=='/'{break}
+                    if c=='"' && last!='\\'{
+                        let address=text.starts_with("https://") || text.starts_with("/repos/") || text=="StretchPilot/{VERSION}";
+                        assert!(!inside || address || !text.contains('/'),"{text}");
+                        inside= !inside;text.clear();
+                    }else if inside{text.push(c);}
+                    last=c;
+                }
+            }
+        }
+    }
+    #[test] fn stopping_does_not_hide_what_the_user_has_to_do(){
+        for (shown,expected) in [("Ready","Stopping…"),(DISCONNECT,DISCONNECT)]{
+            *STATUS.lock().unwrap()=shown.into();
+            progress("Stopping…");
+            assert_eq!(*STATUS.lock().unwrap(),expected);
+        }
     }
     #[test] fn icon_is_added_only_when_it_is_missing(){
         for (modify,add,expected,calls) in [(true,false,true,1),(false,true,true,2),(false,false,false,2)]{
