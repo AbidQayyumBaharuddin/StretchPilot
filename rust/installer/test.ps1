@@ -61,7 +61,9 @@ function Invoke-SignIn([string]$operation) {
   $env:STRETCHPILOT_OPERATION=$operation
   Push-Location $app
   try { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command $signIn | Out-Host } finally { Pop-Location }
-  return $LASTEXITCODE
+  $answer=$LASTEXITCODE
+  $global:LASTEXITCODE=0 # GitHub would take the last answer for a failed step
+  return $answer
 }
 function Get-Sid([string]$user) {
   if ($user -like 'S-1-*') { return $user }
