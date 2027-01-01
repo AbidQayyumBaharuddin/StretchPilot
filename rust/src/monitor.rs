@@ -96,19 +96,28 @@ impl ExitSignal{
 }
 impl Drop for ExitSignal{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
 
-#[derive(Default)]
-struct Processes{ids:Vec<u32>,signals:Vec<ExitSignal>,checked:Option<Instant>}
-impl Processes{
+struct Processes<S=ExitSignal>{ids:Vec<u32>,signals:Vec<S>,checked:Option<Instant>}
+impl<S> Default for Processes<S>{
+    fn default()->Self{Self{ids:vec![],signals:vec![],checked:None}}
+}
+impl Processes<ExitSignal>{
     fn refresh(&mut self,force:bool)->Result<bool>{
+        self.refresh_with(force,Instant::now,win::game_ids,ExitSignal::open,ExitSignal::ended)
+    }
+}
+impl<S> Processes<S>{
+    fn refresh_with(&mut self,force:bool,now:impl Fn()->Instant,
+        snapshot:impl FnOnce()->Result<Vec<u32>>,open:impl FnMut(u32)->Option<S>,
+        ended:impl Fn(&S)->bool)->Result<bool>{
         let interval=if self.ids.is_empty(){250}else if self.signals.len()!=self.ids.len(){1000}else{10000};
-        let stale=self.checked.is_none_or(|t|t.elapsed()>=Duration::from_millis(interval));
-        if !force && !stale && !self.signals.iter().any(ExitSignal::ended){return Ok(false)}
-        let ids=win::game_ids()?;
-        if ids!=self.ids || self.signals.len()!=ids.len() || self.signals.iter().any(ExitSignal::ended){
-            self.signals=ids.iter().copied().filter_map(ExitSignal::open).collect();
+        let stale=self.checked.is_none_or(|t|now().duration_since(t)>=Duration::from_millis(interval));
+        if !force && !stale && !self.signals.iter().any(&ended){return Ok(false)}
+        let ids=snapshot()?;
+        if ids!=self.ids || self.signals.len()!=ids.len() || self.signals.iter().any(ended){
+            self.signals=ids.iter().copied().filter_map(open).collect();
             self.ids=ids;
         }
-        self.checked=Some(Instant::now());
+        self.checked=Some(now());
         Ok(true)
     }
 }
@@ -145,13 +154,20 @@ fn finished(preview:bool,game:bool,elapsed:Duration,missing:&mut Option<Duration
 pub fn wait_for_exit(listener:&service::Listener)->Result<()>{
     log("Desktop restored. Waiting for VALORANT to exit.");
     let start=Instant::now();
-    let mut missing=None;
     let mut processes=Processes::default();
-    loop{
-        check_stop()?;
+    observe_exit(check_stop,||{
         processes.refresh(listener.changed()?)?;
-        if finished(false,!processes.ids.is_empty(),start.elapsed(),&mut missing){return Ok(())}
-        pause(250);
+        Ok((!processes.ids.is_empty(),start.elapsed()))
+    },pause)
+}
+fn observe_exit(mut stop:impl FnMut()->Result<()>,
+    mut sample:impl FnMut()->Result<(bool,Duration)>,mut sleep:impl FnMut(u64))->Result<()>{
+    let mut missing=None;
+    loop{
+        stop()?;
+        let (game,elapsed)=sample()?;
+        if finished(false,game,elapsed,&mut missing){return Ok(())}
+        sleep(250);
     }
 }
 
@@ -223,6 +239,56 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn refresh_deadlines_follow_handle_coverage(){
+        for (ids,deadline) in [(vec![],250),(vec![1,2],1000),(vec![1],10000)]{
+            let base=Instant::now();
+            let mut p=Processes::<u32>::default();
+            for (ms,due) in [(0,true),(deadline-1,false),(deadline,true)]{
+                let ran=p.refresh_with(false,||base+Duration::from_millis(ms),
+                    ||{assert!(due);Ok(ids.clone())},|id|(id==1).then_some(id),|_|false).unwrap();
+                assert_eq!(ran,due);
+            }
+        }
+    }
+    #[test] fn duplicate_events_reuse_handles_but_ended_pid_is_reopened(){
+        let t=Instant::now();
+        let mut p=Processes::<u32>::default();
+        let mut opens=0;
+        for (force,ended,pid,generation) in [(false,false,1,1),(true,false,1,1),
+            (true,false,1,1),(false,true,1,2),(true,false,2,3)]{
+            assert!(p.refresh_with(force,||t,||Ok(vec![pid]),
+                |_|{opens+=1;Some(opens)},|_|ended).unwrap());
+            assert_eq!(p.ids,[pid]);
+            assert_eq!(p.signals,[generation]);
+        }
+    }
+    #[test] fn snapshot_error_does_not_claim_exit_or_postpone_retry(){
+        let t=Instant::now();
+        let mut p=Processes::<u32>{ids:vec![7],signals:vec![],checked:Some(t)};
+        let now=||t+Duration::from_secs(1);
+        assert_eq!(p.refresh_with(false,now,||Err("snapshot".into()),Some,|_|false),Err("snapshot".into()));
+        assert_eq!(p.ids,[7]);
+        assert_eq!(p.checked,Some(t));
+        assert!(p.refresh_with(false,now,||Ok(vec![7]),Some,|_|false).unwrap());
+        assert_eq!(p.signals,[7]);
+    }
+    #[test] fn exit_wait_restarts_absence_clock_on_relaunch(){
+        let mut samples=[(true,0),(false,250),(true,4000),(false,4250),(false,8000),(false,8250)].into_iter();
+        observe_exit(||Ok(()),||{
+            let (game,ms)=samples.next().unwrap();
+            Ok((game,Duration::from_millis(ms)))
+        },|ms|assert_eq!(ms,250)).unwrap();
+        assert!(samples.next().is_none());
+    }
+    #[test] fn stop_and_listener_failure_interrupt_exit_wait(){
+        let mut checks=0;
+        let mut samples=0;
+        let result=observe_exit(||{checks+=1;guard(checks<3,"Stop requested")},
+            ||{samples+=1;Ok((true,Duration::ZERO))},|_|{});
+        assert_eq!(result,Err("Stop requested".into()));
+        assert_eq!(samples,2);
+        assert_eq!(observe_exit(||Ok(()),||Err("listener".into()),|_|panic!()),Err("listener".into()));
+    }
     #[test] fn preview_timeout_and_unexpected_launch(){
         let mut missing=None;
         assert!(!finished(true,false,Duration::from_millis(9999),&mut missing));

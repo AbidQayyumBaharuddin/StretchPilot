@@ -19,10 +19,19 @@ fn log(message:impl AsRef<str>){
     let raw=message.as_ref();
     let message=format!("{}  {}",service::clock(),raw);
     let _=writeln!(io::stdout(),"{message}");
-    if let Ok(mut file)=OpenOptions::new().create(true).append(true).open(root().join("alpha3.log")){
-        let _=writeln!(file,"{message}");
-    }
+    append(&root(),&message);
     gui::event(raw);
+}
+// The app can run for months in the tray. Keep this log and one older one.
+const LOG_LIMIT:u64=1024*1024;
+fn append(folder:&std::path::Path,line:&str){
+    let path=folder.join("alpha3.log");
+    if fs::metadata(&path).is_ok_and(|m|m.len()>=LOG_LIMIT){
+        let _=fs::rename(&path,folder.join("alpha3.old.log"));
+    }
+    if let Ok(mut file)=OpenOptions::new().create(true).append(true).open(path){
+        let _=writeln!(file,"{line}");
+    }
 }
 fn guard(condition:bool,message:&str)->Result<()>{
     if condition {Ok(())}else{Err(message.into())}
@@ -104,6 +113,21 @@ mod tests{
         let mut ran=false;
         let result=guard(false,"stop").map(|_|ran=true);
         assert!(result.is_err() && !ran);
+    }
+    #[test] fn log_size_is_bounded_and_recent_lines_survive(){
+        let dir=std::env::temp_dir().join(format!("stretchpilot-test-{}-log",std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (log,old)=(dir.join("alpha3.log"),dir.join("alpha3.old.log"));
+        let line="x".repeat(99_999);
+        for i in 0..30{append(&dir,&format!("{i:02}{line}"));}
+        let sizes=[&log,&old].map(|f|fs::metadata(f).unwrap().len());
+        let count=fs::read_dir(&dir).unwrap().count();
+        let all=fs::read_to_string(&old).unwrap()+&fs::read_to_string(&log).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(count,2);
+        assert!(sizes.iter().all(|&s|s<LOG_LIMIT+200_000),"{sizes:?}");
+        let kept:Vec<u32>=all.lines().map(|l|l[..2].parse().unwrap()).collect();
+        assert!(kept.len()>=10 && kept.last()==Some(&29) && kept.windows(2).all(|w|w[1]==w[0]+1),"{kept:?}");
     }
     #[test] fn deadline(){assert!(wait_for(||false,0,false).is_err());}
 }

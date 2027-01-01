@@ -25,7 +25,7 @@ Hiding the dashboard destroys its controls and fonts, keeping the tray host and 
 
 Use **Ctrl + Alt + F10** to request a stop. Keep both processes running during recovery. The helper attempts restoration if the main app unexpectedly exits. It cannot cover a system hang, power loss or termination of both processes. If recovery remains pending, close VALORANT, open **Recovery** and select **Recover saved session**. If necessary restart Windows and use 1.3.0 **Stop and restore**. Preserve recovery.json. Older journal formats require 1.3.0.
 
-Settings and activity are in `%LOCALAPPDATA%\StretchPilot\alpha3.json` and `alpha3.log`. Review logs before sharing. The Activity page copies the recent tail of the log.
+Settings and activity are in `%LOCALAPPDATA%\StretchPilot\alpha3.json` and `alpha3.log`. At 1 MB the log moves to `alpha3.old.log`, which replaces the previous one. Review logs before sharing. The Activity page copies the recent tail of the log.
 
 ## Build
 

@@ -1,5 +1,7 @@
 use super::*;
 use preferences::{Settings,wide};
+#[path="startup.rs"]
+mod startup;
 use std::{mem::{size_of,zeroed},ptr::null,sync::{Mutex,atomic::{AtomicIsize,AtomicBool}}};
 use windows_sys::Win32::{
     Foundation::*, Graphics::Gdi::*, System::{LibraryLoader::GetModuleHandleW,Threading::CreateMutexW},
@@ -34,7 +36,27 @@ pub fn event(s:&str){
     else if s.starts_with("Check passed"){status(s)}
     else{post(81)}
 }
-pub fn alert(s:&str){unsafe{MessageBoxW(0,wide(s).as_ptr(),wide("StretchPilot").as_ptr(),MB_ICONWARNING);}}
+// Engine and system actions that arrive while a message box or menu runs its own
+// message loop. Without this they are lost, and the dashboard misses a session
+// ending or a Quit. Clicks made behind a dialog are still dropped.
+static DEFERRED:Mutex<Vec<usize>>=Mutex::new(vec![]);
+fn defer(code:usize){
+    let mut waiting=DEFERRED.lock().unwrap();
+    if matches!(code,71|73|74|80..=85) && !waiting.contains(&code){waiting.push(code);}
+}
+fn deferred()->Option<usize>{
+    let mut waiting=DEFERRED.lock().unwrap();
+    (!waiting.is_empty()).then(||waiting.remove(0))
+}
+// Windows ends the process soon after WM_ENDSESSION returns, and gives a window
+// five seconds. Use them to restore the desktop and brightness.
+fn settle(mut busy:impl FnMut()->bool,mut turn:impl FnMut(),limit:Duration){
+    let start=Instant::now();
+    while busy() && start.elapsed()<limit{turn();}
+}
+fn keep_icon(mut notify:impl FnMut(u32)->bool)->bool{notify(NIM_MODIFY) || notify(NIM_ADD)}
+pub fn alert(s:&str){warn(0,s)}
+fn warn(h:HWND,s:&str){unsafe{MessageBoxW(h,wide(s).as_ptr(),wide("StretchPilot").as_ptr(),MB_ICONWARNING);}}
 fn confirm(h:HWND,s:&str)->bool{unsafe{
     MessageBoxW(h,wide(s).as_ptr(),wide("StretchPilot   /   Confirm").as_ptr(),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES
 }}
@@ -104,6 +126,16 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
         WM_CLOSE=>post(70),
         WM_SIZE if w==1=>post(70),
         WM_QUERYENDSESSION=>{win::stop();return 1}
+        WM_ENDSESSION=>if w!=0{
+            win::stop();
+            settle(busy,||{
+                // Answer messages sent by the display change while waiting.
+                let mut msg:MSG=zeroed();
+                PeekMessageW(&mut msg,0,0,0,PM_NOREMOVE);
+                pause(25);
+            },Duration::from_millis(4500));
+        }
+        ACTION=>defer(w),
         TRAY=>match l as u32{WM_LBUTTONUP=>post(71),WM_RBUTTONUP|WM_CONTEXTMENU=>post(72),_=>()},
         _ if msg==SHELL.load(Ordering::Relaxed) && msg!=0=>post(73),
         _=>return DefWindowProcW(h,msg,w,l)
@@ -114,7 +146,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
 struct App{
     host:HWND,window:HWND,instance:HINSTANCE,icon:HICON,scale:f64,
     fonts:[HFONT;6],p:Settings,page:usize,controls:Vec<HWND>,
-    tray:bool,quit:bool,smoke:bool,
+    tray:bool,quit:bool,smoke:bool,saved:startup::Loaded,
 }
 impl App{
     fn px(&self,v:i32)->i32{(v as f64*self.scale).round() as i32}
@@ -153,7 +185,7 @@ impl App{
     }
     unsafe fn hide(&mut self){
         if self.window==0{return}
-        if !self.tray && !self.smoke{ShowWindow(self.window,SW_RESTORE);alert("Tray unavailable. Use Quit to close.");return}
+        if !self.tray && !self.smoke{ShowWindow(self.window,SW_RESTORE);warn(self.window,"Tray unavailable. Use Quit to close.");return}
         DestroyWindow(self.window);
         self.window=0;self.controls.clear();skin::SCENE.set(None);
         for f in self.fonts{DeleteObject(f);}
@@ -297,18 +329,11 @@ impl App{
             34=>if !journal().exists(){status("No recovery pending")}else if confirm(self.window,"Restore the saved monitor, desktop and brightness?"){work(id,self.p)},
             35=>if busy(){status("Stopping…");win::stop()},
             40|50=>{
-                let old=Settings::load();
-                if self.p.detect && (!old.detect || old.preset!=self.p.preset || old.brightness!=self.p.brightness) &&
-                    !confirm(self.window,&format!("Start detection automatically for {}? The monitor entry will be temporarily disabled when VALORANT opens.",self.p.summary())){return true}
-                let result=(||->Result<()>{
-                    if old.login!=self.p.login{preferences::login(self.p.login)?;}
-                    if let Err(e)=self.p.save(){
-                        if old.login!=self.p.login{let _=preferences::login(old.login);}
-                        return Err(e)
-                    }
-                    Ok(())
-                })();
-                match result{Ok(())=>status("Profile and settings saved"),Err(e)=>alert(&e)}
+                match startup::save(self.p,id==50,self.saved,|question|confirm(self.window,question)){
+                    Ok(true)=>{self.saved=startup::Loaded::Saved(self.p);status("Profile and settings saved");}
+                    Ok(false)=>return true,
+                    Err(e)=>{status("Settings could not be saved");warn(self.window,&e);}
+                }
             }
             41=>self.p.login=!self.p.login,
             42=>self.p.detect=!self.p.detect,
@@ -325,13 +350,19 @@ impl App{
             70=>{self.hide();return true}
             71=>{self.open();return true}
             72=>{self.menu();return true}
-            73=>{self.tray=self.notify(NIM_ADD);if !self.tray{self.open();}return true}
+            73=>{
+                // Explorer also announces the taskbar when display scaling changes,
+                // with the icon still there. Never open over a running game.
+                self.tray=keep_icon(|op|self.notify(op));
+                if !self.tray && !win::ACTIVE.load(Ordering::SeqCst){self.open();}
+                return true
+            }
             74=>{
                 if busy(){self.quit=true;win::stop();status("Restoring before exit…");}
                 else{return false}
             }
             80=>{
-                if self.tray{self.notify(NIM_MODIFY);}
+                self.tray=keep_icon(|op|self.notify(op));
                 if self.page==2 && self.window!=0{self.refresh_log();}
                 if self.window!=0{
                     InvalidateRect(self.window,null(),0);
@@ -352,7 +383,16 @@ impl App{
         true
     }
 }
-unsafe fn launch(smoke:bool)->Result<()>{
+unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
+    let saved=if smoke{startup::Loaded::Missing}else{startup::load()};
+    let (p,warning)=saved.initial();
+    let pending=!smoke && journal().try_exists()
+        .map_err(|e|format!("Cannot check pending recovery. Detection is stopped. {e}"))?;
+    let detect=match startup::launch_plan(at_login,&saved,pending){
+        startup::Launch::Skip=>return Ok(()),
+        startup::Launch::Recovery=>None,
+        startup::Launch::Dashboard{detect}=>Some(detect),
+    };
     let _=SetProcessDPIAware();
     let instance=GetModuleHandleW(null());
     let class=wide("StretchPilotAlpha3");
@@ -375,10 +415,12 @@ unsafe fn launch(smoke:bool)->Result<()>{
     guard(host!=0,"Cannot create tray host")?;
     HOST.store(host,Ordering::Relaxed);
     SHELL.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),Ordering::Relaxed);
+    // Explorer is not elevated. Without this Windows discards its announcement
+    // and the tray icon never returns after Explorer restarts.
+    ChangeWindowMessageFilterEx(host,SHELL.load(Ordering::Relaxed),MSGFLT_ALLOW,std::ptr::null_mut());
     let scale=(GetDpiForSystem() as f64/96.0).min(GetSystemMetrics(SM_CYSCREEN) as f64/740.0).min(GetSystemMetrics(SM_CXSCREEN) as f64/1040.0);
-    let p=if smoke{Settings::default()}else{Settings::load()};
-    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke};
-    status("Standby   /   Start before pressing Play");
+    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved};
+    status(warning.unwrap_or("Standby   /   Start before pressing Play"));
     if smoke{
         for factor in [1.0,1.75]{
             app.scale=factor;
@@ -410,20 +452,27 @@ unsafe fn launch(smoke:bool)->Result<()>{
     }
     app.tray=app.notify(NIM_ADD);
     log("StretchPilot Rust 2.0.0-alpha.3.1");
-    if journal().exists(){
-        app.page=3;status("Recovery pending   /   Close VALORANT first");app.open();
-    }else{
+    if let Some(message)=warning{log(message);}
+    if let Some(detect)=detect{
         if !p.hidden || !app.tray{app.open();}
-        if p.detect{work(33,p);}
+        if detect{work(33,p);}
+    }else{
+        app.page=3;status("Recovery pending   /   Close VALORANT first");app.open();
     }
     if p.updates{check_update();}
     let mut msg:MSG=zeroed();
     while GetMessageW(&mut msg,0,0,0)>0{
+        let mut open=true;
         if msg.hwnd==host && msg.message==ACTION{
-            if !app.action(msg.wParam){break}
+            open=app.action(msg.wParam);
         }else if app.window==0 || IsDialogMessageW(app.window,&msg)==0{
             TranslateMessage(&msg);DispatchMessageW(&msg);
         }
+        while open{
+            let Some(code)=deferred() else{break};
+            open=app.action(code);
+        }
+        if !open{break}
     }
     win::stop();
     while busy(){pause(50);}
@@ -432,14 +481,57 @@ unsafe fn launch(smoke:bool)->Result<()>{
     Ok(())
 }
 pub fn run(smoke:bool)->Result<()>{
+    let at_login=!smoke && std::env::args_os().skip(1).any(|arg|arg==startup::LOGIN_ARG);
     fs::create_dir_all(root()).map_err(|e|e.to_string())?;
     unsafe{
         if !smoke && IsUserAnAdmin()==0{
+            // Avoid a stale sign-in prompt. If journal access is uncertain,
+            // leave the check to the elevated process, which re-reads both.
+            if at_login && startup::skip_sign_in(journal().try_exists(),startup::load){
+                log("Sign-in start skipped. Sign-in is off in the saved settings.");
+                return Ok(())
+            }
             use std::os::windows::ffi::OsStrExt;
             let exe:Vec<u16>=std::env::current_exe().map_err(|e|e.to_string())?.as_os_str().encode_wide().chain(Some(0)).collect();
-            guard(ShellExecuteW(0,wide("runas").as_ptr(),exe.as_ptr(),null(),null(),SW_SHOWNORMAL)>32,"Administrator approval required for monitor recovery.")?;
+            let args=startup::elevation_args(at_login);
+            guard(ShellExecuteW(0,wide("runas").as_ptr(),exe.as_ptr(),args.as_ref().map_or(null(),|s|s.as_ptr()),null(),SW_SHOWNORMAL)>32,"Administrator approval required for monitor recovery.")?;
             return Ok(())
         }
-        launch(smoke)
+        launch(smoke,at_login)
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    // Pumps a message-only window the way a message box or menu does.
+    #[test] fn actions_posted_during_a_dialog_reach_the_main_loop(){unsafe{
+        let name=wide("StretchPilotDeferTest");
+        let class=WNDCLASSW{lpfnWndProc:Some(proc),lpszClassName:name.as_ptr(),..zeroed()};
+        assert_ne!(RegisterClassW(&class),0);
+        let h=CreateWindowExW(0,name.as_ptr(),null(),0,0,0,0,0,HWND_MESSAGE,0,0,null());
+        assert_ne!(h,0);
+        // A start, save and toggle click are dropped. Repeats are merged.
+        for code in [80,33,83,80,50,41,74,71]{PostMessageW(h,ACTION,code,0);}
+        let mut msg:MSG=zeroed();
+        while PeekMessageW(&mut msg,h,0,0,PM_REMOVE)!=0{DispatchMessageW(&msg);}
+        DestroyWindow(h);
+        assert_eq!(std::iter::from_fn(deferred).collect::<Vec<_>>(),[80,83,74,71]);
+    }}
+    #[test] fn end_of_session_waits_for_restoration_but_not_forever(){
+        let mut left=3;
+        let mut turns=0;
+        settle(||{left-=1;left>=0},||turns+=1,Duration::from_secs(60));
+        assert_eq!(turns,3);
+        settle(||false,||panic!(),Duration::from_secs(60));
+        let start=Instant::now();
+        settle(||true,||pause(5),Duration::from_millis(60));
+        assert!(start.elapsed()>=Duration::from_millis(60) && start.elapsed()<Duration::from_secs(5));
+    }
+    #[test] fn icon_is_added_only_when_it_is_missing(){
+        for (modify,add,expected,calls) in [(true,false,true,1),(false,true,true,2),(false,false,false,2)]{
+            let mut seen=vec![];
+            assert_eq!(keep_icon(|op|{seen.push(op);if op==NIM_MODIFY{modify}else{add}}),expected);
+            assert_eq!(seen,[NIM_MODIFY,NIM_ADD][..calls]);
+        }
     }
 }

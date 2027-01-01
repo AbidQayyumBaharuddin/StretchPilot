@@ -18,6 +18,11 @@ struct Machine {
     events: Vec<&'static str>,
     mismatch: bool,
     route_changed: bool,
+    route_error: Option<&'static str>,
+    panel_error: Option<&'static str>,
+    // Route queries that fail while Windows re-enumerates after a change.
+    settling: u32,
+    unready: u32,
 }
 
 impl Machine {
@@ -26,6 +31,7 @@ impl Machine {
             mode: BASE, disabled: false, brightness: 60, saved: None,
             armed: false, game: false, launches: vec![], fail: vec![],
             stop_after: None, events: vec![], mismatch: false, route_changed: false,
+            route_error: None, panel_error: None, settling: 0, unready: 0,
         }
     }
     fn step(&mut self, name: &'static str) -> Result<()> {
@@ -52,9 +58,13 @@ fn pause(_: u64) {}
 fn check_stop() -> Result<()> {
     pc(|m| guard(!m.stop_after.is_some_and(|s| m.events.contains(&s)), "Stop requested"))
 }
-fn wait_for(mut test: impl FnMut() -> bool, _: u64, interruptible: bool) -> Result<()> {
-    if interruptible { check_stop()?; }
-    guard(test(), "timeout")
+// One poll for each real 60 ms interval.
+fn wait_for(mut test: impl FnMut() -> bool, ms: u64, interruptible: bool) -> Result<()> {
+    for _ in 0..=ms / 60 {
+        if interruptible { check_stop()?; }
+        if test() { return Ok(()); }
+    }
+    Err("timeout".into())
 }
 
 struct Journal;
@@ -84,9 +94,17 @@ mod win {
     pub struct Path(bool);
     impl Path {
         pub fn same(&self, other: &Self) -> bool { self.0 == other.0 }
-        pub fn panel(&self) -> Result<String> { Ok("fake".into()) }
+        pub fn panel(&self) -> Result<String> {
+            pc(|m| m.panel_error.map_or(Ok("fake".into()), |e| Err(e.into())))
+        }
     }
-    pub fn route() -> Result<Path> { pc(|m| Ok(Path(m.route_changed))) }
+    pub fn route() -> Result<Path> {
+        pc(|m| {
+            if let Some(e) = m.route_error { return Err(e.into()); }
+            if m.unready > 0 { m.unready -= 1; return Err("Display route failed".into()); }
+            Ok(Path(m.route_changed))
+        })
+    }
     pub fn problem(_: &str) -> Result<u32> { pc(|m| Ok(if m.disabled {22} else {0})) }
     pub fn game() -> Result<(bool,bool)> { pc(|m| Ok((m.game,m.game))) }
     pub fn current() -> Result<Mode> {
@@ -102,6 +120,7 @@ mod win {
             if !enable { assert!(m.armed && m.saved.is_some()); }
             m.step(if enable {"enable"} else {"disable"})?;
             m.disabled = !enable;
+            m.unready = m.settling;
             Ok(())
         })
     }
@@ -112,6 +131,7 @@ mod win {
             assert!(m.armed && m.saved.is_some());
             m.step(if mode == BASE {"native"} else {"stretch"})?;
             m.mode = mode;
+            m.unready = m.settling;
             Ok(())
         })
     }
@@ -293,7 +313,10 @@ fn listener_loss_restores_and_next_start_resubscribes() {
 
 #[test]
 fn failed_target_read_prevents_monitoring() {
+    // One failed read is retried. Failing for the whole wait is not.
     pc(|m| m.fail = vec!["read mode"]);
+    execute(false).unwrap();
+    pc(|m| { m.restored(60); *m = Machine::new(); m.fail = vec!["read mode"; 2000 / 60 + 1]; });
     assert_eq!(execute(false).unwrap_err(), "timeout");
     pc(|m| {
         m.restored(60);
@@ -333,4 +356,110 @@ fn mode_drift_after_restore_blocks_ready_without_forcing_display() {
         assert_eq!(m.events.last(), Some(&"exit"));
         assert!(m.saved.is_none() && !m.armed);
     });
+}
+
+const CHANGES: [&str; 8] = ["save","arm","brighten","disable","stretch","enable","native","restore"];
+
+#[test]
+fn unsuitable_displays_are_refused_before_any_change() {
+    type Case = (&'static str, fn(&mut Machine));
+    let cases: [Case; 7] = [
+        ("Use only the laptop screen", |m| m.route_error = Some("Use only the laptop screen")),
+        ("Unexpected topology", |m| m.route_error = Some("Unexpected topology")),
+        ("No internal panel", |m| m.panel_error = Some("No internal panel")),
+        ("Original panel is unavailable", |m| m.disabled = true),
+        ("Expected", |m| m.mode = target()),
+        ("Expected", |m| m.mode = [2560,1600,60,32]),
+        ("validate", |m| m.fail = vec!["validate"]),
+    ];
+    for (reason, prepare) in cases {
+        for watch in [false, true] {
+            pc(|m| { *m = Machine::new(); m.launches = vec![60]; prepare(m); });
+            let before = pc(|m| (m.mode, m.disabled, m.brightness));
+            let error = execute(watch).unwrap_err();
+            assert!(error.starts_with(reason), "{error}");
+            pc(|m| {
+                assert!(!m.events.iter().any(|e| CHANGES.contains(e)), "{reason}: {:?}", m.events);
+                assert_eq!((m.mode, m.disabled, m.brightness), before);
+                assert!(m.saved.is_none() && !m.armed);
+            });
+        }
+    }
+}
+
+#[test]
+fn slow_display_changes_restore_or_stay_recoverable() {
+    let (mut played, mut gave_up, mut pending) = (0, 0, 0);
+    for settling in 0..=260 {
+        pc(|m| { *m = Machine::new(); m.settling = settling; });
+        let outcome = execute(false);
+        pc(|m| {
+            if m.saved.is_some() {
+                // Too slow even for three attempts. The record must survive.
+                assert!(outcome.as_ref().unwrap_err().starts_with("RECOVERY PENDING"));
+                assert_eq!(m.saved, Some(60));
+                pending += 1;
+            } else {
+                m.restored(60);
+                if m.events.contains(&"monitor") { assert!(outcome.is_ok()); played += 1; }
+                else { assert_eq!(outcome, Err("timeout".into())); gave_up += 1; }
+            }
+        });
+    }
+    // Each stage was reached, and a normal driver response plays.
+    assert!(played > 10 && gave_up > 10 && pending > 10, "{played} {gave_up} {pending}");
+}
+
+#[test]
+fn stop_repeated_during_restoration_never_interrupts_it() {
+    for event in ["monitor","enable","native","restore","clear","done"] {
+        pc(|m| { *m = Machine::new(); m.launches = vec![75,40]; m.stop_after = Some(event); });
+        assert_eq!(execute(true).unwrap_err(), "Stop requested");
+        pc(|m| {
+            m.restored(40);
+            assert_eq!(m.launches, vec![75], "{event}: must not serve another launch");
+            for step in ["enable","native","restore","clear","done"] {
+                assert_eq!(m.events.iter().filter(|&&e| e == step).count(), 1, "{event} {step}");
+            }
+        });
+    }
+}
+
+#[test]
+fn long_mixed_sequences_always_end_restored_or_recoverable() {
+    // Fixed seed, so a failure repeats exactly.
+    let mut seed = 0x2545_f491_u32;
+    let mut pick = move |n: u32| {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+        (seed % n) as usize
+    };
+    let faults = ["ready","validate","capture","save","arm","brighten","disable","read mode","stretch",
+        "monitor","disconnect","route","game exits","enable","native","restore","clear","exit"];
+    let stops = ["ready","capture","arm","brighten","disable","stretch","monitor","native","clear","done"];
+    let (mut sessions, mut pending) = (0, 0);
+    for round in 0..3000 {
+        let last = pc(|m| {
+            *m = Machine::new();
+            m.launches = (0..=pick(4)).map(|_| [20,40,60,75,100][pick(5)]).collect();
+            // wait_for_exit in this file expects 60% after a mismatch.
+            m.mismatch = pick(4) == 0 && m.launches.iter().all(|&l| l == 60);
+            m.settling = pick(8) as u32;
+            if pick(2) == 0 { m.fail = vec![faults[pick(18)]; 1 + pick(3)]; }
+            if pick(4) == 0 { m.stop_after = Some(stops[pick(10)]); }
+            (m.launches.clone(), m.fail.clone(), m.stop_after)
+        });
+        let error = execute(true).unwrap_err();
+        pc(|m| {
+            sessions += m.events.iter().filter(|&&e| e == "monitor").count();
+            assert!(!m.armed, "{round} {last:?}: guard left running");
+            if m.saved.is_some() {
+                pending += 1;
+                assert!(error.starts_with("RECOVERY PENDING"), "{round} {last:?}: {error}");
+            } else {
+                assert!(m.mode == BASE && !m.disabled, "{round} {last:?}: {error}");
+                assert!(m.brightness == 60 || last.0.contains(&m.brightness), "{round} {last:?}");
+            }
+        });
+    }
+    assert!(sessions > 2000 && pending > 50, "{sessions} {pending}");
 }

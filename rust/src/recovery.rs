@@ -25,9 +25,6 @@ impl Snapshot{
         guard(win::panel_id(&path)?==self.monitor_id && self.mode==BASE && self.brightness<=100 &&
             self.disable_monitor && self.version==51 && self.pid!=0,"Unsupported recovery record")
     }
-    fn load()->Result<Self>{
-        Self::decode(fs::File::open(journal()).map_err(|e|e.to_string())?)
-    }
     fn decode(input:impl Read)->Result<Self>{
         // Read one byte past the limit. Cutting an oversized file at the limit
         // could leave a valid prefix and hide whatever follows it.
@@ -40,32 +37,78 @@ impl Snapshot{
         snapshot.validate()?;
         Ok(snapshot)
     }
-    pub fn save(&self)->Result<()>{
+    pub fn save(&self)->Result<()>{self.save_to(&root(),||pause(50))}
+    fn save_to(&self,folder:&std::path::Path,wait:impl FnMut())->Result<()>{
         self.validate()?;
-        let tmp=root().join(format!("alpha2-{}.tmp",self.pid));
-        let mut file=OpenOptions::new().create_new(true).write(true).open(&tmp).map_err(|e|e.to_string())?;
-        serde_json::to_writer(&mut file,self).map_err(|e|e.to_string())?;
-        file.sync_all().map_err(|e|e.to_string())?;
-        drop(file);
-        fs::rename(tmp,journal()).map_err(|e|e.to_string())
+        let (file,tmp)=(folder.join("recovery.json"),folder.join(format!("alpha2-{}.tmp",self.pid)));
+        // An existing record holds the only copy of the original brightness.
+        // Path::exists also answers no when the check itself fails.
+        guard(matches!(file.try_exists(),Ok(false)),"Recovery pending. Open Recovery first.")?;
+        // Replace a draft left by a failed attempt. Its process ID is ours.
+        let result=crate::preferences::patiently(wait,||{
+            let mut draft=fs::File::create(&tmp)?;
+            serde_json::to_writer(&mut draft,self)?;
+            draft.sync_all()?;
+            drop(draft);
+            fs::rename(&tmp,&file)
+        });
+        if result.is_err(){let _=fs::remove_file(&tmp);}
+        result.map_err(|e|e.to_string())
     }
-    fn recover(&self)->Result<()>{
-        guard(*self==Self::load()?,"Recovery record changed")?;
-        let path=win::route()?;
-        // Only the saved monitor devnode can be re-enabled. Verify its active
-        // internal route before touching resolution or brightness.
-        let display=Display{path,id:self.monitor_id.clone(),brightness:self.brightness};
-        let mut recovery=Recovery(&display,true);
-        recovery.finish()
-    }
+}
+// A scanner holding the record for a moment must not end recovery after a crash.
+fn open_journal()->Result<fs::File>{
+    crate::preferences::patiently(||pause(50),||fs::File::open(journal())).map_err(|e|e.to_string())
+}
+
+// A macro only so that the crash tests below can run this exact code against
+// fake I/O, as simulation.rs does with session.rs. Names resolve where it is used.
+macro_rules! recovery_flow{()=>{
+fn load()->Result<Snapshot>{
+    Snapshot::decode(open_journal()?)
+}
+fn recover(record:&Snapshot,expected:Option<win::Path>)->Result<()>{
+    guard(*record==load()?,"Recovery record changed")?;
+    let path=if let Some(original)=expected{
+        // Retry unavailable queries during re-enumeration, never a known mismatch.
+        let mut route=None;
+        wait_for(||match win::query_route(){
+            Err(win::RouteError::Query(_))=>false,
+            Err(win::RouteError::Topology(reason))=>{route=Some(Err(reason));true}
+            Ok(path)=>{route=Some(Ok(path));true}
+        },4000,false)
+            .map_err(|_|"Route unavailable. Use manual recovery.")?;
+        let now=route.ok_or("Route unavailable. Use manual recovery.")??;
+        guard(original.same(&now),"Route changed. Use manual recovery.")?;
+        guard(*record==load()?,"Recovery record changed")?;
+        now
+    }else{win::route()?};
+    // Only the saved monitor devnode can be re-enabled. Verify its active
+    // internal route before touching resolution or brightness.
+    let display=Display{path,id:record.monitor_id.clone(),brightness:record.brightness};
+    let mut recovery=Recovery(&display,true);
+    recovery.finish()
 }
 pub fn manual()->Result<()>{
     let _lock=win::arm()?;
     guard(!win::game()?.0,"Close VALORANT before manual recovery")?;
-    let record=Snapshot::load()?;
-
-    record.recover()
+    let record=load()?;
+    recover(&record,None)
 }
+pub fn child()->Result<()>{
+    let record=load()?;
+    let display=win::route()?;
+    guard(display.panel()?==record.monitor_id && win::problem(&record.monitor_id)?==0 &&
+          win::current()?==BASE,"Panel changed before guard startup")?;
+    if disarmed()? {return Ok(())}
+    if !journal().exists(){return Ok(())}
+    // Do not race the parent, a new watcher, or a recovery already in progress.
+    win::recovery_lock()?;
+    log("Recovery guard detected unexpected shutdown");
+    recover(&record,Some(display))
+}
+}}
+recovery_flow!();
 
 // A private pipe closes on parent exit. An explicit DONE disarms the
 // helper after successful recovery. The child has no console of its own.
@@ -116,19 +159,6 @@ pub fn probe()->Result<()>{
 }
 pub fn probe_child()->!{
     std::process::exit(match disarmed(){Ok(true)=>0,Ok(false)=>42,Err(_)=>1})
-}
-pub fn child()->Result<()>{
-    let record=Snapshot::load()?;
-    let display=win::route()?;
-    guard(display.panel()?==record.monitor_id && win::problem(&record.monitor_id)?==0 &&
-          win::current()?==BASE,"Panel changed before guard startup")?;
-    if disarmed()? {return Ok(())}
-    if !journal().exists(){return Ok(())}
-    // Do not race the parent, a new watcher, or a recovery already in progress.
-    win::recovery_lock()?;
-    guard(display.same(&win::route()?),"Route changed. Use manual recovery.")?;
-    log("Recovery guard detected unexpected shutdown");
-    record.recover()
 }
 #[cfg(test)]
 mod tests{
@@ -240,6 +270,57 @@ mod tests{
         }
         assert_eq!(Snapshot::decode(Broken),Err("disk".into()));
     }
+    struct Folder(PathBuf);
+    impl Folder{
+        fn new(name:&str)->Self{
+            let path=std::env::temp_dir().join(format!("stretchpilot-test-{}-{name}",std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn names(&self)->Vec<String>{
+            fs::read_dir(&self.0).unwrap().map(|e|e.unwrap().file_name().into_string().unwrap()).collect()
+        }
+    }
+    impl Drop for Folder{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test] fn publication_replaces_an_old_draft_and_leaves_only_the_record(){
+        let dir=Folder::new("publish");
+        let record=Snapshot::new(PANEL.to_owned(),80);
+        fs::write(dir.0.join(format!("alpha2-{}.tmp",record.pid)),"x".repeat(500)).unwrap();
+        record.save_to(&dir.0,||panic!()).unwrap();
+        assert_eq!(dir.names(),["recovery.json"]);
+        assert_eq!(Snapshot::decode(fs::File::open(dir.0.join("recovery.json")).unwrap()).unwrap(),record);
+    }
+    #[test] fn publication_never_replaces_a_pending_record(){
+        let dir=Folder::new("pending");
+        let file=dir.0.join("recovery.json");
+        // Even one this version cannot read. It may belong to 1.3.0.
+        fs::write(&file,"original").unwrap();
+        let result=Snapshot::new(PANEL.to_owned(),100).save_to(&dir.0,||panic!());
+        assert!(result.unwrap_err().starts_with("Recovery pending"));
+        assert_eq!(fs::read_to_string(&file).unwrap(),"original");
+        assert_eq!(dir.names(),["recovery.json"]);
+    }
+    #[test] fn failed_publication_leaves_nothing_and_does_not_block_the_next(){
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir=Folder::new("refused");
+        let record=Snapshot::new(PANEL.to_owned(),80);
+        let tmp=dir.0.join(format!("alpha2-{}.tmp",record.pid));
+        fs::write(&tmp,"old").unwrap();
+        // Another program holds the draft for good, then only for a moment.
+        let hold=||std::cell::RefCell::new(Some(OpenOptions::new().read(true).share_mode(1).open(&tmp).unwrap()));
+        let held=hold();
+        let mut waits=0;
+        assert!(record.save_to(&dir.0,||waits+=1).is_err());
+        assert_eq!(waits,5);
+        assert!(!dir.0.join("recovery.json").exists());
+        drop(held);
+        let held=hold();
+        record.save_to(&dir.0,||{held.take();}).unwrap();
+        assert_eq!(dir.names(),["recovery.json"]);
+        // A missing folder fails at once and is not created.
+        assert!(record.save_to(&dir.0.join("gone"),||panic!()).is_err());
+        assert!(!dir.0.join("gone").exists());
+    }
     #[test] fn recovery_record(){
         let mut record=Snapshot::new(r"DISPLAY\ABC\123&UID1".to_owned(),80);
         assert!(record.validate().is_ok());
@@ -251,5 +332,479 @@ mod tests{
         record.brightness=80;
         record.monitor_id=r"PCI\GPU\123".into();
         assert!(record.validate().is_err());
+    }
+}
+
+// Runs the real session and recovery code against one fake PC and ends a chosen
+// process before or after any single operation. A dead process can no longer
+// change anything, which also stops its destructors from hiding the crash.
+// Explicit imports only, so a missing fake cannot fall back to real Windows I/O.
+#[cfg(test)]
+mod crash{
+    use super::Snapshot;
+    use crate::{guard,level,target,Mode,Result,BASE};
+    use std::{cell::RefCell,sync::{atomic::Ordering,mpsc,Arc,Mutex},thread::JoinHandle,time::Instant};
+    include!("session.rs");
+    recovery_flow!();
+
+    const PANEL:&str=r"DISPLAY\ABC\123&UID1";
+    const DESKTOP:u8=60;
+    const APP:usize=0;
+    const GUARD:usize=1;
+    const RESTARTED:usize=2;
+    const RESTORE:[&str;4]=["enable","native","brightness","clear"];
+
+    #[derive(Clone,Copy,Debug,PartialEq)]
+    enum Play{Preview,Game,Mismatch}
+    // Operation number, and whether the operation took effect first.
+    type Death=(usize,bool);
+    #[derive(Default)]
+    struct Process{dead:bool,steps:usize,dies:Option<Death>}
+    struct Pc{
+        mode:Mode,disabled:bool,brightness:u8,route:u8,route_errors:u32,mode_errors:u32,game:bool,play:Play,
+        draft:Option<Vec<u8>>,journal:Option<Vec<u8>>,armed:bool,other_route_once:bool,
+        process:[Process;3],at_death:Option<fn(&mut Pc)>,
+        writes:Vec<(usize,usize,&'static str)>,guard:Option<JoinHandle<Result<()>>>,
+    }
+    impl Pc{
+        fn new(play:Play)->Self{
+            Self{mode:BASE,disabled:false,brightness:DESKTOP,route:1,route_errors:0,mode_errors:0,game:play!=Play::Preview,play,
+                draft:None,journal:None,armed:false,other_route_once:false,process:Default::default(),at_death:None,writes:vec![],guard:None}
+        }
+        fn restored(&self)->bool{self.mode==BASE && !self.disabled && self.brightness==DESKTOP}
+        fn written(&self,who:usize)->Vec<&'static str>{
+            self.writes.iter().filter(|w|w.0==who).map(|w|w.2).collect()
+        }
+        fn step_of(&self,who:usize,name:&str)->usize{
+            self.writes.iter().find(|w|w.0==who && w.2==name).unwrap().1
+        }
+        fn end(&mut self,who:usize)->String{
+            self.process[who].dead=true;
+            if who==APP{if let Some(f)=self.at_death.take(){f(self)}}
+            "process gone".into()
+        }
+    }
+    type Shared=Arc<Mutex<Pc>>;
+    type Pipe=(mpsc::Sender<()>,mpsc::Receiver<()>);
+    thread_local!{
+        static CONTEXT:RefCell<Option<(Shared,usize)>>=const{RefCell::new(None)};
+        static PIPE:RefCell<Option<Pipe>>=const{RefCell::new(None)};
+    }
+    fn enter(pc:&Shared,who:usize){CONTEXT.with(|c|*c.borrow_mut()=Some((pc.clone(),who)))}
+    fn context()->(Shared,usize){CONTEXT.with(|c|c.borrow().clone().unwrap())}
+    fn op<T>(f:impl FnOnce(&mut Pc,usize)->Result<T>)->Result<T>{
+        // Destructors also run after a failed assertion. Report that, not a second panic.
+        guard(!std::thread::panicking(),"test failed")?;
+        let (pc,who)=context();
+        let mut m=pc.lock().unwrap();
+        guard(!m.process[who].dead,"process gone")?;
+        let step=m.process[who].steps;
+        m.process[who].steps+=1;
+        let dies=m.process[who].dies;
+        if dies==Some((step,false)){return Err(m.end(who))}
+        let result=f(&mut m,who);
+        if dies==Some((step,true)){return Err(m.end(who))}
+        result
+    }
+    fn write(name:&'static str,f:impl FnOnce(&mut Pc)->Result<()>)->Result<()>{
+        op(|m,who|{
+            assert!(who==APP || m.process[APP].dead,"{name}: raced the running app");
+            let step=m.process[who].steps-1;
+            m.writes.push((who,step,name));
+            f(m)
+        })
+    }
+
+    fn log(_:impl AsRef<str>){}
+    fn pause(_:u64){}
+    fn check_stop()->Result<()>{Ok(())}
+    fn wait_for(mut test:impl FnMut()->bool,ms:u64,_:bool)->Result<()>{
+        for _ in 0..=ms/60{if test(){return Ok(())}}
+        Err("Display verification timed out".into())
+    }
+    struct Journal;
+    fn journal()->Journal{Journal}
+    impl Journal{fn exists(&self)->bool{op(|m,_|Ok(m.journal.is_some())).unwrap_or(false)}}
+    fn open_journal()->Result<std::io::Cursor<Vec<u8>>>{
+        op(|m,_|m.journal.clone().map(std::io::Cursor::new).ok_or("not found".into()))
+    }
+    mod fs{
+        use super::*;
+        pub fn remove_file(_:Journal)->Result<()>{
+            write("clear",|m|{
+                assert!(m.restored() && m.journal.is_some(),"journal removed too early");
+                m.journal=None;
+                Ok(())
+            })
+        }
+    }
+    mod win{
+        use super::*;
+        pub static ACTIVE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+        pub struct Lock;
+        pub fn arm()->Result<Lock>{op(|_,_|Ok(Lock))}
+        pub fn recovery_lock()->Result<()>{
+            op(|m,_|{assert!(m.process[APP].dead,"guard raced the running app");Ok(())})
+        }
+        pub struct Path(u8);
+        impl Path{
+            pub fn same(&self,other:&Self)->bool{self.0==other.0}
+            pub fn panel(&self)->Result<String>{op(|_,_|Ok(PANEL.into()))}
+        }
+        pub use crate::win::RouteError;
+        pub fn query_route()->std::result::Result<Path,RouteError>{
+            let path=route().map_err(RouteError::Query)?;
+            if path.0==0{return Err(RouteError::Topology("Unexpected topology"))}
+            Ok(path)
+        }
+        pub fn route()->Result<Path>{
+            op(|m,_|{
+                if m.route_errors>0{m.route_errors-=1;return Err("Display route failed".into())}
+                if std::mem::take(&mut m.other_route_once){return Ok(Path(2))}
+                Ok(Path(m.route))
+            })
+        }
+        pub fn problem(id:&str)->Result<u32>{
+            assert_eq!(id,PANEL);
+            op(|m,_|Ok(if m.disabled{22}else{0}))
+        }
+        pub fn game()->Result<(bool,bool)>{op(|m,_|Ok((m.game,m.game)))}
+        pub fn current()->Result<Mode>{op(|m,_|Ok(m.mode))}
+        pub fn toggle(id:&str,enable:bool)->Result<()>{
+            assert_eq!(id,PANEL);
+            write(if enable{"enable"}else{"disable"},|m|{
+                assert!(m.journal.is_some() && m.armed,"panel changed without protection");
+                guard(m.disabled==enable,"Panel state changed")?;
+                m.disabled = !enable;
+                Ok(())
+            })
+        }
+        pub fn change(mode:Mode,test:bool)->Result<()>{
+            if test{return op(|_,_|Ok(()))}
+            write(if mode==BASE{"native"}else{"stretch"},|m|{
+                assert!(m.journal.is_some() && m.armed,"mode changed without protection");
+                if mode==BASE && m.mode_errors>0{m.mode_errors-=1;return Err("Change mode failed".into())}
+                m.mode=mode;
+                Ok(())
+            })
+        }
+    }
+    mod service{
+        use super::*;
+        pub fn brightness(_:&str)->Result<u8>{
+            op(|m,_|{guard(!m.disabled,"No active brightness interface for this panel")?;Ok(m.brightness)})
+        }
+        pub fn set(id:&str,value:u8)->Result<()>{
+            if brightness(id)?==value{return Ok(())}
+            write("brightness",|m|{
+                assert!(m.journal.is_some() && m.armed,"brightness changed without protection");
+                m.brightness=value;
+                Ok(())
+            })
+        }
+        // Launch detection is covered by simulation.rs.
+        pub struct Listener;
+        impl Listener{
+            pub fn start()->Result<Self>{unreachable!()}
+            pub fn changed(&self)->Result<bool>{unreachable!()}
+            pub fn wait(&self)->Result<()>{unreachable!()}
+        }
+    }
+    mod monitor{
+        use super::*;
+        pub use crate::monitor::End;
+        pub fn run(_:&Display,_:Option<&service::Listener>)->Result<End>{
+            op(|m,_|{
+                assert!(m.armed && m.disabled && m.mode==target() && m.brightness==level());
+                if m.play==Play::Mismatch{return Ok(End::Mismatch)}
+                m.game=false;
+                Ok(End::Complete)
+            })
+        }
+        pub fn wait_for_exit(_:&service::Listener)->Result<()>{
+            op(|m,_|{assert!(m.restored() && m.journal.is_none());m.game=false;Ok(())})
+        }
+    }
+    mod recovery{
+        use super::*;
+        pub struct Snapshot(super::Snapshot);
+        impl Snapshot{
+            pub fn new(id:String,brightness:u8)->Self{Self(super::Snapshot::new(id,brightness))}
+            // Same order as the real save: temporary file, then an atomic rename.
+            pub fn save(&self)->Result<()>{
+                self.0.validate()?;
+                let data=serde_json::to_vec(&self.0).unwrap();
+                write("draft",|m|{m.draft=Some(data[..data.len()/2].to_vec());Ok(())})?;
+                write("draft",|m|{m.draft=Some(data);Ok(())})?;
+                write("publish",|m|{m.journal=m.draft.take();Ok(())})
+            }
+        }
+        // The guard runs on its own thread. Dropping the sender closes its pipe.
+        pub struct Watchdog(mpsc::Sender<()>);
+        impl Watchdog{
+            pub fn start()->Result<Self>{
+                let mut spawned=false;
+                let started=op(|_,_|{spawned=true;Ok(())});
+                if !spawned{return Err(started.unwrap_err())}
+                let (pc,_)=context();
+                let (pipe,input)=mpsc::channel();
+                let (ready,armed)=mpsc::channel();
+                let shared=pc.clone();
+                let thread=std::thread::spawn(move||{
+                    enter(&shared,GUARD);
+                    PIPE.with(|p|*p.borrow_mut()=Some((ready,input)));
+                    child()
+                });
+                pc.lock().unwrap().guard=Some(thread);
+                started?;
+                armed.recv().map_err(|_|"Recovery guard failed. No changes made.")?;
+                op(|_,_|Ok(()))?;
+                Ok(Self(pipe))
+            }
+            pub fn done(self){if op(|_,_|Ok(())).is_ok(){let _=self.0.send(());}}
+        }
+    }
+    fn disarmed()->Result<bool>{
+        let (ready,input)=PIPE.with(|p|p.borrow_mut().take()).unwrap();
+        op(|m,_|{
+            guard(!m.process[APP].dead,"broken pipe")?;
+            m.armed=true;
+            Ok(())
+        })?;
+        let _=ready.send(());
+        drop(ready);
+        Ok(input.recv().is_ok())
+    }
+
+    struct Outcome{pc:Shared,app:Result<()>,guard:Option<Result<()>>}
+    fn run(play:Play,setup:impl FnOnce(&mut Pc))->Outcome{
+        let mut m=Pc::new(play);
+        setup(&mut m);
+        let pc=Arc::new(Mutex::new(m));
+        enter(&pc,APP);
+        let app=if play==Play::Preview{execute(false)}else{session(Some(&service::Listener))};
+        let thread=pc.lock().unwrap().guard.take();
+        // A failed assertion inside the guard surfaces here.
+        let guard=thread.map(|t|t.join().unwrap());
+        Outcome{pc,app,guard}
+    }
+    fn deaths(steps:usize)->impl Iterator<Item=Death>{(0..steps).flat_map(|n|[(n,false),(n,true)])}
+    fn recover_after_restart(pc:&Shared)->Result<()>{
+        {
+            let mut m=pc.lock().unwrap();
+            m.game=false;
+            m.process[RESTARTED]=Process::default();
+        }
+        enter(pc,RESTARTED);
+        manual()
+    }
+    fn assert_clean(pc:&Shared,case:&str){
+        let m=pc.lock().unwrap();
+        assert!(m.restored(),"{case}: {:?} disabled {} brightness {}",m.mode,m.disabled,m.brightness);
+        assert!(m.journal.is_none(),"{case}: journal retained");
+    }
+
+    #[test] fn normal_sessions_leave_the_guard_idle(){
+        for play in [Play::Preview,Play::Game,Play::Mismatch]{
+            let end=run(play,|_|());
+            assert_eq!((end.app,end.guard),(Ok(()),Some(Ok(()))));
+            assert_clean(&end.pc,"normal");
+            let m=end.pc.lock().unwrap();
+            assert!(m.written(GUARD).is_empty());
+            assert_eq!(m.written(APP),["draft","draft","publish","brightness","disable","stretch","enable","native","brightness","clear"]);
+        }
+    }
+    #[test] fn app_death_at_every_step_restores_the_display(){
+        for play in [Play::Preview,Play::Game,Play::Mismatch]{
+            let steps=run(play,|_|()).pc.lock().unwrap().process[APP].steps;
+            let (mut full,mut pending)=(0,0);
+            for death in deaths(steps){
+                let case=format!("{play:?} {death:?}");
+                let end=run(play,|m|m.process[APP].dies=Some(death));
+                let (retained,armed)={
+                    let m=end.pc.lock().unwrap();
+                    assert!(m.process[APP].dead,"{case}");
+                    // No user action is needed for the display itself.
+                    assert!(m.restored(),"{case}: display left changed");
+                    if m.written(GUARD)==RESTORE{full+=1}
+                    (m.journal.is_some(),m.armed)
+                };
+                if retained{
+                    // Only possible before the guard armed, so nothing had changed.
+                    assert!(!armed,"{case}: guard left the journal, {:?}",end.guard);
+                    pending+=1;
+                    recover_after_restart(&end.pc).unwrap();
+                }else if armed{
+                    assert_eq!(end.guard,Some(Ok(())),"{case}");
+                }
+                assert_clean(&end.pc,&case);
+            }
+            assert!(full>=5 && pending>=2,"{play:?}: {full} full restores, {pending} pending");
+        }
+    }
+    #[test] fn guard_death_leaves_a_recoverable_journal(){
+        let clean=run(Play::Game,|_|());
+        let points:Vec<_>=clean.pc.lock().unwrap().writes.iter().map(|w|w.1).collect();
+        let mut recovered=0;
+        for app in points.into_iter().flat_map(|n|[(n,false),(n,true)]){
+            let steps=run(Play::Game,|m|m.process[APP].dies=Some(app)).pc.lock().unwrap().process[GUARD].steps;
+            for death in deaths(steps){
+                for reboot in [false,true]{
+                    let case=format!("app {app:?}, guard {death:?}, reboot {reboot}");
+                    let end=run(Play::Game,|m|{
+                        m.process[APP].dies=Some(app);
+                        m.process[GUARD].dies=Some(death);
+                    });
+                    let retained={
+                        let mut m=end.pc.lock().unwrap();
+                        // Neither the panel disable nor the mode survives a restart.
+                        if reboot{m.disabled=false;m.mode=BASE;}
+                        m.journal.is_some()
+                    };
+                    if retained{
+                        recover_after_restart(&end.pc).unwrap_or_else(|e|panic!("{case}: {e}"));
+                        recovered+=1;
+                    }
+                    assert_clean(&end.pc,&case);
+                }
+            }
+        }
+        assert!(recovered>100,"{recovered}");
+    }
+    #[test] fn guard_death_before_or_during_play_does_not_stop_the_app_restoring(){
+        for play in [Play::Preview,Play::Game,Play::Mismatch]{
+            let steps=run(play,|_|()).pc.lock().unwrap().process[GUARD].steps;
+            for death in deaths(steps){
+                let end=run(play,|m|m.process[GUARD].dies=Some(death));
+                assert_clean(&end.pc,&format!("{play:?} {death:?}"));
+                let m=end.pc.lock().unwrap();
+                // Without an armed guard the display must not be touched at all.
+                if end.app.is_err(){assert_eq!(m.written(APP),["draft","draft","publish","clear"]);}
+                else{assert!(m.armed);}
+            }
+        }
+    }
+    #[test] fn guard_stands_down_when_a_live_app_cannot_restore(){
+        // The app reports the pending journal. The guard must not race it.
+        let end=run(Play::Game,|m|m.mode_errors=3);
+        assert!(end.app.unwrap_err().starts_with("RECOVERY PENDING"));
+        assert_eq!(end.guard,Some(Ok(())));
+        {
+            let mut m=end.pc.lock().unwrap();
+            assert!(m.written(GUARD).is_empty() && m.journal.is_some() && m.mode==target());
+            m.process[APP].dead=true;
+        }
+        recover_after_restart(&end.pc).unwrap();
+        assert_clean(&end.pc,"retry after failure");
+    }
+    // The app and the guard both die while the picture is stretched.
+    fn stranded()->Shared{
+        let clean=run(Play::Game,|_|()).pc;
+        let app=(clean.lock().unwrap().step_of(APP,"stretch"),true);
+        let end=run(Play::Game,|m|m.process[APP].dies=Some(app)).pc;
+        let guard=(end.lock().unwrap().step_of(GUARD,"enable"),false);
+        let end=run(Play::Game,|m|{m.process[APP].dies=Some(app);m.process[GUARD].dies=Some(guard);}).pc;
+        {
+            let m=end.lock().unwrap();
+            assert!(m.disabled && m.mode==target() && m.brightness==level() && m.journal.is_some());
+        }
+        end
+    }
+    #[test] fn manual_recovery_can_be_interrupted_and_repeated(){
+        let pc=stranded();
+        recover_after_restart(&pc).unwrap();
+        let steps=pc.lock().unwrap().process[RESTARTED].steps;
+        for death in deaths(steps){
+            let pc=stranded();
+            {
+                let mut m=pc.lock().unwrap();
+                m.game=false;
+                m.process[RESTARTED].dies=Some(death);
+            }
+            enter(&pc,RESTARTED);
+            let _=manual();
+            if pc.lock().unwrap().journal.is_some(){recover_after_restart(&pc).unwrap();}
+            assert_clean(&pc,&format!("{death:?}"));
+        }
+    }
+    #[test] fn manual_recovery_waits_for_the_game_to_close(){
+        let pc=stranded();
+        enter(&pc,RESTARTED);
+        assert!(manual().unwrap_err().starts_with("Close VALORANT"));
+        let m=pc.lock().unwrap();
+        assert!(m.journal.is_some() && m.written(RESTARTED).is_empty());
+    }
+    fn death_after(name:&str)->Death{
+        (run(Play::Game,|_|()).pc.lock().unwrap().step_of(APP,name),true)
+    }
+    #[test] fn guard_survives_brief_route_errors(){
+        // The panel re-enumerates after a disable or enable, as apply() allows for.
+        for name in ["disable","stretch","enable"]{
+            for errors in [1,2,10]{
+                let death=death_after(name);
+                let end=run(Play::Game,|m|{
+                    m.process[APP].dies=Some(death);
+                    m.at_death=Some(match errors{1=>|m|m.route_errors=1,2=>|m|m.route_errors=2,_=>|m|m.route_errors=10});
+                });
+                assert_eq!(end.guard,Some(Ok(())),"{name}, {errors} errors");
+                assert_clean(&end.pc,name);
+            }
+        }
+    }
+    #[test] fn guard_refuses_invalid_topology(){
+        let death=death_after("stretch");
+        let end=run(Play::Game,|m|{
+            m.process[APP].dies=Some(death);
+            m.at_death=Some(|m|m.route=0);
+        });
+        assert_eq!(end.guard,Some(Err("Unexpected topology".into())));
+        let m=end.pc.lock().unwrap();
+        assert!(m.written(GUARD).is_empty() && m.journal.is_some());
+    }
+    #[test] fn guard_times_out_without_a_route(){
+        let death=death_after("stretch");
+        let end=run(Play::Game,|m|{
+            m.process[APP].dies=Some(death);
+            m.at_death=Some(|m|m.route_errors=1000);
+        });
+        assert!(end.guard.unwrap().unwrap_err().starts_with("Route unavailable"));
+        let m=end.pc.lock().unwrap();
+        assert!(m.written(GUARD).is_empty() && m.journal.is_some());
+    }
+    #[test] fn guard_stops_on_first_confirmed_route_change(){
+        let death=death_after("stretch");
+        let end=run(Play::Game,|m|{
+            m.process[APP].dies=Some(death);
+            m.at_death=Some(|m|m.other_route_once=true);
+        });
+        assert!(end.guard.unwrap().unwrap_err().starts_with("Route changed"));
+        let m=end.pc.lock().unwrap();
+        assert!(m.written(GUARD).is_empty() && m.journal.is_some());
+    }
+    #[test] fn guard_refuses_a_changed_route(){
+        let death=death_after("stretch");
+        let end=run(Play::Game,|m|{m.process[APP].dies=Some(death);m.at_death=Some(|m|m.route=2);});
+        assert!(end.guard.unwrap().unwrap_err().starts_with("Route changed"));
+        {
+            let mut m=end.pc.lock().unwrap();
+            assert!(m.written(GUARD).is_empty() && m.journal.is_some());
+            m.route=1;
+        }
+        recover_after_restart(&end.pc).unwrap();
+        assert_clean(&end.pc,"route returned");
+    }
+    #[test] fn guard_leaves_another_sessions_record_alone(){
+        let death=death_after("stretch");
+        let end=run(Play::Game,|m|{
+            m.process[APP].dies=Some(death);
+            m.at_death=Some(|m|{
+                let mut other=Snapshot::new(PANEL.into(),DESKTOP);
+                other.pid=other.pid.wrapping_add(1).max(1);
+                m.journal=Some(serde_json::to_vec(&other).unwrap());
+            });
+        });
+        assert_eq!(end.guard,Some(Err("Recovery record changed".into())));
+        let m=end.pc.lock().unwrap();
+        assert!(m.written(GUARD).is_empty() && m.journal.is_some());
     }
 }
