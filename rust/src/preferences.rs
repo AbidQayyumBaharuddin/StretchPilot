@@ -112,20 +112,35 @@ impl Handle{
         if p.is_null(){Err(io::Error::last_os_error().to_string())}else{Ok(Self(p))}
     }
 }
-fn version(tag:&str)->Option<(u32,u32,u32,bool,u32,u32)>{
-    let (base,pre)=tag.trim_start_matches('v').split_once("-alpha.").map_or((tag.trim_start_matches('v'),None),|(a,b)|(a,Some(b)));
-    let mut n=base.split('.');
-    let parts=(n.next()?.parse().ok()?,n.next()?.parse().ok()?,n.next()?.parse().ok()?);
-    if n.next().is_some(){return None}
-    let mut a=pre.unwrap_or("0").split('.');
-    let alpha=a.next()?.parse().ok()?;
-    let patch=a.next().unwrap_or("0").parse().ok()?;
-    if a.next().is_some(){return None}
-    Some((parts.0,parts.1,parts.2,pre.is_none(),alpha,patch))
+// Ordered as alpha, beta, then the stable release of the same number.
+fn version(tag:&str)->Option<([u32;3],u8,[u32;2])>{
+    fn numbers<const N:usize>(text:&str,least:usize)->Option<[u32;N]>{
+        let mut out=[0;N];
+        let mut count=0;
+        for part in text.split('.'){
+            *out.get_mut(count)?=part.parse().ok()?;
+            count+=1;
+        }
+        (count>=least).then_some(out)
+    }
+    let tag=tag.strip_prefix('v').unwrap_or(tag);
+    let (base,stage,pre)=match tag.split_once('-'){
+        None=>(tag,2,[0;2]),
+        Some((base,pre))=>{
+            let (name,number)=pre.split_once('.')?;
+            (base,match name{"alpha"=>0,"beta"=>1,_=>return None},numbers(number,1)?)
+        }
+    };
+    Some((numbers(base,3)?,stage,pre))
+}
+fn release_message(tag:&str,current:&str)->Result<String>{
+    let latest=version(tag).ok_or("Unrecognized release version")?;
+    let current=version(current).ok_or("Unrecognized app version")?;
+    Ok(if latest>current{format!("New stable release {tag} available")}else{format!("Latest stable release {tag}. No newer stable build.")})
 }
 pub fn check_release()->Result<String>{
     unsafe{
-        let session=Handle::new(WinHttpOpen(wide("StretchPilot/2.0-alpha3").as_ptr(),0,null(),null(),0))?;
+        let session=Handle::new(WinHttpOpen(wide(&format!("StretchPilot/{VERSION}")).as_ptr(),0,null(),null(),0))?;
         WinHttpSetTimeouts(session.0,5000,5000,5000,7000);
         let server=Handle::new(WinHttpConnect(session.0,wide("api.github.com").as_ptr(),443,0))?;
         let request=Handle::new(WinHttpOpenRequest(server.0,wide("GET").as_ptr(),wide("/repos/AbidQayyumBaharuddin/StretchPilot/releases/latest").as_ptr(),null(),null(),null(),WINHTTP_FLAG_SECURE))?;
@@ -141,16 +156,33 @@ pub fn check_release()->Result<String>{
         }
         let data:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
         let tag=data["tag_name"].as_str().ok_or("GitHub release unavailable")?;
-        let latest=version(tag).ok_or("Unrecognized release version")?;
-        let newer=latest>version(env!("CARGO_PKG_VERSION")).unwrap();
-        Ok(if newer{format!("New stable release {tag} available")}else{format!("Latest stable release {tag}. No newer stable build.")})
+        release_message(tag,VERSION)
     }
 }
 #[test]
 fn order(){
-    assert!(version("v1.3.0")<version("2.0.0-alpha.3"));
-    assert!(version("v2.0.0")>version("2.0.0-alpha.3"));
-    assert!(version("2.0.0-alpha.2.1")<version("2.0.0-alpha.3"));
+    let releases=["v1.3.0","2.0.0-alpha.2.1","2.0.0-alpha.3","2.0.0-alpha.3.1","2.0.0-beta.1","v2.0.0-beta.1.1",
+        "2.0.0-beta.2","2.0.0-beta.10","v2.0.0","2.0.1-alpha.1","2.0.1","2.1.0","10.0.0"];
+    for pair in releases.windows(2){
+        assert!(version(pair[0]).unwrap()<version(pair[1]).unwrap(),"{pair:?}");
+    }
+    for bad in ["","v","2","2.0","2.0.0.0","2.0.x","2.0.0-","2.0.0-beta","2.0.0-beta.","2.0.0-rc.1","2.0.0-beta.1.2.3","vv2.0.0","2.0.0-beta.-1"]{
+        assert_eq!(version(bad),None,"{bad}");
+    }
+}
+#[test]
+fn release_messages(){
+    assert!(release_message("v1.3.0",VERSION).unwrap().ends_with("No newer stable build."));
+    assert_eq!(release_message("v99.0.0",VERSION).unwrap(),"New stable release v99.0.0 available");
+    assert!(release_message("v2.0.0","2.0.0-beta.1").unwrap().starts_with("New"));
+    assert!(release_message("v2.0.0","2.0.0").unwrap().starts_with("Latest"));
+    assert!(release_message("nightly",VERSION).is_err());
+}
+#[test]
+fn label_matches_version(){
+    let (_,stage,[major,minor])=version(VERSION).unwrap();
+    let number=if minor==0{format!("{major}")}else{format!("{major}.{minor}")};
+    assert_eq!(LABEL,match stage{0=>format!("Alpha {number}"),1=>format!("Beta {number}"),_=>VERSION.into()});
 }
 // Synthetic data and a temporary folder only. Nothing here reads the real
 // settings file or opens the registry.

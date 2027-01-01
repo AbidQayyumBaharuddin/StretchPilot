@@ -1,5 +1,7 @@
 // Shared verbatim by the Windows app and the in-memory simulation tests.
 struct Display {path:win::Path,id:String,brightness:u8}
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Panel{Disabled,Changed,Blocked}
 impl Display {
     fn verify(&self)->Result<()>{
         let now=win::route()?;
@@ -12,16 +14,22 @@ impl Display {
         let display=Self{path,id,brightness:0};
         display.verify()?;
         let desktop=win::current()?;
-        guard(desktop==BASE,&format!("Expected {BASE:?}, got {desktop:?}. No changes made."))?;
+        guard(desktop==BASE,&format!("Set Windows to {} x {} at {} Hz first. It is now {} x {} at {} Hz. No changes made",
+            BASE[0],BASE[1],BASE[2],desktop[0],desktop[1],desktop[2]))?;
         let panel=start.elapsed();
         win::change(BASE,true)?;
         win::change(target(),true)?;
         log(format!("Panel check {panel:?} | mode checks {:?} | preflight total {:?}",start.elapsed()-panel,start.elapsed()));
         Ok(display)
     }
-    fn disabled(&self)->bool{
-        win::route().is_ok_and(|r|r.same(&self.path)) && win::problem(&self.id)==Ok(22)
+    fn panel(&self)->Panel{
+        match win::query_route(){
+            Err(win::RouteError::Blocked)=>Panel::Blocked,
+            Ok(route) if route.same(&self.path) && win::problem(&self.id)==Ok(22)=>Panel::Disabled,
+            _=>Panel::Changed,
+        }
     }
+    fn disabled(&self)->bool{self.panel()==Panel::Disabled}
     fn apply(&self,watch:bool)->Result<()>{
         check_stop()?;
         self.verify()?;
@@ -63,7 +71,8 @@ impl Recovery<'_>{
     fn finish(&mut self)->Result<()>{
         let t=Instant::now();
         let mut last=String::new();
-        for _ in 0..3{
+        let (mut tries,mut waiting)=(0,false);
+        while tries<3{
             match self.0.restore(){
                 Ok(())=>{
                     self.1=false;
@@ -71,7 +80,17 @@ impl Recovery<'_>{
                     log(format!("Restored 2560x1600 @ 165 Hz, panel healthy in {:?}",t.elapsed()));
                     return Ok(())
                 }
-                Err(e)=>{last=e;pause(300)}
+                Err(e)=>{
+                    last=e;
+                    // A locked PC can refuse every query. Giving up would leave
+                    // the display changed, so only count attempts that could work.
+                    if !win::blocked(){tries+=1;}
+                    else if !waiting{
+                        waiting=true;
+                        log("Windows is not allowing display queries. Restoration continues after you unlock.");
+                    }
+                    pause(300)
+                }
             }
         }
         self.1=false;
@@ -90,31 +109,65 @@ fn execute(watch:bool)->Result<()>{
     guard(!win::game()?.0,"Close VALORANT and try again")?;
     if !watch {
         log("Starting 10-second preview. Do not launch VALORANT.");
-        return session(None)
+        return session(None)?.map_or(Ok(()),Err)
     }
     static LISTENER:std::sync::Mutex<Option<service::Listener>>=std::sync::Mutex::new(None);
     let mut slot=LISTENER.lock().map_err(|_|"Restart StretchPilot")?;
-    // A subscription can fail during monitoring, outside Listener::wait.
-    // Discard stale events on manual restart. wait() checks running games first.
-    if slot.as_ref().is_some_and(|listener|listener.changed().is_err()){*slot=None;}
+    drop_dead(&mut slot);
     if slot.is_none(){*slot=Some(service::Listener::start()?);}
-    let listener=slot.as_ref().unwrap();
+    let (mut lost,mut failed)=(0u32,0);
     loop{
         check_stop()?;
-        if let Err(e)=listener.wait(){if e!="Stop requested"{*slot=None;}return Err(e)}
+        // A subscription can fail during monitoring, outside Listener::wait.
+        // Discarding stale events is safe. wait() checks running games first.
+        drop_dead(&mut slot);
+        let since=Instant::now();
+        let waited=match slot.as_ref(){
+            Some(listener)=>listener.wait(),
+            None=>service::Listener::start().and_then(|new|slot.insert(new).wait()),
+        };
+        if let Err(e)=waited{
+            if e=="Stop requested"{return Err(e)}
+            // The display is untouched here, so subscribing again is safe.
+            *slot=None;
+            if since.elapsed()>=std::time::Duration::from_secs(60){lost=0;}
+            lost+=1;
+            if lost>5{return Err(e)}
+            log(format!("Launch detection interrupted: {e}. Trying again in {} seconds.",1<<lost));
+            for _ in 0..4<<lost{check_stop()?;pause(250);}
+            continue
+        }
+        lost=0;
         log("VALORANT detected");
-        session(Some(listener))?;
+        match session(slot.as_ref())?{
+            None=>failed=0,
+            Some(reason)=>{
+                failed+=1;
+                guard(failed<3,&format!("{reason}. Detection stopped after three interrupted sessions"))?;
+            }
+        }
         check_stop()?;
     }
 }
-fn after_restore(restored:Result<()>,result:Result<monitor::End>,wait:impl FnOnce()->Result<()>)->Result<()>{
+fn drop_dead(slot:&mut Option<service::Listener>){
+    if slot.as_ref().is_some_and(|listener|listener.changed().is_err()){*slot=None;}
+}
+// None is a normal end. Some is a failure after which the desktop was verified and
+// the game has exited, so the next launch can be served. Err ends detection.
+fn after_restore(watch:bool,restored:Result<()>,result:Result<monitor::End>,wait:impl FnOnce()->Result<()>)->Result<Option<String>>{
     restored?;
-    match result?{
-        monitor::End::Complete=>Ok(()),
-        monitor::End::Mismatch=>wait(),
+    match result{
+        Ok(monitor::End::Complete)=>Ok(None),
+        Ok(monitor::End::Mismatch)=>wait().map(|_|None),
+        Err(e) if watch && e!="Stop requested"=>{
+            log(format!("Interrupted: {e}"));
+            wait()?;
+            Ok(Some(e))
+        }
+        Err(e)=>Err(e),
     }
 }
-fn session(listener:Option<&service::Listener>)->Result<()>{
+fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
     let watch=listener.is_some();
     let start=Instant::now();
     let mut display=Display::preflight()?;
@@ -144,7 +197,7 @@ fn session(listener:Option<&service::Listener>)->Result<()>{
     log("Restoring original display...");
     let restored=recovery.finish();
     watchdog.done();
-    after_restore(restored,result,||{
+    after_restore(watch,restored,result,||{
         monitor::wait_for_exit(listener.ok_or("Unexpected preview mismatch")?)?;
         check_stop()?;
         // The game may have changed mode again after restoration. Only observe.

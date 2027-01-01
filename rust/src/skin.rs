@@ -1,5 +1,6 @@
 // All geometry is in logical pixels. Each frame is composed off-screen once.
 // Native button handles remain alive across navigation for keyboard and focus.
+use crate::{LABEL,VERSION};
 use super::{STATUS,UPDATE,BG,WHITE,GOLD,guard,Result};
 use crate::preferences::{Settings,PRESETS,wide};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{Controls::DRAWITEMSTRUCT,WindowsAndMessaging::*}};
@@ -59,7 +60,7 @@ impl Canvas{
         self.block(184,0,1,656,0,LINE);
         DrawIconEx(self.dc,self.p(20),self.p(26),s.icon,self.p(28),self.p(28),0,0,DI_NORMAL);
         self.line("StretchPilot",55,23,125,32,4,WHITE);
-        self.line("WINDOWS    /    ALPHA 3.1",21,62,158,23,3,MUTED);
+        self.line(&format!("WINDOWS    /    {}",LABEL.to_uppercase()),21,62,158,23,3,MUTED);
         self.line("Single display",23,451,150,22,0,MUTED);
         let state=if s.active{"SERVICE ACTIVE"}else if s.pending{"RECOVERY PENDING"}else{"STANDBY"};
         self.line(state,23,475,158,22,5,GOLD);
@@ -111,9 +112,9 @@ impl Canvas{
             }
             _=>{
                 self.block(215,98,758,286,10,CARD);
-                self.line("StretchPilot    /    2.0.0-alpha.3.1",239,119,645,36,4,GOLD);
+                self.line(&format!("StretchPilot    /    {VERSION}"),239,119,645,36,4,GOLD);
                 self.line("Native Windows utility for VALORANT   /   Abid Qayyum",239,168,680,28,1,WHITE);
-                self.para("This portable alpha checks stable release versions on GitHub. Updates are installed manually.",239,211,672,54,MUTED);
+                self.para("This portable beta checks stable release versions on GitHub. Updates are installed manually.",239,211,672,54,MUTED);
                 self.para(&UPDATE.lock().unwrap().clone(),239,326,692,50,GOLD);
                 self.line("Apache License 2.0",215,415,500,28,0,MUTED);
             }

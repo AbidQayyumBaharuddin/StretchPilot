@@ -32,7 +32,9 @@ pub fn event(s:&str){
     else if s.starts_with("VALORANT detected"){status("VALORANT detected   /   Preparing display")}
     else if s.starts_with("Target verified"){status("Stretch active   /   165 Hz")}
     else if s.starts_with("Restoring"){status("Restoring desktop and brightness…")}
-    else if s.starts_with("Desktop restored. Waiting"){status("Mode mismatch   /   Restored, waiting for game exit")}
+    else if s.starts_with("Desktop restored. Waiting"){status("Desktop restored   /   Waiting for game exit")}
+    else if s.starts_with("Launch detection interrupted"){status("Reconnecting launch detection…")}
+    else if s.starts_with("Windows is not allowing"){status("Unlock the PC to finish restoring")}
     else if s.starts_with("Check passed"){status(s)}
     else{post(81)}
 }
@@ -168,7 +170,7 @@ impl App{
             let (width,height)=(bounds.right-bounds.left,bounds.bottom-bounds.top);
             let x=(GetSystemMetrics(SM_CXSCREEN)-width).max(0)/2;
             let y=(GetSystemMetrics(SM_CYSCREEN)-height-40).max(0)/2;
-            self.window=CreateWindowExW(WS_EX_COMPOSITED,wide("StretchPilotAlpha3").as_ptr(),wide("StretchPilot    /    VALORANT     •     Alpha 3.1").as_ptr(),
+            self.window=CreateWindowExW(WS_EX_COMPOSITED,wide("StretchPilotAlpha3").as_ptr(),wide(&format!("StretchPilot    /    VALORANT     •     {LABEL}")).as_ptr(),
                 style,x,y,width,height,0,0,self.instance,null());
             if self.window==0{return}
             #[link(name="dwmapi")]
@@ -451,7 +453,7 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
         return Ok(())
     }
     app.tray=app.notify(NIM_ADD);
-    log("StretchPilot Rust 2.0.0-alpha.3.1");
+    log(format!("StretchPilot Rust {VERSION}"));
     if let Some(message)=warning{log(message);}
     if let Some(detect)=detect{
         if !p.hidden || !app.tray{app.open();}

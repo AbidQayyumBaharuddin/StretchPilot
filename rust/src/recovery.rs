@@ -71,13 +71,19 @@ fn recover(record:&Snapshot,expected:Option<win::Path>)->Result<()>{
     guard(*record==load()?,"Recovery record changed")?;
     let path=if let Some(original)=expected{
         // Retry unavailable queries during re-enumeration, never a known mismatch.
-        let mut route=None;
-        wait_for(||match win::query_route(){
-            Err(win::RouteError::Query(_))=>false,
-            Err(win::RouteError::Topology(reason))=>{route=Some(Err(reason));true}
-            Ok(path)=>{route=Some(Ok(path));true}
-        },4000,false)
-            .map_err(|_|"Route unavailable. Use manual recovery.")?;
+        // Every answer counts, so a refusal is only ever seen by this one query.
+        let route=loop{
+            let (mut route,mut refused)=(None,false);
+            let waited=wait_for(||match win::query_route(){
+                Err(win::RouteError::Query(_))=>false,
+                Err(win::RouteError::Blocked)=>{refused=true;true}
+                Err(win::RouteError::Topology(reason))=>{route=Some(Err(reason));true}
+                Ok(path)=>{route=Some(Ok(path));true}
+            },4000,false);
+            if refused{pause(500);continue}
+            waited.map_err(|_|"Route unavailable. Use manual recovery.")?;
+            break route
+        };
         let now=route.ok_or("Route unavailable. Use manual recovery.")??;
         guard(original.same(&now),"Route changed. Use manual recovery.")?;
         guard(*record==load()?,"Recovery record changed")?;
@@ -361,14 +367,14 @@ mod crash{
     #[derive(Default)]
     struct Process{dead:bool,steps:usize,dies:Option<Death>}
     struct Pc{
-        mode:Mode,disabled:bool,brightness:u8,route:u8,route_errors:u32,mode_errors:u32,game:bool,play:Play,
+        mode:Mode,disabled:bool,brightness:u8,route:u8,route_errors:u32,blocked:u32,mode_errors:u32,game:bool,play:Play,
         draft:Option<Vec<u8>>,journal:Option<Vec<u8>>,armed:bool,other_route_once:bool,
         process:[Process;3],at_death:Option<fn(&mut Pc)>,
         writes:Vec<(usize,usize,&'static str)>,guard:Option<JoinHandle<Result<()>>>,
     }
     impl Pc{
         fn new(play:Play)->Self{
-            Self{mode:BASE,disabled:false,brightness:DESKTOP,route:1,route_errors:0,mode_errors:0,game:play!=Play::Preview,play,
+            Self{mode:BASE,disabled:false,brightness:DESKTOP,route:1,route_errors:0,blocked:0,mode_errors:0,game:play!=Play::Preview,play,
                 draft:None,journal:None,armed:false,other_route_once:false,process:Default::default(),at_death:None,writes:vec![],guard:None}
         }
         fn restored(&self)->bool{self.mode==BASE && !self.disabled && self.brightness==DESKTOP}
@@ -452,7 +458,10 @@ mod crash{
             pub fn panel(&self)->Result<String>{op(|_,_|Ok(PANEL.into()))}
         }
         pub use crate::win::RouteError;
+        pub fn blocked()->bool{matches!(query_route(),Err(RouteError::Blocked))}
         pub fn query_route()->std::result::Result<Path,RouteError>{
+            let refused=op(|m,_|{let refused=m.blocked>0;m.blocked=m.blocked.saturating_sub(1);Ok(refused)});
+            if refused==Ok(true){return Err(RouteError::Blocked)}
             let path=route().map_err(RouteError::Query)?;
             if path.0==0{return Err(RouteError::Topology("Unexpected topology"))}
             Ok(path)
@@ -582,7 +591,7 @@ mod crash{
         setup(&mut m);
         let pc=Arc::new(Mutex::new(m));
         enter(&pc,APP);
-        let app=if play==Play::Preview{execute(false)}else{session(Some(&service::Listener))};
+        let app=if play==Play::Preview{execute(false)}else{session(Some(&service::Listener)).and_then(|failed|failed.map_or(Ok(()),Err))};
         let thread=pc.lock().unwrap().guard.take();
         // A failed assertion inside the guard surfaces here.
         let guard=thread.map(|t|t.join().unwrap());
@@ -750,6 +759,24 @@ mod crash{
                 assert_clean(&end.pc,name);
             }
         }
+    }
+    #[test] fn guard_waits_while_windows_refuses_queries(){
+        // The app dies while the PC is locked. Far longer than every timeout.
+        for name in ["disable","stretch","enable"]{
+            let end=run(Play::Game,|m|{
+                m.process[APP].dies=Some(death_after(name));
+                m.at_death=Some(|m|m.blocked=5000);
+            });
+            assert_eq!(end.guard,Some(Ok(())),"{name}");
+            assert_clean(&end.pc,name);
+        }
+        // A changed route is still refused once Windows answers.
+        let end=run(Play::Game,|m|{
+            m.process[APP].dies=Some(death_after("stretch"));
+            m.at_death=Some(|m|{m.blocked=50;m.route=2;});
+        });
+        assert!(end.guard.unwrap().unwrap_err().starts_with("Route changed"));
+        assert!(end.pc.lock().unwrap().journal.is_some());
     }
     #[test] fn guard_refuses_invalid_topology(){
         let death=death_after("stretch");

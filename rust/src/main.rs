@@ -9,6 +9,9 @@ use std::{fs::{self, OpenOptions},io::{self, Write},path::PathBuf,sync::atomic::
 type Result<T>=std::result::Result<T,String>;
 type Mode=[u32;4];
 const BASE:Mode=[2560,1600,165,32];
+const VERSION:&str=env!("CARGO_PKG_VERSION");
+// Short name for titles. A test keeps it in step with the version.
+const LABEL:&str="Beta 1";
 thread_local! {static PROFILE:std::cell::Cell<(Mode,u8)>=const{std::cell::Cell::new(([2320,1600,165,32],100))};}
 fn target()->Mode{PROFILE.with(|p|p.get().0)}
 fn level()->u8{PROFILE.with(|p|p.get().1)}
@@ -79,19 +82,24 @@ fn main(){
 mod tests{
     use super::*;
     #[test] fn recovery_failure_blocks_rearm(){
-        for result in [Ok(monitor::End::Mismatch),Ok(monitor::End::Complete),Err("stop".into())]{
-            assert_eq!(after_restore(Err("pending".into()),result,||panic!()),Err("pending".into()));
+        for watch in [false,true]{
+            for result in [Ok(monitor::End::Mismatch),Ok(monitor::End::Complete),Err("stop".into())]{
+                assert_eq!(after_restore(watch,Err("pending".into()),result,||panic!()),Err("pending".into()));
+            }
         }
     }
-    #[test] fn only_restored_mismatch_waits_for_exit(){
-        assert!(after_restore(Ok(()),Ok(monitor::End::Complete),||panic!()).is_ok());
-        for error in ["Stop requested","route changed","listener failed"]{
-            assert_eq!(after_restore(Ok(()),Err(error.into()),||panic!()),Err(error.into()));
-            assert_eq!(after_restore(Ok(()),Ok(monitor::End::Mismatch),||Err(error.into())),Err(error.into()));
+    #[test] fn only_a_verified_desktop_after_exit_allows_the_next_launch(){
+        assert_eq!(after_restore(true,Ok(()),Ok(monitor::End::Complete),||panic!()),Ok(None));
+        // A stop always ends detection, and a preview reports its error at once.
+        assert_eq!(after_restore(true,Ok(()),Err("Stop requested".into()),||panic!()),Err("Stop requested".into()));
+        assert_eq!(after_restore(false,Ok(()),Err("route changed".into()),||panic!()),Err("route changed".into()));
+        for (result,expected) in [(Ok(monitor::End::Mismatch),None),(Err("route changed".to_string()),Some("route changed".to_string()))]{
+            let mut waited=false;
+            assert_eq!(after_restore(true,Ok(()),result.as_ref().map(|_|monitor::End::Mismatch).map_err(Clone::clone),||{waited=true;Ok(())}),Ok(expected));
+            assert!(waited);
+            let failed=after_restore(true,Ok(()),result,||Err("desktop changed".into()));
+            assert_eq!(failed,Err("desktop changed".into()));
         }
-        let mut waited=false;
-        after_restore(Ok(()),Ok(monitor::End::Mismatch),||{waited=true;Ok(())}).unwrap();
-        assert!(waited);
     }
     #[test] fn identity(){
         assert_eq!(win::panel_id(r"\\?\DISPLAY#ABC123#5&123&0&UID1#{GUID}").unwrap(),r"DISPLAY\ABC123\5&123&0&UID1");

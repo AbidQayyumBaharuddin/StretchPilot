@@ -84,18 +84,29 @@ fn check(code:i64, op:&str)->Result<()>{
     if code==0 {Ok(())} else {Err(format!("{op} failed ({code})"))}
 }
 
-pub enum RouteError{Query(String),Topology(&'static str)}
+// Blocked is the documented refusal when this process cannot reach the current
+// desktop. It says nothing about the route, so it is neither a match nor a change.
+pub enum RouteError{Blocked,Query(String),Topology(&'static str)}
 pub fn route()->Result<Path>{
-    query_route().map_err(|e|match e{RouteError::Query(s)=>s,RouteError::Topology(s)=>s.into()})
+    query_route().map_err(|e|match e{
+        RouteError::Blocked=>"Windows is not allowing display queries. Unlock the PC and try again".into(),
+        RouteError::Query(s)=>s,
+        RouteError::Topology(s)=>s.into()
+    })
+}
+pub fn blocked()->bool{matches!(query_route(),Err(RouteError::Blocked))}
+fn query_error(code:i32,op:&str)->std::result::Result<(),RouteError>{
+    if code==5{return Err(RouteError::Blocked)}
+    check(code as i64,op).map_err(RouteError::Query)
 }
 pub fn query_route()->std::result::Result<Path,RouteError>{
     let (mut n,mut m)=(0,0);
     unsafe {
-        check(GetDisplayConfigBufferSizes(2,&mut n,&mut m) as i64,"Display count").map_err(RouteError::Query)?;
+        query_error(GetDisplayConfigBufferSizes(2,&mut n,&mut m),"Display count")?;
         if !(1..=64).contains(&n) || !(1..=256).contains(&m){return Err(RouteError::Topology("Unexpected topology"))}
         let mut paths=vec![Path::default();n as usize];
         let mut modes=vec![[0u64;8];m as usize];
-        check(QueryDisplayConfig(2,&mut n,paths.as_mut_ptr(),&mut m,modes.as_mut_ptr(),null_mut()) as i64,"Display route").map_err(RouteError::Query)?;
+        query_error(QueryDisplayConfig(2,&mut n,paths.as_mut_ptr(),&mut m,modes.as_mut_ptr(),null_mut()),"Display route")?;
         if n!=1 {return Err(RouteError::Topology("Use only the laptop screen"))}
         Ok(paths[0])
     }
@@ -242,4 +253,15 @@ pub fn recovery_lock()->Result<()>{
         }
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn only_access_denied_counts_as_blocked(){
+        assert!(query_error(0,"x").is_ok());
+        assert!(matches!(query_error(5,"x"),Err(RouteError::Blocked)));
+        for code in [1,31,50,87,122,-5]{
+            assert!(matches!(query_error(code,"x"),Err(RouteError::Query(s)) if s==format!("x failed ({code})")));
+        }
+    }
 }

@@ -1,4 +1,4 @@
-name: Rust alpha for Windows x64
+name: Rust beta for Windows x64
 on:
   push:
     branches: [rust-alpha31]
@@ -18,11 +18,11 @@ jobs:
           if ($LASTEXITCODE) { throw 'Tests failed' }
           cargo build --release --locked
           if ($LASTEXITCODE) { throw 'Build failed' }
-          Copy-Item target/release/stretchpilot-alpha.exe StretchPilot-Alpha.exe
+          Copy-Item target/release/stretchpilot-alpha.exe StretchPilot-Beta.exe
           Copy-Item ../LICENSE .
           $env:LOCALAPPDATA = $env:RUNNER_TEMP
           foreach ($arg in '--self-test','--ui-test') {
-            $proc=Start-Process .\StretchPilot-Alpha.exe -ArgumentList $arg -PassThru
+            $proc=Start-Process .\StretchPilot-Beta.exe -ArgumentList $arg -PassThru
             if (!$proc.WaitForExit(30000) -or $proc.ExitCode -ne 0) { throw "Failed $arg with exit $($proc.ExitCode)" }
             Write-Host "Passed $arg"
           }
@@ -43,12 +43,12 @@ jobs:
             for ($i=0;$i -lt $encoded.Length;$i+=4000) { Write-Host ('FRAME '+$encoded.Substring($i,[Math]::Min(4000,$encoded.Length-$i))) }
             $image.Dispose()
           }
-          Get-FileHash StretchPilot-Alpha.exe | ForEach-Object { "$($_.Hash)  StretchPilot-Alpha.exe" } | Set-Content SHA256.txt -Encoding ascii
+          Get-FileHash StretchPilot-Beta.exe | ForEach-Object { "$($_.Hash)  StretchPilot-Beta.exe" } | Set-Content SHA256.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: StretchPilot-2.0.0-alpha.3.1-win64
+          name: StretchPilot-2.0.0-beta.1-win64
           path: |
-            rust/StretchPilot-Alpha.exe
+            rust/StretchPilot-Beta.exe
             rust/SHA256.txt
             rust/LICENSE
             rust/README.md

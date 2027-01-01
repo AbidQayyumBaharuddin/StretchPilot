@@ -23,6 +23,9 @@ struct Machine {
     // Route queries that fail while Windows re-enumerates after a change.
     settling: u32,
     unready: u32,
+    // Route queries refused with access denied, as on a locked PC.
+    blocked: u32,
+    lock_in_game: u32,
 }
 
 impl Machine {
@@ -31,7 +34,7 @@ impl Machine {
             mode: BASE, disabled: false, brightness: 60, saved: None,
             armed: false, game: false, launches: vec![], fail: vec![],
             stop_after: None, events: vec![], mismatch: false, route_changed: false,
-            route_error: None, panel_error: None, settling: 0, unready: 0,
+            route_error: None, panel_error: None, settling: 0, unready: 0, blocked: 0, lock_in_game: 0,
         }
     }
     fn step(&mut self, name: &'static str) -> Result<()> {
@@ -98,11 +101,21 @@ mod win {
             pc(|m| m.panel_error.map_or(Ok("fake".into()), |e| Err(e.into())))
         }
     }
-    pub fn route() -> Result<Path> {
+    pub use crate::win::RouteError;
+    pub fn query_route() -> std::result::Result<Path, RouteError> {
         pc(|m| {
-            if let Some(e) = m.route_error { return Err(e.into()); }
-            if m.unready > 0 { m.unready -= 1; return Err("Display route failed".into()); }
+            if m.blocked > 0 { m.blocked -= 1; return Err(RouteError::Blocked); }
+            if let Some(e) = m.route_error { return Err(RouteError::Topology(e)); }
+            if m.unready > 0 { m.unready -= 1; return Err(RouteError::Query("Display route failed".into())); }
             Ok(Path(m.route_changed))
+        })
+    }
+    pub fn blocked() -> bool { matches!(query_route(), Err(RouteError::Blocked)) }
+    pub fn route() -> Result<Path> {
+        query_route().map_err(|e| match e {
+            RouteError::Blocked => "blocked".into(),
+            RouteError::Query(s) => s,
+            RouteError::Topology(s) => s.into(),
         })
     }
     pub fn problem(_: &str) -> Result<u32> { pc(|m| Ok(if m.disabled {22} else {0})) }
@@ -156,7 +169,10 @@ mod service {
     }
     pub struct Listener(pub std::cell::Cell<bool>);
     impl Listener {
-        pub fn start() -> Result<Self> { Ok(Self(std::cell::Cell::new(true))) }
+        pub fn start() -> Result<Self> {
+            pc(|m| if m.fail.first() == Some(&"subscribe") { m.step("subscribe") } else { Ok(()) })?;
+            Ok(Self(std::cell::Cell::new(true)))
+        }
         pub fn changed(&self) -> Result<bool> {
             guard(self.0.get(), "disconnected")?;
             Ok(false)
@@ -207,6 +223,7 @@ mod monitor {
     pub fn run(_: &Display, listener: Option<&service::Listener>) -> Result<End> {
         pc(|m| {
             assert!(m.armed && m.disabled && m.mode == target());
+            m.blocked = m.lock_in_game;
             m.step("monitor")?;
             if m.fail.first() == Some(&"disconnect") {
                 listener.unwrap().0.set(false);
@@ -216,6 +233,7 @@ mod monitor {
                 m.route_changed = true;
                 m.step("route")?;
             }
+            if m.fail.first() == Some(&"played") { m.fail.remove(0); }
             if m.mismatch { m.mismatch = false; return Ok(End::Mismatch); }
             m.game = false;
             Ok(End::Complete)
@@ -223,8 +241,7 @@ mod monitor {
     }
     pub fn wait_for_exit(_: &service::Listener) -> Result<()> {
         pc(|m| {
-            assert!(m.game);
-            m.restored(60);
+            assert!(m.mode == BASE && !m.disabled && !m.armed && m.saved.is_none());
             m.step("exit")?;
             m.game = false;
             if m.fail.first() == Some(&"mode drift") { m.mode = target(); }
@@ -303,12 +320,94 @@ fn guard_start_failure_reports_pending_cleanup() {
 }
 
 #[test]
-fn listener_loss_restores_and_next_start_resubscribes() {
+fn listener_loss_restores_then_serves_the_next_launch() {
     pc(|m| { m.launches = vec![40,60]; m.fail = vec!["disconnect"]; });
-    assert_eq!(execute(true).unwrap_err(), "disconnect");
-    pc(|m| { m.restored(60); m.game = false; });
     assert_eq!(execute(true).unwrap_err(), "end of script");
-    pc(|m| m.restored(40));
+    pc(|m| {
+        m.restored(40);
+        assert_eq!(m.events.iter().filter(|&&e| e == "capture").count(), 2);
+        assert!(m.events.windows(4).any(|w| w == ["clear","done","exit","ready"]));
+    });
+}
+
+#[test]
+fn launch_detection_recovers_from_a_lost_subscription() {
+    for failures in 1..=7 {
+        for name in ["ready","subscribe"] {
+            pc(|m| {
+                *m = Machine::new();
+                m.launches = vec![75];
+                // The first subscription works. Later ones are refused.
+                m.fail = if name == "ready" { vec!["ready"; failures] }
+                    else { [vec!["ready"], vec!["subscribe"; failures - 1]].concat() };
+            });
+            let error = execute(true).unwrap_err();
+            pc(|m| {
+                let served = m.launches.is_empty();
+                assert_eq!(served, failures <= 5, "{name} {failures}: {error}");
+                if served { m.restored(75); } else {
+                    assert_eq!(error, name);
+                    assert!(!m.events.iter().any(|e| CHANGES.contains(e)));
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn repeated_interruptions_stop_detection_and_a_good_session_resets_the_count() {
+    pc(|m| { m.launches = vec![60; 5]; m.fail = vec!["disable"; 5]; });
+    assert!(execute(true).unwrap_err().ends_with("after three interrupted sessions"));
+    pc(|m| {
+        m.restored(60);
+        assert_eq!(m.launches.len(), 2);
+        *m = Machine::new();
+        m.launches = vec![60; 6];
+        m.fail = vec!["disable","disable","played","disable","disable","played"];
+    });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| { m.restored(60); assert!(m.launches.is_empty() && m.fail.is_empty()); });
+}
+
+#[test]
+fn panel_state_separates_refused_queries_from_changes() {
+    type Case = (Panel, fn(&mut Machine));
+    let cases: [Case; 6] = [
+        (Panel::Disabled, |_| {}),
+        (Panel::Blocked, |m| m.blocked = 1),
+        (Panel::Changed, |m| m.disabled = false),
+        (Panel::Changed, |m| m.route_changed = true),
+        (Panel::Changed, |m| m.route_error = Some("No internal panel")),
+        (Panel::Changed, |m| m.unready = 1),
+    ];
+    for (i, (expected, setup)) in cases.into_iter().enumerate() {
+        pc(|m| *m = Machine::new());
+        let display = Display::preflight().unwrap();
+        pc(|m| { m.disabled = true; setup(m); });
+        assert_eq!(display.panel(), expected, "case {i}");
+    }
+}
+
+#[test]
+fn a_locked_screen_delays_restoration_but_never_abandons_it() {
+    for refused in [1, 50, 400, 100_000] {
+        for fail in [vec![], vec!["monitor"]] {
+            for stop in [None, Some("monitor")] {
+                pc(|m| {
+                    *m = Machine::new();
+                    m.launches = vec![60];
+                    (m.lock_in_game, m.fail, m.stop_after) = (refused, fail.clone(), stop);
+                });
+                let error = execute(true).unwrap_err();
+                assert!(!error.starts_with("RECOVERY"), "{refused} {fail:?} {stop:?}: {error}");
+                pc(|m| m.restored(60));
+            }
+        }
+    }
+    // Waiting for an unlock must not turn a changed route into an accepted one.
+    pc(|m| { *m = Machine::new(); m.launches = vec![60]; m.lock_in_game = 500; m.fail = vec!["route"]; });
+    assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"));
+    pc(|m| assert!(m.saved == Some(60) && !m.events.contains(&"native")));
 }
 
 #[test]
@@ -328,9 +427,10 @@ fn failed_target_read_prevents_monitoring() {
 #[test]
 fn game_exit_during_brightness_prevents_panel_disable() {
     pc(|m| { m.launches = vec![60]; m.fail = vec!["game exits"]; });
-    assert_eq!(execute(true).unwrap_err(), "Game or display changed during brightness adjustment");
+    assert_eq!(execute(true).unwrap_err(), "end of script");
     pc(|m| {
         m.restored(60);
+        assert!(m.events.windows(4).any(|w| w == ["clear","done","exit","ready"]));
         assert!(!m.events.contains(&"disable"));
     });
 }
@@ -363,14 +463,15 @@ const CHANGES: [&str; 8] = ["save","arm","brighten","disable","stretch","enable"
 #[test]
 fn unsuitable_displays_are_refused_before_any_change() {
     type Case = (&'static str, fn(&mut Machine));
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         ("Use only the laptop screen", |m| m.route_error = Some("Use only the laptop screen")),
         ("Unexpected topology", |m| m.route_error = Some("Unexpected topology")),
         ("No internal panel", |m| m.panel_error = Some("No internal panel")),
         ("Original panel is unavailable", |m| m.disabled = true),
-        ("Expected", |m| m.mode = target()),
-        ("Expected", |m| m.mode = [2560,1600,60,32]),
+        ("Set Windows to 2560 x 1600 at 165 Hz first", |m| m.mode = target()),
+        ("Set Windows to 2560 x 1600 at 165 Hz first", |m| m.mode = [2560,1600,60,32]),
         ("validate", |m| m.fail = vec!["validate"]),
+        ("blocked", |m| m.blocked = 5),
     ];
     for (reason, prepare) in cases {
         for watch in [false, true] {
@@ -433,7 +534,7 @@ fn long_mixed_sequences_always_end_restored_or_recoverable() {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         (seed % n) as usize
     };
-    let faults = ["ready","validate","capture","save","arm","brighten","disable","read mode","stretch",
+    let faults = ["subscribe","ready","validate","capture","save","arm","brighten","disable","read mode","stretch",
         "monitor","disconnect","route","game exits","enable","native","restore","clear","exit"];
     let stops = ["ready","capture","arm","brighten","disable","stretch","monitor","native","clear","done"];
     let (mut sessions, mut pending) = (0, 0);
@@ -441,10 +542,10 @@ fn long_mixed_sequences_always_end_restored_or_recoverable() {
         let last = pc(|m| {
             *m = Machine::new();
             m.launches = (0..=pick(4)).map(|_| [20,40,60,75,100][pick(5)]).collect();
-            // wait_for_exit in this file expects 60% after a mismatch.
-            m.mismatch = pick(4) == 0 && m.launches.iter().all(|&l| l == 60);
+            m.mismatch = pick(4) == 0;
+            if pick(4) == 0 { m.lock_in_game = pick(2000) as u32; }
             m.settling = pick(8) as u32;
-            if pick(2) == 0 { m.fail = vec![faults[pick(18)]; 1 + pick(3)]; }
+            if pick(2) == 0 { m.fail = vec![faults[pick(19)]; 1 + pick(6)]; }
             if pick(4) == 0 { m.stop_after = Some(stops[pick(10)]); }
             (m.launches.clone(), m.fail.clone(), m.stop_after)
         });

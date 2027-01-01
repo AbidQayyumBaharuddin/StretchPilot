@@ -143,6 +143,28 @@ fn mismatch_count(previous:u8,focused:bool,elapsed:Duration,mode:Mode)->u8{
 #[derive(Debug,PartialEq)]
 pub enum End{Complete,Mismatch}
 
+#[derive(Default)]
+struct Watch{mismatch:u8,last:Option<(Mode,bool)>,blocked:bool}
+impl Watch{
+    // True means a persistent mismatch. A refused query is not evidence of any
+    // change, so nothing is decided until Windows answers again.
+    fn check(&mut self,panel:Panel,mode:impl FnOnce()->Result<Mode>,focused:bool,elapsed:Duration)->Result<bool>{
+        guard(panel!=Panel::Changed,"Display route or device changed")?;
+        if (panel==Panel::Blocked)!=self.blocked{
+            self.blocked = !self.blocked;
+            log(if self.blocked{"Windows paused display queries. Monitoring continues."}else{"Display queries available again."});
+        }
+        if self.blocked{self.mismatch=0;return Ok(false)}
+        let current=mode()?;
+        if self.last!=Some((current,focused)){
+            log(format!("+{:.1}s mode {current:?} | VALORANT focused: {focused}",elapsed.as_secs_f32()));
+            self.last=Some((current,focused));
+        }
+        self.mismatch=mismatch_count(self.mismatch,focused,elapsed,current);
+        Ok(self.mismatch>=4)
+    }
+}
+
 fn finished(preview:bool,game:bool,elapsed:Duration,missing:&mut Option<Duration>)->bool{
     if preview{return game || elapsed>=Duration::from_secs(10)}
     if game{*missing=None;return false}
@@ -156,7 +178,8 @@ pub fn wait_for_exit(listener:&service::Listener)->Result<()>{
     let start=Instant::now();
     let mut processes=Processes::default();
     observe_exit(check_stop,||{
-        processes.refresh(listener.changed()?)?;
+        // Handles and snapshots still show the exit if the subscription failed.
+        processes.refresh(listener.changed().unwrap_or(false))?;
         Ok((!processes.ids.is_empty(),start.elapsed()))
     },pause)
 }
@@ -178,9 +201,9 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
     let mut report=start;
     let events=Notifications::new();
     let mut processes=Processes::default();
-    let mut last=None;
+    let mut first=true;
     let mut missing=None;
-    let mut mismatch=0;
+    let mut watch=Watch::default();
     let mut last_check=None;
     let mut last_fg=0;
     let mut burst_until=start+Duration::from_secs(2);
@@ -196,7 +219,7 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
         let t=Instant::now();
         let refreshed=processes.refresh(new_launch || (focus_changed && !processes.ids.contains(&fg)))?;
         if refreshed{profile.scans.add(t);}
-        if last.is_none(){
+        if std::mem::take(&mut first){
             log(format!("Monitor | display notifications {} | foreground notifications {} | exit signals {}/{}",
                 events.hwnd!=0,events.hook!=0,processes.signals.len(),processes.ids.len()));
         }
@@ -205,22 +228,20 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
         if finished(listener.is_none(),game,start.elapsed(),&mut missing){break End::Complete}
 
         if changed || focus_changed {burst_until=Instant::now()+Duration::from_secs(1);}
-        let fast=listener.is_none() || events.hwnd==0 || mismatch>0 || Instant::now()<burst_until;
+        let fast=listener.is_none() || events.hwnd==0 || watch.mismatch>0 || Instant::now()<burst_until;
         let due=last_check.is_none_or(|t:Instant|t.elapsed()>=Duration::from_secs(2));
         if fast || due || refreshed {
             let t=Instant::now();
-            guard(display.disabled(),"Display route or device changed")?;
+            let panel=display.panel();
             profile.panel.add(t);
-            let t=Instant::now();
-            let current=win::current()?;
-            profile.mode.add(t);
+            let persistent=watch.check(panel,||{
+                let t=Instant::now();
+                let mode=win::current();
+                profile.mode.add(t);
+                mode
+            },focused,start.elapsed())?;
             last_check=Some(Instant::now());
-            if last!=Some((current,focused)){
-                log(format!("+{:.1}s mode {current:?} | VALORANT focused: {focused}",start.elapsed().as_secs_f32()));
-                last=Some((current,focused));
-            }
-            mismatch=mismatch_count(mismatch,focused,start.elapsed(),current);
-            if mismatch>=4{
+            if persistent{
                 log("Persistent foreground mismatch. Restoring without forcing another mode.");
                 break End::Mismatch
             }
@@ -318,6 +339,24 @@ mod tests{
             assert_eq!(count,expected);
             ms+=250;
         }
+    }
+    #[test] fn refused_queries_pause_checks_without_hiding_a_change(){
+        let active=Duration::from_secs(60);
+        let mut w=Watch::default();
+        for _ in 0..3{assert_eq!(w.check(Panel::Disabled,||Ok(BASE),true,active),Ok(false));}
+        assert_eq!(w.mismatch,3);
+        // Locked for an hour: no reading, no decision, and old evidence expires.
+        for _ in 0..14400{assert_eq!(w.check(Panel::Blocked,||panic!(),true,active),Ok(false));}
+        for expected in [false,false,false,true]{
+            assert_eq!(w.check(Panel::Disabled,||Ok(BASE),true,active),Ok(expected));
+        }
+        // A real change is still fatal, also straight after a refusal.
+        for before in [Panel::Blocked,Panel::Disabled]{
+            let mut w=Watch::default();
+            w.check(before,||Ok(target()),true,active).unwrap();
+            assert!(w.check(Panel::Changed,||panic!(),true,active).is_err());
+        }
+        assert_eq!(Watch::default().check(Panel::Disabled,||Err("mode".into()),true,active),Err("mode".into()));
     }
     #[test] fn foreground_grace_and_reset(){
         let grace=Duration::from_secs(29);
