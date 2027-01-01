@@ -30,6 +30,7 @@ pub fn event(s:&str){
     else if s.starts_with("VALORANT detected"){status("VALORANT detected   /   Preparing display")}
     else if s.starts_with("Target verified"){status("Stretch active   /   165 Hz")}
     else if s.starts_with("Restoring"){status("Restoring desktop and brightness…")}
+    else if s.starts_with("Desktop restored. Waiting"){status("Mode mismatch   /   Restored, waiting for game exit")}
     else if s.starts_with("Check passed"){status(s)}
     else{post(81)}
 }

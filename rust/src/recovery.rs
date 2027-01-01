@@ -1,7 +1,9 @@
 use super::*;
 use std::process::{Child,Command,Stdio};
 use std::os::windows::process::CommandExt;
-use std::io::BufRead;
+use std::io::{BufRead,Read};
+
+const LIMIT:usize=8192;
 
 #[derive(serde::Serialize,serde::Deserialize,PartialEq,Debug)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -24,8 +26,17 @@ impl Snapshot{
             self.disable_monitor && self.version==51 && self.pid!=0,"Unsupported recovery record")
     }
     fn load()->Result<Self>{
-        let file=fs::File::open(journal()).map_err(|e|e.to_string())?;
-        let snapshot:Self=serde_json::from_reader(std::io::Read::take(file,8192)).map_err(|_|"Unknown journal. Use stable recovery.")?;
+        Self::decode(fs::File::open(journal()).map_err(|e|e.to_string())?)
+    }
+    fn decode(input:impl Read)->Result<Self>{
+        // Read one byte past the limit. Cutting an oversized file at the limit
+        // could leave a valid prefix and hide whatever follows it.
+        let mut data=Vec::new();
+        input.take(LIMIT as u64+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
+        guard(data.len()<=LIMIT,"Recovery record is too large. Use stable recovery.")?;
+        // The shared format is an object. serde would also take a positional array.
+        guard(data.iter().find(|b|!b" \t\r\n".contains(b))==Some(&b'{'),"Unknown journal. Use stable recovery.")?;
+        let snapshot:Self=serde_json::from_slice(&data).map_err(|_|"Unknown journal. Use stable recovery.")?;
         snapshot.validate()?;
         Ok(snapshot)
     }
@@ -122,6 +133,113 @@ pub fn child()->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    // Synthetic records only. No test here opens the journal or calls recovery.
+    const PANEL:&str=r"DISPLAY\ABC\123&UID1";
+    fn sample()->serde_json::Value{
+        serde_json::json!({"monitorId":PANEL,"mode":BASE,"disableMonitor":true,"brightness":80,"version":51,"alpha2Pid":1234})
+    }
+    fn with(field:&str,value:serde_json::Value)->Vec<u8>{
+        let mut record=sample();
+        record[field]=value;
+        serde_json::to_vec(&record).unwrap()
+    }
+    fn rejected(data:&[u8],reason:&str){
+        let text=String::from_utf8_lossy(&data[..data.len().min(200)]).into_owned();
+        let error=Snapshot::decode(data).expect_err(&text);
+        assert!(error.starts_with(reason),"{error}: {text}");
+    }
+    #[test] fn written_record_keeps_shared_format(){
+        // Stable 1.3.0 reads monitorId, mode, disableMonitor and brightness.
+        let mut record=Snapshot::new(PANEL.to_owned(),80);
+        record.pid=1234;
+        assert_eq!(serde_json::to_value(&record).unwrap(),sample());
+        assert_eq!(Snapshot::decode(&serde_json::to_vec(&record).unwrap()[..]).unwrap(),record);
+    }
+    #[test] fn decode_checks_every_field(){
+        use serde_json::json;
+        for level in [0,1,99,100]{
+            assert_eq!(Snapshot::decode(&with("brightness",json!(level))[..]).unwrap().brightness,level);
+        }
+        for i in 0..4{
+            for value in [0,BASE[i]-1,BASE[i]+1]{
+                let mut mode=BASE;
+                mode[i]=value;
+                rejected(&with("mode",json!(mode)),"Unsupported");
+            }
+        }
+        for (field,value) in [
+            ("mode",json!(target())),("version",json!(0)),("version",json!(50)),("version",json!(52)),
+            ("alpha2Pid",json!(0)),("disableMonitor",json!(false)),("brightness",json!(101)),("brightness",json!(255)),
+        ]{
+            rejected(&with(field,value),"Unsupported");
+        }
+        for id in ["",r"DISPLAY\ABC",r"DISPLAY\\123",r"DISPLAY\ABC\1\2",r"PCI\ABC\123",r"display\abc\123",
+            r"DISPLAY\ABC\1#2",r"DISPLAY\ABC\1 2","DISPLAY\\ABC\\1\0"]{
+            assert!(Snapshot::decode(&with("monitorId",json!(id))[..]).is_err(),"{id:?}");
+        }
+        for (field,value) in [
+            ("brightness",json!(256)),("brightness",json!(-1)),("brightness",json!(80.5)),("brightness",json!(null)),
+            ("brightness",json!("80")),("disableMonitor",json!(1)),("alpha2Pid",json!(4294967296u64)),
+            ("monitorId",json!(null)),("mode",json!([2560,1600,165])),("mode",json!([2560,1600,165,32,0])),
+            ("mode",json!([2560,-1600,165,32])),("mode",json!("2560x1600")),
+        ]{
+            rejected(&with(field,value),"Unknown journal");
+        }
+    }
+    #[test] fn decode_rejects_malformed_records(){
+        let good=serde_json::to_vec(&sample()).unwrap();
+        assert!(Snapshot::decode(&good[..]).is_ok());
+        // A partial write must fail wherever it was cut.
+        for end in 0..good.len(){rejected(&good[..end],"Unknown journal");}
+        for field in ["monitorId","mode","disableMonitor","brightness","version","alpha2Pid"]{
+            let mut record=sample();
+            record.as_object_mut().unwrap().remove(field).unwrap();
+            rejected(&serde_json::to_vec(&record).unwrap(),"Unknown journal");
+        }
+        // Repeated even with the same value, and a stable-only field.
+        let body=std::str::from_utf8(&good[1..]).unwrap();
+        for extra in ["\"brightness\":80","\"monitorId\":\"DISPLAY\\\\ABC\\\\123&UID1\"","\"createdUtc\":\"2027\"","\"Brightness\":80"]{
+            rejected(format!("{{{extra},{body}").as_bytes(),"Unknown journal");
+        }
+        for data in [&b"null"[..],b"{}",b"[]",b"\xff\xfe{\0}\0",b"\0\0\0\0"]{rejected(data,"Unknown journal");}
+        for tail in [&b"x"[..],b"{}",b"\0"]{rejected(&[&good[..],tail].concat(),"Unknown journal");}
+    }
+    #[test] fn decode_requires_an_object(){
+        // serde alone also accepts the field values in order, as an array.
+        let array=serde_json::to_vec(&serde_json::json!([PANEL,BASE,true,80,51,1234])).unwrap();
+        assert!(serde_json::from_slice::<Snapshot>(&array).is_ok());
+        let good=serde_json::to_vec(&sample()).unwrap();
+        for space in [&b""[..],b" \t\r\n"]{
+            assert!(Snapshot::decode(&[space,&good[..]].concat()[..]).is_ok());
+            rejected(&[space,&array[..]].concat(),"Unknown journal");
+        }
+        // Not JSON whitespace: byte order mark, form feed, no-break space.
+        for prefix in [&b"\xef\xbb\xbf"[..],b"\x0c",b"\xc2\xa0"]{rejected(&[prefix,&good[..]].concat(),"Unknown journal");}
+    }
+    #[test] fn decode_limits_size_without_truncating(){
+        let mut data=serde_json::to_vec(&sample()).unwrap();
+        data.resize(LIMIT,b' ');
+        assert!(Snapshot::decode(&data[..]).is_ok());
+        // The old reader stopped at the limit and accepted both of these.
+        for tail in [&b" "[..],b"{junk"]{rejected(&[&data[..],tail].concat(),"Recovery record is too large");}
+        *data.last_mut().unwrap()=b'x';
+        rejected(&data,"Unknown journal");
+        // An endless source is read only one byte past the limit.
+        struct Endless(usize);
+        impl Read for Endless{
+            fn read(&mut self,buf:&mut [u8])->io::Result<usize>{buf.fill(b' ');self.0+=buf.len();Ok(buf.len())}
+        }
+        let mut source=Endless(0);
+        assert!(Snapshot::decode(&mut source).is_err());
+        assert_eq!(source.0,LIMIT+1);
+    }
+    #[test] fn decode_reports_read_errors(){
+        struct Broken;
+        impl Read for Broken{
+            fn read(&mut self,_:&mut [u8])->io::Result<usize>{Err(io::Error::other("disk"))}
+        }
+        assert_eq!(Snapshot::decode(Broken),Err("disk".into()));
+    }
     #[test] fn recovery_record(){
         let mut record=Snapshot::new(r"DISPLAY\ABC\123&UID1".to_owned(),80);
         assert!(record.validate().is_ok());

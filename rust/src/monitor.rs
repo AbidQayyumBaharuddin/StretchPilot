@@ -131,7 +131,31 @@ fn mismatch_count(previous:u8,focused:bool,elapsed:Duration,mode:Mode)->u8{
     if focused && elapsed>=Duration::from_secs(30) && mode!=target() {previous.saturating_add(1)}else{0}
 }
 
-pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<()>{
+#[derive(Debug,PartialEq)]
+pub enum End{Complete,Mismatch}
+
+fn finished(preview:bool,game:bool,elapsed:Duration,missing:&mut Option<Duration>)->bool{
+    if preview{return game || elapsed>=Duration::from_secs(10)}
+    if game{*missing=None;return false}
+    elapsed-*missing.get_or_insert(elapsed)>=Duration::from_secs(4)
+}
+
+// The launch listener would immediately accept the still-running game.
+// After verified restoration, observe exit only. Never force a mode again.
+pub fn wait_for_exit(listener:&service::Listener)->Result<()>{
+    log("Desktop restored. Waiting for VALORANT to exit.");
+    let start=Instant::now();
+    let mut missing=None;
+    let mut processes=Processes::default();
+    loop{
+        check_stop()?;
+        processes.refresh(listener.changed()?)?;
+        if finished(false,!processes.ids.is_empty(),start.elapsed(),&mut missing){return Ok(())}
+        pause(250);
+    }
+}
+
+pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
     let start=Instant::now();
     let mut usage=service::Usage::start();
     let mut profile=Profile::default();
@@ -144,7 +168,7 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<()>{
     let mut last_check=None;
     let mut last_fg=0;
     let mut burst_until=start+Duration::from_secs(2);
-    loop{
+    let end=loop{
         check_stop()?;
         let (changed,focus_event)=events.events();
         let t=Instant::now();
@@ -162,10 +186,7 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<()>{
         }
         let game=!processes.ids.is_empty();
         let focused=processes.ids.contains(&fg);
-        if listener.is_none(){
-            if game || start.elapsed()>=Duration::from_secs(10){break}
-        }else if game {missing=None}
-        else if missing.get_or_insert_with(Instant::now).elapsed()>=Duration::from_secs(4){break}
+        if finished(listener.is_none(),game,start.elapsed(),&mut missing){break End::Complete}
 
         if changed || focus_changed {burst_until=Instant::now()+Duration::from_secs(1);}
         let fast=listener.is_none() || events.hwnd==0 || mismatch>0 || Instant::now()<burst_until;
@@ -183,7 +204,10 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<()>{
                 last=Some((current,focused));
             }
             mismatch=mismatch_count(mismatch,focused,start.elapsed(),current);
-            guard(mismatch<4,"Persistent foreground mismatch. Restoring without forcing another mode.")?;
+            if mismatch>=4{
+                log("Persistent foreground mismatch. Restoring without forcing another mode.");
+                break End::Mismatch
+            }
         }
         if report.elapsed()>=Duration::from_secs(30){
             usage.report("Active",true);
@@ -191,14 +215,44 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<()>{
             report=Instant::now();
         }
         pause(250);
-    }
+    };
     usage.report("Active",true);
     profile.report();
-    Ok(())
+    Ok(end)
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn preview_timeout_and_unexpected_launch(){
+        let mut missing=None;
+        assert!(!finished(true,false,Duration::from_millis(9999),&mut missing));
+        assert!(finished(true,false,Duration::from_secs(10),&mut missing));
+        assert!(finished(true,true,Duration::ZERO,&mut missing));
+    }
+    #[test] fn exit_requires_continuous_absence(){
+        let mut missing=None;
+        for (ms,game,done) in [(0,true,false),(250,false,false),(4249,false,false),
+            (4250,true,false),(5000,false,false),(8999,false,false),(9000,false,true)]{
+            assert_eq!(finished(false,game,Duration::from_millis(ms),&mut missing),done);
+        }
+    }
+    #[test] fn repeated_alt_tab_and_persistent_mismatch(){
+        let mut count=0;
+        let mut ms=30000;
+        for _ in 0..5{
+            for (focused,mode,expected) in [(true,BASE,1),(true,BASE,2),(true,BASE,3),
+                (false,BASE,0),(true,BASE,1),(true,target(),0)]{
+                count=mismatch_count(count,focused,Duration::from_millis(ms),mode);
+                assert_eq!(count,expected);
+                ms+=if focused{250}else{30000};
+            }
+        }
+        for expected in 1..=4{
+            count=mismatch_count(count,true,Duration::from_millis(ms),BASE);
+            assert_eq!(count,expected);
+            ms+=250;
+        }
+    }
     #[test] fn foreground_grace_and_reset(){
         let grace=Duration::from_secs(29);
         let active=Duration::from_secs(31);
