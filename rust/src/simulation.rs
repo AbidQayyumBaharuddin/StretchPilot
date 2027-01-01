@@ -1,6 +1,6 @@
 // Compile the actual session control flow with a closed set of fake I/O.
 // Never import the Windows, file system, service or recovery modules here.
-use super::{guard, level, target, Mode, Result, BASE, OTHER_SCREEN};
+use super::{desktop, guard, level, target, Mode, Result, BASE, OTHER_SCREEN, SKIPPED};
 use std::{cell::RefCell, sync::atomic::Ordering, time::Instant};
 
 include!("session.rs");
@@ -40,6 +40,16 @@ struct Machine {
     route_after_screen: bool,
     // Times the user was told to disconnect it.
     asked: u32,
+    // What is wrong when the next game starts, and what is put right when it closes.
+    at_launch: Option<fn(&mut Machine)>,
+    at_exit: Option<fn(&mut Machine)>,
+    // What another program does right after the named step.
+    meanwhile: Option<(&'static str, fn(&mut Machine))>,
+    // A mode that Windows lists but does not accept.
+    refused: Option<Mode>,
+    // The display when the game started, and the reasons given for leaving it alone.
+    found: (Mode, Mode, u8, bool),
+    skipped: Vec<String>,
 }
 
 impl Machine {
@@ -50,17 +60,24 @@ impl Machine {
             stop_after: None, events: vec![], mismatch: false, route_changed: false,
             route_error: None, panel_error: None, settling: 0, unready: 0, blocked: 0, lock_in_game: 0,
             desktop: BASE, unplugged: false, unplugged_late: false, refuse_late: false, plug_after: None, screen: 0, alone: false, route_after_screen: false, asked: 0,
+            at_launch: None, at_exit: None, meanwhile: None, refused: None, found: (BASE, BASE, 60, false), skipped: vec![],
         }
     }
     fn save_stretch(&mut self) { self.desktop = [target()[0], target()[1], 60, 32]; self.mode = self.desktop; }
     fn step(&mut self, name: &'static str) -> Result<()> {
         self.events.push(name);
         if let Some((_, queries)) = self.plug_after.take_if(|(step, _)| *step == name) { self.screen = queries; }
+        if let Some((_, change)) = self.meanwhile.take_if(|(step, _)| *step == name) { change(self); }
         if self.fail.first() == Some(&name) {
             self.fail.remove(0);
             return Err(name.into());
         }
         Ok(())
+    }
+    fn display(&self) -> (Mode, Mode, u8, bool) { (self.mode, self.desktop, self.brightness, self.disabled) }
+    // Everything since the last launch was detected.
+    fn latest(&self) -> &[&'static str] {
+        &self.events[self.events.iter().rposition(|&e| e == "ready").unwrap()..]
     }
     fn restored(&self, brightness: u8) {
         assert_eq!((self.mode, self.desktop), (BASE, BASE));
@@ -75,6 +92,7 @@ fn pc<T>(f: impl FnOnce(&mut Machine) -> T) -> T {
 }
 fn log(message: impl AsRef<str>) {
     if message.as_ref() == OTHER_SCREEN { pc(|m| m.asked += 1); }
+    if let Some(reason) = message.as_ref().strip_prefix(SKIPPED) { pc(|m| m.skipped.push(reason.into())); }
 }
 fn pause(_: u64) {}
 fn check_stop() -> Result<()> {
@@ -99,7 +117,10 @@ mod fs {
     pub fn remove_file(_: Journal) -> Result<()> {
         pc(|m| {
             assert!(!m.disabled && !m.route_changed);
-            assert_eq!(m.mode, BASE);
+            // The refresh rate can change after a restoration, and a game that is still
+            // open can use its own mode. What Windows goes back to is never the stretch.
+            assert!(m.game || m.mode[..2] == BASE[..2]);
+            assert!(m.desktop[..2] != target()[..2] || target()[..2] == BASE[..2]);
             assert_eq!(m.saved, Some(m.brightness));
             m.step("clear")?;
             m.saved = None;
@@ -167,7 +188,7 @@ mod win {
         })
     }
     pub fn saved() -> Result<Mode> { pc(|m| Ok(m.desktop)) }
-    pub fn keep(mode: Mode) -> Result<()> {
+    pub fn keep(mode: Mode,_:&Path,_:&str,_:Mode) -> Result<()> {
         pc(|m| { assert_eq!(mode, BASE);
             m.step("keep")?;
             // Windows can report success without keeping the mode.
@@ -181,7 +202,7 @@ mod win {
     }
     pub fn change(mode: Mode, test: bool) -> Result<()> {
         pc(|m| {
-            if test { return m.step("validate"); }
+            if test { guard(m.refused != Some(mode), "not offered")?; return m.step("validate"); }
             // After the game has closed, a healthy desktop may be put back once more.
             assert!((m.disabled == (mode != BASE) || target() == BASE) && (m.armed && m.saved.is_some() || mode == BASE && !m.game));
             m.step(if mode == BASE {"native"} else {"stretch"})?;
@@ -225,7 +246,9 @@ mod service {
                 assert!(!m.game && !m.armed && m.saved.is_none());
                 m.step("ready")?;
                 m.brightness = m.launches.pop().ok_or("end of script")?;
+                if let Some(change) = m.at_launch.take() { change(m); }
                 m.game = true;
+                m.found = m.display();
                 Ok(())
             })
         }
@@ -235,7 +258,7 @@ mod recovery {
     use super::*;
     pub struct Snapshot(u8);
     impl Snapshot {
-        pub fn new(_: String, value: u8) -> Self { Self(value) }
+        pub fn capture(_: String, value: Option<u8>, _:Mode) -> Self { Self(value.unwrap_or_else(||pc(|m|m.brightness))) }
         pub fn save(&self) -> Result<()> {
             pc(|m| {
                 assert!(m.saved.is_none());
@@ -270,8 +293,8 @@ mod monitor {
             guard(m.screen == 0, "Display route or device changed")?;
             if m.unplugged { m.save_stretch(); }
             if m.fail.first() == Some(&"disconnect") {
+                m.fail.remove(0);
                 listener.unwrap().0.set(false);
-                m.step("disconnect")?;
             }
             if m.fail.first() == Some(&"route") {
                 m.route_changed = true;
@@ -285,10 +308,32 @@ mod monitor {
     }
     pub fn wait_for_exit(_: &service::Listener) -> Result<()> {
         pc(|m| {
-            assert!(m.mode == BASE && !m.disabled && !m.armed && m.saved.is_none());
+            if !m.armed {
+                // This launch was left alone, so the display is as the game found it.
+                assert!(m.game && m.saved.is_none() && m.display() == m.found);
+                assert!(!m.latest().iter().any(|e| matches!(*e, "keep"|"brighten"|"disable"|"stretch"|"enable"|"native")));
+                m.step("skip")?;
+                m.game = false;
+                if let Some(change) = m.at_exit.take() { change(m); }
+                return Ok(());
+            }
+            assert!(m.mode == BASE && !m.disabled && m.saved.is_some());
+            // Stopped while the game is open and uses a mode of its own.
+            if m.fail.first() == Some(&"own mode") {
+                m.fail.remove(0);
+                m.mode = [1920,1080,165,32];
+                return Err("Stop requested".into());
+            }
+            if m.fail.first()==Some(&"lost route"){
+                m.route_changed=true;
+                m.save_stretch();
+                return Err("exit".into())
+            }
             m.step("exit")?;
             m.game = false;
             if m.unplugged_late { m.save_stretch(); }
+            // On battery another tool lowers the refresh rate of the restored desktop.
+            if m.fail.first() == Some(&"rate") { m.fail.remove(0); (m.mode[2], m.desktop[2]) = (60, 60); }
             if m.refuse_late { m.fail = vec!["keep"; 3]; }
             if m.fail.first() == Some(&"stretch left") { m.fail.remove(0); m.mode = target(); }
             if m.fail.first() == Some(&"mode drift") { (m.mode, m.desktop) = ([1920,1080,165,32], [1920,1080,165,32]); }
@@ -306,16 +351,19 @@ fn repeated_launches_recapture_after_mismatch() {
         for event in ["capture","save","arm","stretch","restore","clear","done"] {
             assert_eq!(m.events.iter().filter(|&&e| e == event).count(), 3, "{event}");
         }
-        assert!(m.events.windows(3).any(|w| w == ["done","exit","ready"]));
+        assert!(m.events.windows(3).any(|w| w == ["clear","done","ready"]));
     });
 }
 
 #[test]
 fn cancellation_at_each_mutation_restores() {
     for event in ["capture","arm","brighten","disable","stretch"] {
-        pc(|m| { *m = Machine::new(); m.stop_after = Some(event); });
-        assert_eq!(execute(false).unwrap_err(), "Stop requested");
-        pc(|m| { m.restored(60); assert!(!m.events.contains(&"monitor")); });
+        for watch in [false, true] {
+            pc(|m| { *m = Machine::new(); m.launches = vec![60]; m.stop_after = Some(event); });
+            assert_eq!(execute(watch).unwrap_err(), "Stop requested");
+            // Nor is a stop mistaken for a launch that cannot be served.
+            pc(|m| { m.restored(60); assert!(!m.events.iter().any(|e| matches!(*e, "monitor"|"skip"))); });
+        }
     }
 }
 
@@ -367,31 +415,35 @@ fn guard_start_failure_reports_pending_cleanup() {
 }
 
 #[test]
-fn listener_loss_restores_then_serves_the_next_launch() {
-    pc(|m| { m.launches = vec![40,60]; m.fail = vec!["disconnect"]; });
-    assert_eq!(execute(true).unwrap_err(), "end of script");
-    pc(|m| {
-        m.restored(40);
-        assert_eq!(m.events.iter().filter(|&&e| e == "capture").count(), 2);
-        assert!(m.events.windows(4).any(|w| w == ["clear","done","exit","ready"]));
-    });
+fn the_next_launch_is_served_after_an_interruption_or_a_lost_subscription() {
+    // Without a subscription the game goes on. Any other failure waits for it to close.
+    for (fault, waited) in [("monitor", true),("disconnect", false)] {
+        pc(|m| { *m = Machine::new(); m.launches = vec![40,60]; m.fail = vec![fault]; });
+        assert_eq!(execute(true).unwrap_err(), "end of script");
+        pc(|m| {
+            m.restored(40);
+            assert_eq!(m.events.iter().filter(|&&e| e == "capture").count(), 2);
+            assert_eq!(m.events.windows(4).any(|w| w == ["exit","clear","done","ready"]), waited, "{fault}");
+        });
+    }
 }
 
 #[test]
 fn launch_detection_recovers_from_a_lost_subscription() {
     for failures in 1..=7 {
-        for name in ["ready","subscribe"] {
+        for (name, first) in [("ready", true),("subscribe", true),("subscribe", false)] {
             pc(|m| {
                 *m = Machine::new();
                 m.launches = vec![75];
-                // The first subscription works. Later ones are refused.
-                m.fail = if name == "ready" { vec!["ready"; failures] }
-                    else { [vec!["ready"], vec!["subscribe"; failures - 1]].concat() };
+                // The first subscription works and later ones are refused, or none works
+                // at first, for example right after sign-in.
+                m.fail = if name == "subscribe" && first { [vec!["ready"], vec!["subscribe"; failures - 1]].concat() }
+                    else { vec![name; failures] };
             });
             let error = execute(true).unwrap_err();
             pc(|m| {
                 let served = m.launches.is_empty();
-                assert_eq!(served, failures <= 5, "{name} {failures}: {error}");
+                assert_eq!(served, failures <= 5, "{name} {first} {failures}: {error}");
                 if served { m.restored(75); } else {
                     assert_eq!(error, name);
                     assert!(!m.events.iter().any(|e| CHANGES.contains(e)));
@@ -500,7 +552,7 @@ fn game_exit_during_brightness_prevents_panel_disable() {
     assert_eq!(execute(true).unwrap_err(), "end of script");
     pc(|m| {
         m.restored(60);
-        assert!(m.events.windows(4).any(|w| w == ["clear","done","exit","ready"]));
+        assert!(m.events.windows(4).any(|w| w == ["exit","clear","done","ready"]));
         assert!(!m.events.contains(&"disable"));
     });
 }
@@ -513,19 +565,19 @@ fn failed_exit_observation_never_reapplies() {
         m.restored(60);
         assert!(m.game);
         assert_eq!(m.launches, vec![40]);
-        assert_eq!(m.events.last(), Some(&"exit"));
+        assert_eq!(m.events.last(), Some(&"done"));
     });
 }
 
 #[test]
 fn mode_drift_after_restore_blocks_ready_without_forcing_display() {
     pc(|m| { m.launches = vec![60]; m.mismatch = true; m.fail = vec!["mode drift"]; });
-    assert!(execute(true).unwrap_err().starts_with("Desktop mode changed"));
+    assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING: Desktop mode changed"));
     pc(|m| {
         // Neither the current nor the saved mode of the user is touched.
         assert_eq!((m.mode, m.desktop), ([1920,1080,165,32], [1920,1080,165,32]));
-        assert_eq!(m.events.last(), Some(&"exit"));
-        assert!(m.saved.is_none() && !m.armed);
+        assert_eq!(m.events.last(), Some(&"done"));
+        assert!(m.saved.is_some() && !m.armed);
     });
 }
 
@@ -537,7 +589,12 @@ fn the_native_resolution_can_be_a_profile() {
         for (unplugged, mismatch) in [(false,false),(true,false),(true,true)] {
             pc(|m| { *m = Machine::new(); m.launches = vec![75,40]; (m.unplugged, m.mismatch) = (unplugged, mismatch); });
             assert_eq!(execute(true).unwrap_err(), "end of script");
-            pc(|m| m.restored(75));
+            pc(|m| {
+                assert_eq!(m.mode,BASE);
+                assert_eq!(m.desktop,if unplugged{[2560,1600,60,32]}else{BASE});
+                assert_eq!(m.brightness,75);
+                assert!(!m.disabled && !m.armed && m.saved.is_none());
+            });
         }
     }).join().unwrap();
 }
@@ -548,7 +605,6 @@ fn the_native_resolution_can_be_a_profile() {
 fn a_stretch_saved_by_another_tool_never_outlives_the_game() {
     for (during, late, mismatch) in [(true,false,false),(true,false,true),(false,true,true),(true,true,true)] {
         for fail in [vec![], vec!["keep"], vec!["keep","keep"], vec!["native"], vec!["played","keep"], vec!["keep ignored"]] {
-            if late && !during && !fail.is_empty() { continue }
             // A second session would hide what the first one left behind.
             for launches in [vec![75], vec![75,40]] {
                 pc(|m| {
@@ -569,23 +625,63 @@ fn a_stretch_saved_by_another_tool_never_outlives_the_game() {
     }
     // And the screen is put back even when the saved mode cannot be.
     pc(|m| { *m = Machine::new(); m.launches = vec![75]; m.mismatch = true; m.unplugged_late = true; m.refuse_late = true; });
-    assert!(execute(true).unwrap_err().starts_with("Windows still has the stretched mode as your desktop"));
+    assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"));
     pc(|m| assert!(m.mode == BASE && !m.disabled && m.brightness == 75));
-    // Left behind by an earlier session, it is corrected before the game is stretched.
-    for fail in [vec![], vec!["keep"], vec!["keep ignored"]] {
-        pc(|m| { *m = Machine::new(); m.launches = vec![75]; m.desktop = [target()[0],target()[1],60,32]; m.fail = fail.clone(); });
-        assert_eq!(execute(true).unwrap_err(), "end of script", "{fail:?}");
-        pc(|m| {
-            m.restored(75);
-            let at = |name| m.events.iter().position(|e| *e == name).unwrap();
-            assert!(at("disable") < at("keep") && at("keep") < at("stretch"));
-        });
-    }
+    // A matching mode saved before this session has no proof of ownership.
+    pc(|m| { *m = Machine::new(); m.desktop = [target()[0],target()[1],60,32]; });
+    assert!(execute(true).unwrap_err().starts_with("Windows has the game resolution saved as your desktop"));
+    pc(|m|assert!(!m.events.contains(&"keep")));
     // If Windows refuses to save the desktop, the record stays for another attempt.
     pc(|m| { *m = Machine::new(); m.launches = vec![60]; m.unplugged = true; m.fail = vec!["keep";3]; });
     assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"));
     // The screen and the brightness were still put back.
     pc(|m| assert!(m.mode == BASE && !m.disabled && m.brightness == 60 && m.saved == Some(60)));
+    // That is reported at once, also while the game is still open.
+    for fail in ["keep", "keep ignored"] {
+        pc(|m| { *m = Machine::new(); m.launches = vec![60]; (m.unplugged, m.mismatch) = (true, true); m.fail = vec![fail;3]; });
+        assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"), "{fail}");
+        pc(|m| assert!(!m.events.contains(&"exit") && m.saved == Some(60), "{fail}"));
+    }
+}
+
+#[test]
+fn the_record_outlives_a_desktop_that_is_not_normal() {
+    type Case = (bool, fn(&mut Machine), bool);
+    let cases: [Case; 6] = [
+        (false, |_| (), true),
+        (false, |m| m.mode = target(), false),
+        (false, |m| m.mode = [1920,1080,165,32], false),
+        (false, |m| m.desktop = target(), false),
+        // A game that is still open may use a mode of its own, but Windows must not save it.
+        (true, |m| m.mode = target(), true),
+        (true, |m| m.desktop = target(), false),
+    ];
+    for (i, (playing, change, cleared)) in cases.into_iter().enumerate() {
+        pc(|m| { *m = Machine::new(); (m.saved, m.armed, m.game) = (Some(60), true, playing); change(m); });
+        let display = Display { path: win::route().unwrap(), id: "fake".into(), brightness: Some(60), saved: BASE, stretch: Some(target()) };
+        assert_eq!(display.clear(playing).is_ok(), cleared, "{i}");
+        pc(|m| assert_eq!(m.saved.is_none(), cleared, "{i}"));
+    }
+}
+
+#[test]
+fn a_desktop_saved_by_someone_else_during_preparation_is_kept() {
+    pc(|m| { m.launches = vec![60]; m.meanwhile = Some(("disable", |m| m.desktop = [1920,1080,60,32])); });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| {
+        assert_eq!((m.mode, m.desktop, m.brightness), (BASE, [1920,1080,60,32], 60));
+        assert!(!m.disabled && !m.armed && m.saved.is_none());
+        assert!(!m.events.contains(&"stretch") && !m.events.contains(&"keep"));
+    });
+}
+
+#[test]
+fn both_modes_are_tested_before_anything_changes() {
+    for refused in [BASE, target()] {
+        pc(|m| { *m = Machine::new(); m.refused = Some(refused); });
+        assert_eq!(execute(false).unwrap_err(), "not offered");
+        pc(|m| { m.restored(60); assert!(!m.events.iter().any(|e| CHANGES.contains(e))); });
+    }
 }
 
 const CHANGES: [&str; 9] = ["keep","save","arm","brighten","disable","stretch","enable","native","restore"];
@@ -598,7 +694,7 @@ fn unsuitable_displays_are_refused_before_any_change() {
         ("Unexpected topology", |m| m.route_error = Some("Unexpected topology")),
         ("No internal panel", |m| m.panel_error = Some("No internal panel")),
         ("Original panel is unavailable", |m| m.disabled = true),
-        ("Set Windows to 2560 x 1600 at 165 Hz first", |m| m.mode = target()),
+        ("Set Windows to 2560 x 1600 at 165 Hz first. It is now 2320 x 1600 at 165 Hz", |m| m.mode = target()),
         ("Set Windows to 2560 x 1600 at 165 Hz first", |m| m.mode = [2560,1600,60,32]),
         ("validate", |m| m.fail = vec!["validate"]),
         ("blocked", |m| m.blocked = 5),
@@ -667,7 +763,7 @@ fn long_mixed_sequences_always_end_restored_or_recoverable() {
     let faults = ["subscribe","ready","validate","capture","save","arm","brighten","disable","read mode","stretch",
         "monitor","disconnect","route","game exits","enable","native","restore","clear","exit","keep"];
     let stops = ["ready","capture","arm","brighten","disable","stretch","monitor","native","clear","done"];
-    let (mut sessions, mut pending, mut told) = (0, 0, 0);
+    let (mut sessions, mut pending, mut skipped) = (0, 0, 0);
     for round in 0..3000 {
         let last = pc(|m| {
             *m = Machine::new();
@@ -685,17 +781,161 @@ fn long_mixed_sequences_always_end_restored_or_recoverable() {
         let error = execute(true).unwrap_err();
         pc(|m| {
             sessions += m.events.iter().filter(|&&e| e == "monitor").count();
+            skipped += m.events.iter().filter(|&&e| e == "skip").count();
             assert!(!m.armed, "{round} {last:?}: guard left running");
             if m.saved.is_some() {
                 pending += 1;
                 assert!(error.starts_with("RECOVERY PENDING"), "{round} {last:?}: {error}");
             } else {
-                let refused = error.starts_with("Windows still has the stretched mode as your desktop. Set it to");
-                if refused { told += 1; assert!(last.1.len() > 3 && !m.disabled, "{round} {last:?}"); }
-                else { assert!(m.mode == BASE && m.desktop == BASE && !m.disabled, "{round} {last:?}: {error}"); }
+                assert!(m.mode == BASE && m.desktop == BASE && !m.disabled, "{round} {last:?}: {error}");
                 assert!(m.brightness == 60 || last.0.contains(&m.brightness), "{round} {last:?}");
             }
         });
     }
-    assert!(sessions > 2000 && pending > 50 && told < 30, "{sessions} {pending} {told}");
+    assert!(sessions > 2000 && pending > 50 && skipped > 100, "{sessions} {pending} {skipped}");
+}
+
+#[test]
+fn unrelated_saved_refresh_is_not_overwritten(){
+    let saved=[2560,1600,60,32];
+    pc(|m| {m.desktop=saved;m.launches=vec![60];});
+    assert_eq!(execute(true).unwrap_err(),"end of script");
+    pc(|m| {assert_eq!(m.desktop,saved);assert!(!m.events.contains(&"keep"));});
+}
+
+#[test]
+fn optional_brightness_skips_wmi(){
+    crate::PROFILE.with(|p|p.set((target(),0)));
+    pc(|m| m.launches=vec![60]);
+    assert_eq!(execute(true).unwrap_err(),"end of script");
+    pc(|m|assert!(!m.events.contains(&"brighten") && !m.events.contains(&"restore")));
+}
+
+// Every reason for which a detected launch cannot be served, before anything changed.
+// The fake listener and wait_for_exit check that the display is left as it was.
+const UNFIT: [(&str, fn(&mut Machine)); 12] = [
+    ("Set Windows to 2560 x 1600 at 165 Hz first. It is now 2560 x 1600 at 60 Hz", |m| m.mode[2] = 60),
+    ("Set Windows to 2560 x 1600 at 165 Hz first. It is now 1920 x 1080", |m| m.mode = [1920,1080,165,32]),
+    ("Windows has the game resolution saved", |m| m.desktop = target()),
+    ("Use only the laptop screen", |m| m.route_error = Some("Use only the laptop screen")),
+    ("Unexpected topology", |m| m.route_error = Some("Unexpected topology")),
+    ("No internal panel", |m| m.panel_error = Some("No internal panel")),
+    ("Original panel is unavailable", |m| m.disabled = true),
+    ("blocked", |m| m.blocked = 5),
+    ("validate", |m| m.fail = vec!["validate"]),
+    ("capture", |m| m.fail = vec!["capture"]),
+    ("save", |m| m.fail = vec!["save"]),
+    ("arm", |m| m.fail = vec!["arm"]),
+];
+fn put_right(m: &mut Machine) {
+    (m.mode, m.desktop, m.disabled) = (BASE, BASE, false);
+    (m.route_error, m.panel_error, m.blocked) = (None, None, 0);
+}
+
+#[test]
+fn a_launch_that_cannot_be_served_is_left_alone_and_the_next_one_is_served() {
+    for (reason, problem) in UNFIT {
+        pc(|m| {
+            *m = Machine::new();
+            m.launches = vec![75,40];
+            m.at_launch = Some(problem);
+            m.at_exit = Some(put_right);
+        });
+        assert_eq!(execute(true).unwrap_err(), "end of script", "{reason}");
+        pc(|m| {
+            m.restored(75);
+            assert!(matches!(&m.skipped[..], [said] if said.starts_with(reason) && said.ends_with('.') && !said.contains("..")), "{reason}: {:?}", m.skipped);
+            // Only then starting again would help.
+            assert_eq!(m.skipped[0].ends_with(" To play at this refresh rate, stop and start detection."), reason.ends_with("60 Hz"));
+            for event in ["skip","stretch","monitor"] {
+                assert_eq!(m.events.iter().filter(|&&e| e == event).count(), 1, "{reason}: {event}");
+            }
+        });
+    }
+}
+
+#[test]
+fn launches_are_skipped_for_as_long_as_the_display_does_not_fit() {
+    // On battery for a whole evening. Three interruptions end detection, this never does.
+    pc(|m| { m.launches = vec![60; 20]; m.at_launch = Some(|m| m.mode[2] = 60); });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| {
+        assert_eq!((m.skipped.len(), m.mode), (20, [2560,1600,60,32]));
+        assert!(!m.events.iter().any(|e| CHANGES.contains(e)));
+    });
+}
+
+#[test]
+fn a_skipped_launch_still_obeys_the_stop() {
+    pc(|m| {
+        m.launches = vec![75,60];
+        m.at_launch = Some(|m| m.mode[2] = 60);
+        m.at_exit = Some(put_right);
+        m.stop_after = Some("skip");
+    });
+    assert_eq!(execute(true).unwrap_err(), "Stop requested");
+    pc(|m| assert_eq!((m.latest(), m.launches.len()), (&["ready","skip"][..], 1)));
+}
+
+#[test]
+fn a_record_left_behind_ends_detection_instead_of_skipping() {
+    // The guard cannot start, and the record cannot be removed again either.
+    pc(|m| { m.launches = vec![60; 2]; m.fail = vec!["arm","clear","clear","clear"]; });
+    assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"));
+    pc(|m| assert!(m.saved.is_some() && m.skipped.is_empty() && m.launches.len() == 1));
+}
+
+#[test]
+fn a_start_beside_an_open_game_is_refused() {
+    // The display may be in a mode of that game, so nothing can be learned from it.
+    for watch in [false, true] {
+        pc(|m| { *m = Machine::new(); m.game = true; m.launches = vec![60]; });
+        assert!(execute(watch).unwrap_err().starts_with("Close VALORANT"));
+        pc(|m| assert!(m.events.is_empty()));
+    }
+}
+
+#[test]
+fn a_manual_start_is_as_strict_as_before() {
+    for (reason, problem) in UNFIT.into_iter().take(9) {
+        pc(|m| { *m = Machine::new(); m.launches = vec![60]; problem(m); });
+        assert!(execute(true).unwrap_err().starts_with(reason), "{reason}");
+        pc(|m| assert!(m.skipped.is_empty() && m.launches.len() == 1 && !m.events.iter().any(|e| CHANGES.contains(e))));
+    }
+}
+
+#[test]
+fn stopping_beside_an_open_game_finishes_although_it_uses_its_own_mode() {
+    pc(|m| { m.launches = vec![40,60]; m.mismatch = true; m.fail = vec!["own mode"]; });
+    assert_eq!(execute(true).unwrap_err(), "Stop requested");
+    pc(|m| {
+        // The mode belongs to the game. Windows leaves it for the saved one later.
+        assert_eq!((m.mode, m.desktop, m.saved, m.armed), ([1920,1080,165,32], BASE, None, false));
+        assert!(m.events.ends_with(&["monitor","enable","native","restore","clear","done"]), "{:?}", m.events);
+    });
+}
+
+#[test]
+fn a_lower_refresh_rate_after_the_game_is_left_for_the_next_launch() {
+    pc(|m| {
+        m.launches = vec![75,60,40];
+        (m.mismatch, m.fail) = (true, vec!["rate"]);
+        m.at_exit = Some(put_right);
+    });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| {
+        m.restored(75);
+        assert!(matches!(&m.skipped[..], [said] if said.contains("It is now 2560 x 1600 at 60 Hz.")), "{:?}", m.skipped);
+        assert_eq!(m.events.iter().filter(|&&e| e == "monitor").count(), 2);
+    });
+}
+
+#[test]
+fn failed_exit_on_changed_route_never_writes_the_new_primary(){
+    pc(|m| {m.launches=vec![60];m.mismatch=true;m.fail=vec!["lost route"];});
+    assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"));
+    pc(|m|{
+        assert!(m.saved.is_some() && !m.armed);
+        assert!(!m.events.contains(&"keep"));
+    });
 }

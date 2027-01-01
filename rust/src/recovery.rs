@@ -18,7 +18,9 @@ pub struct Snapshot {
     monitor_id:String,
     mode:Mode,
     disable_monitor:bool,
-    // None only in a 1.3.0 record, when that session left brightness alone.
+    // Version 52 binds cleanup to both the selected stretch and original saved mode.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    session:Option<[Mode;2]>,
     #[serde(deserialize_with="always")]
     brightness:Option<u8>,
     version:u32,
@@ -27,7 +29,7 @@ pub struct Snapshot {
 }
 // Without these serde would also accept a record with no brightness field.
 fn always<'a,D:serde::Deserializer<'a>>(from:D)->std::result::Result<Option<u8>,D::Error>{
-    serde::Deserialize::deserialize(from).map(Some)
+    serde::Deserialize::deserialize(from)
 }
 fn nullable<'a,D:serde::Deserializer<'a>>(from:D)->std::result::Result<Option<u8>,D::Error>{
     serde::Deserialize::deserialize(from)
@@ -46,17 +48,28 @@ struct Stable{
     _created:String,
 }
 impl Snapshot{
+    pub fn capture(id:String,brightness:Option<u8>,saved:Mode)->Self{
+        Self{monitor_id:id,mode:desktop(),disable_monitor:true,brightness,version:52,
+            session:Some([target(),saved]),pid:std::process::id()}
+    }
+    #[cfg(test)]
     pub fn new(id:String,brightness:u8)->Self{
-        Self{monitor_id:id,mode:BASE,disable_monitor:true,brightness:Some(brightness),version:51,pid:std::process::id()}
+        Self{monitor_id:id,mode:BASE,session:None,disable_monitor:true,brightness:Some(brightness),version:51,pid:std::process::id()}
     }
     fn validate(&self)->Result<()>{
         self.supported()?;
-        guard(self.brightness.is_some() && self.pid!=0,"Unsupported recovery record")
+        guard((self.version==52 || self.brightness.is_some()) && self.pid!=0,"Unsupported recovery record")
     }
     fn supported(&self)->Result<()>{
         let path=format!(r"\\?\{}#{{GUID}}",self.monitor_id.replace('\\',"#"));
-        guard(win::panel_id(&path)?==self.monitor_id && self.mode==BASE && self.brightness.is_none_or(|b|b<=100) &&
-            self.disable_monitor && self.version==51,"Unsupported recovery record")
+        guard(win::panel_id(&path)?==self.monitor_id && match (self.version,self.session){
+            (51,None)=>self.mode==BASE,
+            (52,Some([stretch,saved]))=>crate::valid_mode(self.mode) && crate::valid_mode(stretch) &&
+                crate::valid_mode(saved) && stretch[0]<=self.mode[0] && stretch[1]<=self.mode[1] &&
+                stretch[2..]==self.mode[2..] && (stretch[..2]==self.mode[..2] || saved[..2]!=stretch[..2]),
+            _=>false,
+        } && self.brightness.is_none_or(|b|b<=100) &&
+            self.disable_monitor,"Unsupported recovery record")
     }
     fn decode(input:impl Read)->Result<Self>{
         let data=bounded(input)?;
@@ -66,11 +79,12 @@ impl Snapshot{
         // The shared format is an object. serde would also take a positional array.
         guard(body.iter().find(|b|!b" \t\r\n".contains(b))==Some(&b'{'),"Unknown journal")?;
         if let Ok(snapshot)=serde_json::from_slice::<Self>(&data){
+            guard(snapshot.version!=51 || snapshot.brightness.is_some(),"Unknown journal")?;
             snapshot.validate()?;
             return Ok(snapshot)
         }
         let old:Stable=serde_json::from_slice(body).map_err(|_|"Unknown journal")?;
-        let snapshot=Self{monitor_id:old.monitor_id.to_ascii_uppercase(),mode:old.mode,
+        let snapshot=Self{monitor_id:old.monitor_id.to_ascii_uppercase(),mode:old.mode,session:None,
             disable_monitor:old.disable_monitor,brightness:old.brightness,version:old.version,pid:0};
         snapshot.supported()?;
         Ok(snapshot)
@@ -120,21 +134,25 @@ fn load()->Result<Snapshot>{
 fn recover(record:&Snapshot,expected:Option<win::Path>)->Result<()>{
     guard(*record==load()?,"Recovery record changed")?;
     let path=if let Some(original)=expected{
-        // Retry unavailable queries during re-enumeration, never a known mismatch.
+        // Windows gives no route, or none with a screen, while it re-enumerates. Try those
+        // again for a moment, never a known mismatch. On a locked PC or beside another
+        // screen nothing can be verified, so wait as the app does, however long it takes.
         // Every answer counts, so a refusal is only ever seen by this one query.
-        let route=loop{
-            let (mut route,mut refused)=(None,false);
+        let mut told=false;
+        let now=loop{
+            let (mut route,mut later,mut beside)=(None,false,false);
             let waited=wait_for(||match win::query_route(){
-                Err(win::RouteError::Query(_))=>false,
-                Err(win::RouteError::Blocked)=>{refused=true;true}
-                Err(win::RouteError::Topology(reason))=>{route=Some(Err(reason));true}
-                Ok(path)=>{route=Some(Ok(path));true}
+                Err(win::RouteError::Blocked)=>{later=true;true}
+                Err(win::RouteError::Topology(win::ONLY_LAPTOP))=>{(later,beside)=(true,true);true}
+                Ok(path) if !path.internal()=>{(later,beside)=(true,true);true}
+                Ok(path)=>{route=Some(path);true}
+                Err(_)=>false,
             },4000,false);
-            if refused{pause(500);continue}
+            if beside && !told{told=true;log(OTHER_SCREEN);}
+            if later{pause(500);continue}
             waited.map_err(|_|"Route unavailable. Use manual recovery.")?;
-            break route
+            break route.ok_or("Route unavailable. Use manual recovery.")?
         };
-        let now=route.ok_or("Route unavailable. Use manual recovery.")??;
         guard(original.same(&now),"Route changed. Use manual recovery.")?;
         guard(*record==load()?,"Recovery record changed")?;
         now
@@ -146,18 +164,24 @@ fn recover(record:&Snapshot,expected:Option<win::Path>)->Result<()>{
     };
     // Only the saved monitor devnode can be re-enabled. Verify its active
     // internal route before touching resolution or brightness.
-    let display=Display{path,id:record.monitor_id.clone(),brightness:record.brightness};
+    crate::select_desktop(record.mode)?;
+    let display=Display{path,id:record.monitor_id.clone(),brightness:record.brightness,
+        stretch:record.session.map(|s|s[0]),saved:record.session.map_or(record.mode,|s|s[1])};
     let mut recovery=Recovery(&display,true);
     recovery.finish()
 }
 // Only reads. Passes when a session has left nothing changed except brightness.
 fn already_normal(record:Option<&Snapshot>)->Result<()>{
+    if let Some(r)=record{crate::select_desktop(r.mode)?}
     Display::healthy()?;
+    guard(normal(win::saved()?),"Windows has another resolution saved as your desktop. Choose your desktop resolution in Windows display settings again")?;
     guard(record.is_none_or(|r|win::problem(&r.monitor_id)!=Ok(22)),"The saved monitor is still disabled. Restart Windows and try again")
 }
 // Some means the record is of no use, but the display needs nothing from it.
 // Otherwise it would block every later session, as no retry could succeed.
 pub fn manual()->Result<Option<Leftover>>{
+    // The guard of that session waits for this as well, and holds the lock meanwhile.
+    guard(!win::other_screen(),win::ONLY_LAPTOP)?;
     let _lock=win::arm()?;
     guard(!win::game()?.0,"Close VALORANT before manual recovery")?;
     let data=bounded(open_journal()?)?;
@@ -187,7 +211,7 @@ pub fn child()->Result<()>{
     let record=load()?;
     let display=win::route()?;
     guard(display.panel()?==record.monitor_id && win::problem(&record.monitor_id)?==0 &&
-          win::current()?==BASE,"Panel changed before guard startup")?;
+          win::current()?==record.mode && record.session.is_none_or(|s|win::saved()==Ok(s[1])),"Panel changed before guard startup")?;
     if disarmed()? {return Ok(())}
     if !journal().exists(){return Ok(())}
     // Do not race the parent, a new watcher, or a recovery already in progress.
@@ -218,7 +242,7 @@ impl Watchdog{
         if !rx.recv_timeout(Duration::from_secs(8)).is_ok_and(|s|s.trim()=="ARMED"){
             let _=child.kill();
             let _=child.wait();
-            return Err("Recovery guard failed. No changes made.".into())
+            return Err("Recovery guard failed. No changes made".into())
         }
         Ok(Self(child))
     }
@@ -273,6 +297,25 @@ mod tests{
         assert_eq!(serde_json::to_value(&record).unwrap(),sample());
         assert_eq!(Snapshot::decode(&serde_json::to_vec(&record).unwrap()[..]).unwrap(),record);
     }
+    #[test] fn captured_laptop_session_validates_mode_pair_and_optional_brightness(){
+        let mode=[1920,1080,144,32];
+        crate::select_desktop(mode).unwrap();
+        crate::PROFILE.with(|p|p.set(([1440,1080,165,32],0)));
+        let mut record=Snapshot::capture(PANEL.into(),None,[1920,1080,60,32]);
+        assert_eq!(record.mode,mode);
+        assert_eq!(record.session.unwrap()[0],[1440,1080,144,32]);
+        assert_eq!(Snapshot::decode(&serde_json::to_vec(&record).unwrap()[..]).unwrap(),record);
+        // No brightness means unknown, so the field itself may not be missing.
+        let mut cut=serde_json::to_value(&record).unwrap();
+        cut.as_object_mut().unwrap().remove("brightness").unwrap();
+        rejected(cut.to_string().as_bytes(),"Unknown");
+        for bad in [[1440,1080,60,32],[2048,1080,144,32],[1440,1080,144,16],[0,0,144,32]]{
+            record.session=Some([bad,mode]);
+            assert!(record.validate().is_err());
+        }
+        record.session=None;
+        assert!(record.validate().is_err());
+    }
     #[test] fn decode_checks_every_field(){
         use serde_json::json;
         for level in [0,1,99,100]{
@@ -324,7 +367,7 @@ mod tests{
     }
     #[test] fn decode_requires_an_object(){
         // serde alone also accepts the field values in order, as an array.
-        let array=serde_json::to_vec(&serde_json::json!([PANEL,BASE,true,80,51,1234])).unwrap();
+        let array=serde_json::to_vec(&serde_json::json!([PANEL,BASE,true,null,80,51,1234])).unwrap();
         assert!(serde_json::from_slice::<Snapshot>(&array).is_ok());
         let good=serde_json::to_vec(&sample()).unwrap();
         for space in [&b""[..],b" \t\r\n"]{
@@ -477,7 +520,7 @@ mod tests{
 #[cfg(test)]
 mod crash{
     use super::{bounded,Leftover,Snapshot};
-    use crate::{guard,level,target,Mode,Result,BASE,OTHER_SCREEN};
+    use crate::{desktop,guard,level,target,Mode,Result,BASE,OTHER_SCREEN,SKIPPED};
     use std::{cell::RefCell,sync::{atomic::Ordering,mpsc,Arc,Mutex},thread::JoinHandle,time::Instant};
     include!("session.rs");
     recovery_flow!();
@@ -499,14 +542,18 @@ mod crash{
         mode:Mode,desktop:Mode,unplugged:bool,disabled:bool,brightness:u8,route:u8,route_errors:u32,blocked:u32,mode_errors:u32,game:bool,play:Play,
         draft:Option<Vec<u8>>,journal:Option<Vec<u8>>,armed:bool,other_route_once:bool,panel:&'static str,dark:bool,stuck:bool,kept:Option<Vec<u8>>,
         process:[Process;3],at_death:Option<fn(&mut Pc)>,
+        // Questions answered with another screen, or none, before this happens.
+        gone:Option<(u32,fn(&mut Pc))>,locked:bool,
+        // The mode that Windows had saved before the session.
+        usual:Mode,
         writes:Vec<(usize,usize,&'static str)>,guard:Option<JoinHandle<Result<()>>>,
     }
     impl Pc{
         fn new(play:Play)->Self{
             Self{mode:BASE,desktop:BASE,unplugged:false,disabled:false,brightness:DESKTOP,route:1,route_errors:0,blocked:0,mode_errors:0,game:play!=Play::Preview,play,
-                draft:None,journal:None,armed:false,other_route_once:false,panel:PANEL,dark:false,stuck:false,kept:None,process:Default::default(),at_death:None,writes:vec![],guard:None}
+                draft:None,journal:None,armed:false,other_route_once:false,panel:PANEL,dark:false,stuck:false,kept:None,process:Default::default(),at_death:None,gone:None,locked:false,usual:BASE,writes:vec![],guard:None}
         }
-        fn restored(&self)->bool{self.mode==BASE && self.desktop==BASE && !self.disabled && self.brightness==DESKTOP}
+        fn restored(&self)->bool{self.mode==BASE && self.desktop==self.usual && !self.disabled && self.brightness==DESKTOP}
         fn written(&self,who:usize)->Vec<&'static str>{
             self.writes.iter().filter(|w|w.0==who).map(|w|w.2).collect()
         }
@@ -544,6 +591,7 @@ mod crash{
     fn write(name:&'static str,f:impl FnOnce(&mut Pc)->Result<()>)->Result<()>{
         op(|m,who|{
             assert!(who==APP || m.process[APP].dead,"{name}: raced the running app");
+            assert!(m.route==1 || ["draft","publish","clear","put away"].contains(&name),"{name}: on another route");
             let step=m.process[who].steps-1;
             m.writes.push((who,step,name));
             f(m)
@@ -584,7 +632,7 @@ mod crash{
         use super::*;
         pub static ACTIVE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
         pub struct Lock;
-        pub fn arm()->Result<Lock>{op(|_,_|Ok(Lock))}
+        pub fn arm()->Result<Lock>{op(|m,_|{guard(!m.locked,"Another StretchPilot is using the display")?;Ok(Lock)})}
         pub fn recovery_lock()->Result<()>{
             op(|m,_|{assert!(m.process[APP].dead,"guard raced the running app");Ok(())})
         }
@@ -600,14 +648,19 @@ mod crash{
         }
         pub use crate::win::{RouteError,ONLY_LAPTOP};
         pub fn blocked()->bool{matches!(query_route(),Err(RouteError::Blocked))}
-        // Route 0 is two screens, 3 is only another one.
-        pub fn other_screen()->bool{op(|m,_|Ok(matches!(m.route,0|3))).unwrap_or(false)}
+        // Route 0 is two screens, 3 is only another one and 4 is none at all.
+        pub fn other_screen()->bool{
+            match query_route(){Err(RouteError::Topology(reason))=>reason==ONLY_LAPTOP,Ok(path)=>!path.internal(),_=>false}
+        }
         pub fn query_route()->std::result::Result<Path,RouteError>{
             let refused=op(|m,_|{let refused=m.blocked>0;m.blocked=m.blocked.saturating_sub(1);Ok(refused)});
             if refused==Ok(true){return Err(RouteError::Blocked)}
             let path=answer().map_err(RouteError::Query)?;
-            if path.0==0{return Err(RouteError::Topology(ONLY_LAPTOP))}
-            Ok(path)
+            match path.0{
+                0=>Err(RouteError::Topology(ONLY_LAPTOP)),
+                4=>Err(RouteError::Topology("Unexpected topology")),
+                _=>Ok(path)
+            }
         }
         // Refuses the same things as query_route, like the real one.
         pub fn route()->Result<Path>{
@@ -621,7 +674,13 @@ mod crash{
             op(|m,_|{
                 if m.route_errors>0{m.route_errors-=1;return Err("Display route failed".into())}
                 if std::mem::take(&mut m.other_route_once){return Ok(Path(2))}
-                Ok(Path(m.route))
+                let now=Path(m.route);
+                if matches!(now.0,0|3|4){match m.gone{
+                    Some((0,then))=>{m.gone=None;then(m)}
+                    Some((left,then))=>m.gone=Some((left-1,then)),
+                    None=>()
+                }}
+                Ok(now)
             })
         }
         pub fn problem(id:&str)->Result<u32>{
@@ -643,9 +702,9 @@ mod crash{
             })
         }
         pub fn saved()->Result<Mode>{op(|m,_|Ok(m.desktop))}
-        pub fn keep(mode:Mode)->Result<()>{
-            assert_eq!(mode,BASE);
+        pub fn keep(mode:Mode,_:&Path,_:&str,_:Mode)->Result<()>{
             write("keep",|m|{
+                assert_eq!(mode,m.usual);
                 assert!(m.journal.is_some() && m.armed && !(m.disabled && m.mode==target()),"mode changed without protection");
                 m.desktop=mode;m.mode=mode;
                 Ok(())
@@ -696,14 +755,20 @@ mod crash{
             })
         }
         pub fn wait_for_exit(_:&service::Listener)->Result<()>{
-            op(|m,_|{assert!(m.restored() && m.journal.is_none());m.game=false;Ok(())})
+            op(|m,_|{
+                // Restored and still protected, or left alone because no guard could start.
+                let changed=m.written(APP).contains(&"disable");
+                assert!(m.restored() && m.journal.is_some()==changed && (m.armed || !changed));
+                m.game=false;
+                Ok(())
+            })
         }
     }
     mod recovery{
         use super::*;
         pub struct Snapshot(super::Snapshot);
         impl Snapshot{
-            pub fn new(id:String,brightness:u8)->Self{Self(super::Snapshot::new(id,brightness))}
+            pub fn capture(id:String,brightness:Option<u8>,saved:Mode)->Self{Self(super::Snapshot::capture(id,brightness,saved))}
             // Same order as the real save: temporary file, then an atomic rename.
             pub fn save(&self)->Result<()>{
                 self.0.validate()?;
@@ -731,7 +796,7 @@ mod crash{
                 });
                 pc.lock().unwrap().guard=Some(thread);
                 started?;
-                armed.recv().map_err(|_|"Recovery guard failed. No changes made.")?;
+                armed.recv().map_err(|_|"Recovery guard failed. No changes made")?;
                 op(|_,_|Ok(()))?;
                 Ok(Self(pipe))
             }
@@ -852,9 +917,10 @@ mod crash{
                 let end=run(play,|m|m.process[GUARD].dies=Some(death));
                 assert_clean(&end.pc,&format!("{play:?} {death:?}"));
                 let m=end.pc.lock().unwrap();
+                if m.written(APP).contains(&"disable"){assert!(m.armed && end.app.is_ok());continue}
                 // Without an armed guard the display must not be touched at all.
-                if end.app.is_err(){assert_eq!(m.written(APP),["draft","draft","publish","clear"]);}
-                else{assert!(m.armed);}
+                assert_eq!(m.written(APP),["draft","draft","publish","clear"]);
+                assert_eq!(end.app.is_err(),play==Play::Preview);
             }
         }
     }
@@ -911,6 +977,34 @@ mod crash{
     fn death_after(name:&str)->Death{
         (run(Play::Game,|_|()).pc.lock().unwrap().step_of(APP,name),true)
     }
+    #[test] fn guard_puts_back_the_mode_that_was_saved_before(){
+        // Windows had another refresh rate saved than the one in use, and then another
+        // tool saved the stretch.
+        let setup=|m:&mut Pc|{(m.usual,m.desktop,m.unplugged)=([2560,1600,60,32],[2560,1600,60,32],true);};
+        let clean=run(Play::Game,setup);
+        assert_clean(&clean.pc,"app");
+        let step=clean.pc.lock().unwrap().step_of(APP,"enable");
+        for before in [false,true]{
+            let end=run(Play::Game,|m|{setup(m);m.process[APP].dies=Some((step,before));});
+            assert_eq!(end.guard,Some(Ok(())));
+            assert_clean(&end.pc,"guard");
+            assert!(end.pc.lock().unwrap().written(GUARD).contains(&"keep"));
+        }
+    }
+    #[test] fn the_guard_only_starts_on_the_recorded_display(){
+        let changes:[fn(&mut Pc);5]=[|m|m.mode=target(),|m|m.desktop=[1920,1080,165,32],|m|m.panel=OTHER,|m|m.disabled=true,|m|m.route=3];
+        for (i,change) in changes.into_iter().enumerate(){
+            let mut m=Pc::new(Play::Game);
+            m.journal=Some(serde_json::to_vec(&Snapshot::capture(PANEL.into(),Some(DESKTOP),BASE)).unwrap());
+            change(&mut m);
+            let pc=Arc::new(Mutex::new(m));
+            enter(&pc,GUARD);
+            // There is no app to report to, so getting that far fails the test.
+            assert!(child().is_err(),"{i}");
+            let m=pc.lock().unwrap();
+            assert!(!m.armed && m.written(GUARD).is_empty() && m.journal.is_some(),"{i}");
+        }
+    }
     #[test] fn guard_survives_brief_route_errors(){
         // The panel re-enumerates after a disable or enable, as apply() allows for.
         for name in ["disable","stretch","enable"]{
@@ -943,25 +1037,70 @@ mod crash{
         assert!(end.guard.unwrap().unwrap_err().starts_with("Route changed"));
         assert!(end.pc.lock().unwrap().journal.is_some());
     }
-    #[test] fn guard_refuses_invalid_topology(){
-        let death=death_after("stretch");
-        let end=run(Play::Game,|m|{
-            m.process[APP].dies=Some(death);
-            m.at_death=Some(|m|m.route=0);
-        });
-        assert_eq!(end.guard,Some(Err(win::ONLY_LAPTOP.into())));
-        let m=end.pc.lock().unwrap();
-        assert!(m.written(GUARD).is_empty() && m.journal.is_some());
+    const SCREENS:[fn(&mut Pc);2]=[|m|m.route=0,|m|m.route=3];
+    #[test] fn guard_waits_until_another_screen_is_gone(){
+        // A minute is 120 questions. The app waits without a limit, so the guard has to.
+        for name in ["brightness","disable","stretch","enable"]{
+            for plug in SCREENS{
+                for left in [0,50,119,120,5000]{
+                    let end=run(Play::Game,|m|{
+                        m.process[APP].dies=Some(death_after(name));
+                        m.at_death=Some(plug);
+                        m.gone=Some((left,|m|m.route=1));
+                    });
+                    assert_eq!(end.guard,Some(Ok(())),"{name} {left}");
+                    assert_clean(&end.pc,name);
+                }
+            }
+        }
+    }
+    #[test] fn waiting_for_another_screen_accepts_nothing_new(){
+        type Case=(&'static str,fn(&mut Pc));
+        let cases:[Case;4]=[
+            ("Route changed",|m|m.route=2),
+            ("Route unavailable",|m|m.route=4),
+            ("Route unavailable",|m|m.route_errors=1000),
+            ("Recovery record changed",|m|{m.route=1;m.journal=Some(serde_json::to_vec(&Snapshot::new(PANEL.into(),35)).unwrap());}),
+        ];
+        for (reason,then) in cases{
+            for plug in SCREENS{
+                let end=run(Play::Game,|m|{
+                    m.process[APP].dies=Some(death_after("stretch"));
+                    m.at_death=Some(plug);
+                    m.gone=Some((500,then));
+                });
+                let error=end.guard.unwrap().unwrap_err();
+                assert!(error.starts_with(reason),"{reason}: {error}");
+                let m=end.pc.lock().unwrap();
+                assert!(m.written(GUARD).is_empty() && m.journal.is_some(),"{reason}");
+            }
+        }
+    }
+    #[test] fn guard_allows_a_moment_without_any_screen(){
+        for name in ["disable","stretch","enable"]{
+            for left in [0,1,30]{
+                let end=run(Play::Game,|m|{
+                    m.process[APP].dies=Some(death_after(name));
+                    m.at_death=Some(|m|m.route=4);
+                    m.gone=Some((left,|m|m.route=1));
+                });
+                assert_eq!(end.guard,Some(Ok(())),"{name} {left}");
+                assert_clean(&end.pc,name);
+            }
+        }
     }
     #[test] fn guard_times_out_without_a_route(){
-        let death=death_after("stretch");
-        let end=run(Play::Game,|m|{
-            m.process[APP].dies=Some(death);
-            m.at_death=Some(|m|m.route_errors=1000);
-        });
-        assert!(end.guard.unwrap().unwrap_err().starts_with("Route unavailable"));
-        let m=end.pc.lock().unwrap();
-        assert!(m.written(GUARD).is_empty() && m.journal.is_some());
+        let gone:[fn(&mut Pc);2]=[|m|m.route_errors=1000,|m|m.route=4];
+        for gone in gone{
+            let death=death_after("stretch");
+            let end=run(Play::Game,|m|{
+                m.process[APP].dies=Some(death);
+                m.at_death=Some(gone);
+            });
+            assert!(end.guard.unwrap().unwrap_err().starts_with("Route unavailable"));
+            let m=end.pc.lock().unwrap();
+            assert!(m.written(GUARD).is_empty() && m.journal.is_some());
+        }
     }
     #[test] fn guard_stops_on_first_confirmed_route_change(){
         let death=death_after("stretch");
@@ -1053,22 +1192,30 @@ mod crash{
     }
     #[test] fn another_screen_is_refused_at_once_and_then_recovered(){
         for route in [0,3]{
-            let pc=restarted(|m|{m.mode=target();m.disabled=true;m.route=route;});
+            // The guard of that session may still be waiting for the same thing.
+            let pc=restarted(|m|{m.mode=target();m.disabled=true;m.route=route;m.locked=true;});
             let before=pc.lock().unwrap().journal.clone();
             assert_eq!(manual().err(),Some(win::ONLY_LAPTOP.into()),"{route}");
             {
                 let mut m=pc.lock().unwrap();
                 assert!(m.journal==before && m.written(RESTARTED).is_empty(),"{route}");
-                m.route=1;
+                (m.route,m.locked)=(1,false);
             }
             assert!(manual().unwrap().is_none(),"{route}");
             assert!(pc.lock().unwrap().restored(),"{route}");
         }
     }
+    #[test] fn recovery_never_takes_another_screen_as_the_original(){
+        // Connected right after manual() looked for one.
+        let pc=restarted(|m|(m.mode,m.disabled,m.route)=(target(),true,3));
+        assert_eq!(recover(&load().unwrap(),None),Err(win::ONLY_LAPTOP.into()));
+        assert!(pc.lock().unwrap().written(RESTARTED).is_empty());
+    }
     // Everything that means the display may still need the record, or cannot be judged.
-    const UNSURE:[(&str,fn(&mut Pc));8]=[
+    const UNSURE:[(&str,fn(&mut Pc));9]=[
         ("monitor disabled",|m|m.disabled=true),
         ("stretched",|m|m.mode=target()),
+        ("stretch saved",|m|m.desktop=[target()[0],target()[1],60,32]),
         ("game running",|m|m.game=true),
         ("second screen",|m|m.route=0),
         ("only another screen",|m|m.route=3),
@@ -1082,7 +1229,8 @@ mod crash{
             if name=="saved monitor disabled"{continue}
             let pc=restarted(|m|{damage(m);unsure(m);});
             let reason=manual().err().expect(name);
-            assert!(reason.starts_with(if name=="game running"{"Close VALORANT"}else{"Saved session unreadable. "}),"{name}: {reason}");
+            let expected=match name{"game running"=>"Close VALORANT","second screen"|"only another screen"=>win::ONLY_LAPTOP,_=>"Saved session unreadable. "};
+            assert!(reason.starts_with(expected),"{name}: {reason}");
             let m=pc.lock().unwrap();
             assert!(m.journal.is_some() && m.kept.is_none() && m.written(RESTARTED).is_empty(),"{name}");
         }

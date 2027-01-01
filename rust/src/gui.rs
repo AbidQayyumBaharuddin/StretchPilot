@@ -1,7 +1,7 @@
 use super::*;
 use preferences::{Settings,wide};
 #[path="startup.rs"]
-mod startup;
+pub(crate) mod startup;
 use std::{mem::{size_of,zeroed},ptr::null,sync::{Mutex,atomic::{AtomicIsize,AtomicBool}}};
 use windows_sys::Win32::{
     Foundation::*, Graphics::Gdi::*, System::{LibraryLoader::GetModuleHandleW,Threading::CreateMutexW},
@@ -12,7 +12,6 @@ const TRAY:u32=WM_APP+1;
 const ACTION:u32=WM_APP+2;
 const BG:u32=0x0b0b0b;
 const WHITE:u32=0xf7f7f7;
-const GOLD:u32=0x00bdff;
 
 static HOST:AtomicIsize=AtomicIsize::new(0);
 static SHELL:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
@@ -20,6 +19,8 @@ static BUSY:AtomicBool=AtomicBool::new(false);
 static CHECKING:AtomicBool=AtomicBool::new(false);
 static STATUS:Mutex<String>=Mutex::new(String::new());
 static UPDATE:Mutex<String>=Mutex::new(String::new());
+static AVAILABLE:Mutex<Option<String>>=Mutex::new(None);
+static INSTALLING:AtomicBool=AtomicBool::new(false);
 
 fn post(code:usize){
     let hwnd=HOST.load(Ordering::Relaxed);
@@ -29,19 +30,31 @@ fn status(s:&str){*STATUS.lock().unwrap()=s.into();post(80)}
 // Stopping cannot finish before the user has done this, so keep saying it.
 const DISCONNECT:&str="Disconnect the other screen to finish restoring";
 fn progress(s:&str){if *STATUS.lock().unwrap()!=DISCONNECT{status(s)}}
+const LEFT_ALONE:&str="Launch skipped. Activity shows the reason";
+// The status for a line of the log, if the line changes it.
+fn headline(s:&str,now:&str)->Option<String>{
+    if s.starts_with("Ready."){
+        // The next wait starts as soon as that game has closed, often before anyone looks.
+        return Some(if now==LEFT_ALONE{"Ready. The last launch was skipped, Activity shows why"}else{"Ready. Press Play in Riot Client"}.into())
+    }
+    if s.starts_with("Target verified"){return Some(format!("Game display active at {} Hz",desktop()[2]))}
+    if let Some(rate)=s.strip_prefix(RATE){return Some(format!("Game display active at {}",rate.split('.').next().unwrap_or("")))}
+    if s.starts_with("Check passed"){return Some(s.into())}
+    [
+        ("VALORANT detected","VALORANT detected. Preparing the display…"),
+        (SKIPPED,LEFT_ALONE),
+        ("Restoring","Restoring desktop and brightness…"),
+        ("Desktop restored. Waiting","Desktop restored. Waiting for VALORANT to close"),
+        ("Launch detection interrupted","Reconnecting launch detection…"),
+        ("Windows is not allowing","Unlock the PC to finish restoring"),
+        (OTHER_SCREEN,DISCONNECT),
+    ].into_iter().find(|(start,_)|s.starts_with(start)).map(|(_,text)|text.into())
+}
 pub fn event(s:&str){
     if HOST.load(Ordering::Relaxed)==0{return}
-    if s.starts_with("Ready."){status("Ready. Press Play in Riot Client")}
-    else if s.starts_with("VALORANT detected"){status("VALORANT detected. Preparing the display…")}
-    else if s.starts_with("Target verified"){status("Game display active at 165 Hz")}
-    else if let Some(rate)=s.strip_prefix(RATE){status(&format!("Game display active at {}",rate.split('.').next().unwrap_or("")))}
-    else if s.starts_with("Restoring"){status("Restoring desktop and brightness…")}
-    else if s.starts_with("Desktop restored. Waiting"){status("Desktop restored. Waiting for VALORANT to close")}
-    else if s.starts_with("Launch detection interrupted"){status("Reconnecting launch detection…")}
-    else if s.starts_with("Windows is not allowing"){status("Unlock the PC to finish restoring")}
-    else if s==OTHER_SCREEN{status(DISCONNECT);post(85)}
-    else if s.starts_with("Check passed"){status(s)}
-    else{post(81)}
+    let now=STATUS.lock().unwrap().clone();
+    match headline(s,&now){Some(text)=>status(&text),None=>post(81)}
+    if s==OTHER_SCREEN{post(85)}
 }
 // Engine and system actions that arrive while a message box or menu runs its own
 // message loop. Without this they are lost, and the dashboard misses a session
@@ -49,7 +62,7 @@ pub fn event(s:&str){
 static DEFERRED:Mutex<Vec<usize>>=Mutex::new(vec![]);
 fn defer(code:usize){
     let mut waiting=DEFERRED.lock().unwrap();
-    if matches!(code,71|73|74|80..=86) && !waiting.contains(&code){waiting.push(code);}
+    if matches!(code,71|73|74|80..=90) && !waiting.contains(&code){waiting.push(code);}
 }
 fn deferred()->Option<usize>{
     let mut waiting=DEFERRED.lock().unwrap();
@@ -69,14 +82,76 @@ fn confirm(h:HWND,s:&str)->bool{unsafe{
 }}
 fn check_update(){
     if CHECKING.swap(true,Ordering::SeqCst){return}
+    *AVAILABLE.lock().unwrap()=None;
     *UPDATE.lock().unwrap()="Checking GitHub…".into();
     std::thread::spawn(||{
-        *UPDATE.lock().unwrap()=preferences::check_release().unwrap_or_else(|e|format!("Check failed. {e}"));
+        let (message,version)=preferences::check_release().unwrap_or_else(|e|(format!("Check failed. {e}"),None));
+        *UPDATE.lock().unwrap()=message;
+        *AVAILABLE.lock().unwrap()=version;
         CHECKING.store(false,Ordering::SeqCst);
         post(82);
     });
 }
+fn install(version:String){
+    INSTALLING.store(true,Ordering::SeqCst);
+    *UPDATE.lock().unwrap()="Downloading and verifying the installer…".into();
+    std::thread::spawn(move||{
+        match std::panic::catch_unwind(||updater::install(&version)).unwrap_or_else(|_|Err("Installer interrupted".into())){
+            Ok(())=>post(88),
+            Err(e)=>{
+                *UPDATE.lock().unwrap()=format!("Update stopped. {e}");
+                INSTALLING.store(false,Ordering::SeqCst);
+                post(82);
+            }
+        }
+    });
+}
+fn installing()->bool{INSTALLING.load(Ordering::SeqCst)}
+// The copy in Program Files. Any other one is portable.
+fn installed()->bool{
+    static HERE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+    *HERE.get_or_init(||installed_dir().is_ok())
+}
+fn pending()->bool{!matches!(journal().try_exists(),Ok(false))}
 fn busy()->bool{BUSY.load(Ordering::SeqCst)}
+fn rates([w,h]:[u32;2],modes:&[Mode])->String{
+    let mut hz=modes.iter().filter(|m|m[..2]==[w,h] && m[3]==desktop()[3]).map(|m|m[2]).collect::<Vec<_>>();
+    hz.sort_unstable();hz.dedup();
+    if hz.is_empty(){return format!("No Windows modes for {w} × {h}.")}
+    format!("{w} × {h} at {} Hz",hz.iter().map(u32::to_string).collect::<Vec<_>>().join(", "))
+}
+fn summary(log:&str)->String{
+    let mut lines=vec![format!("StretchPilot {VERSION}"),"Recent event counts".into()];
+    for prefix in ["VALORANT detected","Target verified",SKIPPED,"Restored ","RECOVERY PENDING","Stopped:","Interrupted:"]{
+        lines.push(format!("{}  {}",prefix.trim(),log.lines().filter(|line|line.contains(prefix)).count()));
+    }
+    lines.join("\r\n")
+}
+// The newest 80 events. Without details these are the milestones in plain words. Problems
+// and everything the user has to do or know are logged as full sentences already.
+fn activity(raw:&str,details:bool,warnings:bool)->String{
+    let mut events:Vec<String>=raw.lines().rev().filter_map(|line|{
+        let (stamp,event)=line.split_once("  ").unwrap_or(("",line));
+        let lower=event.to_ascii_lowercase();
+        let problem=["failed","unavailable","pending","mismatch","error","unsupported","interrupted","launch skipped","stopped","unexpected"]
+            .iter().any(|pattern|lower.contains(pattern));
+        if warnings && !problem{return None}
+        if details{return Some(line.into())}
+        let text=if problem || [RATE,OTHER_SCREEN,"VALORANT is already open","Windows is not allowing","Desktop restored. Waiting","Automatic start paused","Detection starts when","App CPU "].iter().any(|start|event.starts_with(start)){event}
+            else{[
+                ("Ready.","Ready. Press Play in Riot Client."),
+                ("VALORANT detected","VALORANT opened."),
+                ("Target verified","Game resolution applied."),
+                ("Restoring","Restoring the desktop."),
+                ("Restored ","Desktop restored."),
+                ("Check passed","Profile check passed."),
+                ("Stop requested","Stop requested."),
+            ].into_iter().find(|(start,_)|event.starts_with(start))?.1};
+        Some(format!("{}   {text}",stamp.get(11..19).unwrap_or("")))
+    }).take(80).collect();
+    if events.is_empty(){return "No matching events.".into()}
+    events.reverse();events.join("\r\n")
+}
 // Set when a saved session is of no use but the display is already normal.
 static LEFTOVER:Mutex<Option<recovery::Leftover>>=Mutex::new(None);
 fn recover()->Result<()>{
@@ -89,16 +164,19 @@ fn set_aside()->Result<()>{
     recovery::set_aside(&left.ok_or("Open Recovery and try again")?)
 }
 fn leftover_question(brightness:Option<u8>)->String{
-    format!("StretchPilot could not use the saved display session, but your screen is already back to 2560 x 1600 at 165 Hz with the monitor on.\n\n{}\n\nDoes the screen look right? Choose Yes to put the saved session away so that StretchPilot can start again. The file is kept.",
+    format!("StretchPilot could not use the saved display session, but the built-in display passed its checks.\n\n{}\n\nDoes the screen look right? Choose Yes to put the saved session away so that StretchPilot can start again. The file is kept.",
         brightness.map_or("Its original brightness is unknown, so please set it yourself.".into(),
             |b|format!("Your brightness was {b}% before that session. Please set it yourself if it is different.")))
 }
 fn work(id:usize,p:Settings){
     if BUSY.swap(true,Ordering::SeqCst){return}
+    let approved=desktop();
     win::reset();
     status(match id{31=>"Checking display…",34=>"Restoring…",36=>"Checking display…",_=>"Starting…"});
     std::thread::spawn(move||{
         let outcome=std::panic::catch_unwind(||{
+            select_desktop(approved)?;
+            set_event_only(!p.poll);
             p.apply();
             match id{31=>benchmark(),32=>execute(false),33=>execute(true),34=>recover(),36=>set_aside(),_=>Err("Invalid action".into())}
         }).unwrap_or_else(|_|Err("Engine interrupted. Check Recovery.".into()));
@@ -163,7 +241,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
         WM_DRAWITEM if l!=0=>{skin::draw(&*(l as *const DRAWITEMSTRUCT));return 1}
         WM_CTLCOLORSTATIC|WM_CTLCOLOREDIT=>{
             let dc=w as isize;
-            let color=match GetDlgCtrlID(l){901|9010=>GOLD,902=>0xababab,_=>WHITE};
+            let color=match GetDlgCtrlID(l){901|902=>extras::label(),_=>WHITE};
             SetTextColor(dc,color);SetBkColor(dc,BG);
             return GetClassLongPtrW(h,GCLP_HBRBACKGROUND) as isize
         }
@@ -176,7 +254,10 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
         WM_SETCURSOR if GetDlgCtrlID(w as isize)==75=>{SetCursor(LoadCursorW(0,IDC_HAND));return 1}
         WM_COMMAND if w>>16==0=>post(w&65535),
         WM_CLOSE=>post(70),
-        WM_SIZE if w==1=>post(70),
+        WM_SIZE if w==1=>post(76),
+        WM_SYSCOLORCHANGE|WM_THEMECHANGED if h==HOST.load(Ordering::Relaxed)=>post(89),
+        WM_DISPLAYCHANGE if h==HOST.load(Ordering::Relaxed)=>post(87),
+        WM_TIMER=>{KillTimer(h,w);post(90);}
         WM_QUERYENDSESSION=>{win::stop();return 1}
         WM_ENDSESSION=>if w!=0{
             win::stop();
@@ -188,7 +269,13 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
             },Duration::from_millis(4500));
         }
         ACTION=>defer(w),
-        TRAY=>match l as u32{WM_LBUTTONUP=>post(71),WM_RBUTTONUP|WM_CONTEXTMENU=>post(72),_=>()},
+        TRAY=>match l as u32{
+            WM_LBUTTONUP=>post(71),
+            WM_RBUTTONUP|WM_CONTEXTMENU=>post(72),
+            // The only notice is about an update, so a click on it opens About.
+            NIN_BALLOONUSERCLICK=>{post(15);post(71);}
+            _=>()
+        },
         _ if msg==SHELL.load(Ordering::Relaxed) && msg!=0=>post(73),
         _=>return DefWindowProcW(h,msg,w,l)
     }
@@ -198,11 +285,15 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
 struct App{
     host:HWND,window:HWND,instance:HINSTANCE,icon:HICON,scale:f64,
     fonts:[HFONT;6],p:Settings,page:usize,controls:Vec<HWND>,
-    tray:bool,quit:bool,smoke:bool,saved:startup::Loaded,modes:Vec<Mode>,
+    tray:bool,quit:bool,smoke:bool,saved:startup::Loaded,modes:Vec<Mode>,fresh:bool,
+    warnings:bool,
+    // Approved detection that waits for the display it was approved for.
+    later:bool,
 }
 impl App{
     fn px(&self,v:i32)->i32{(v as f64*self.scale).round() as i32}
-    unsafe fn notify(&self,op:u32)->bool{
+    unsafe fn notify(&self,op:u32)->bool{self.tell(op,"")}
+    unsafe fn tell(&self,op:u32,notice:&str)->bool{
         let mut data:NOTIFYICONDATAW=zeroed();
         data.cbSize=size_of::<NOTIFYICONDATAW>() as u32;
         data.hWnd=self.host;data.uID=1;data.uCallbackMessage=TRAY;
@@ -210,6 +301,14 @@ impl App{
         let tip=wide(&format!("StretchPilot  •  {}",STATUS.lock().unwrap()));
         let len=tip.len().min(126);
         data.szTip[..len].copy_from_slice(&tip[..len]);
+        if !notice.is_empty(){
+            data.uFlags|=NIF_INFO;data.dwInfoFlags=NIIF_INFO;
+            for (field,text) in [(&mut data.szInfoTitle[..],"StretchPilot update"),(&mut data.szInfo[..],notice)]{
+                let text=wide(text);
+                let len=text.len().min(field.len()-1);
+                field[..len].copy_from_slice(&text[..len]);
+            }
+        }
         Shell_NotifyIconW(op,&data)!=0
     }
     unsafe fn open(&mut self){
@@ -233,7 +332,17 @@ impl App{
         ShowWindow(self.window,SW_RESTORE);
         SetForegroundWindow(self.window);
     }
-    fn offered(&self)->bool{self.modes.is_empty() || self.modes.contains(&preferences::PRESETS[self.p.preset].0)}
+    fn offered(&self)->bool{preferences::fits(self.p.mode()) && self.modes.contains(&self.p.mode())}
+    fn refresh_modes(&mut self){
+        if self.fresh || busy() || pending(){return}
+        self.modes.clear();
+        if self.smoke{
+            self.modes.extend(preferences::PRESETS.map(|p|p.0));
+        }else if win::current().and_then(select_desktop).is_ok(){
+            self.modes=win::modes();
+        }
+        self.fresh=true;
+    }
     unsafe fn hide(&mut self){
         if self.window==0{return}
         if !self.tray && !self.smoke{ShowWindow(self.window,SW_RESTORE);warn(self.window,"Tray unavailable. Use Quit to close.");return}
@@ -243,10 +352,12 @@ impl App{
     }
     unsafe fn add(&mut self,id:i32,text:&str,x:i32,y:i32,w:i32,h:i32){
         let (class,style)=if id==900{("EDIT",ES_MULTILINE as u32|ES_READONLY as u32|ES_AUTOVSCROLL as u32|WS_VSCROLL|WS_TABSTOP)}
+            else if id==901 || id==902{("EDIT",ES_AUTOHSCROLL as u32|WS_TABSTOP)}
             else{("BUTTON",BS_OWNERDRAW as u32|WS_TABSTOP)};
         let c=CreateWindowExW(0,wide(class).as_ptr(),wide(text).as_ptr(),WS_CHILD|style,
             self.px(x),self.px(y),self.px(w),self.px(h),self.window,id as isize,self.instance,null());
         SendMessageW(c,WM_SETFONT,self.fonts[0] as usize,0);
+        if id==901 || id==902{SendMessageW(c,EM_SETLIMITTEXT,20,0);}
         if id==21{
             let old=SetWindowLongPtrW(c,GWLP_WNDPROC,slider as *const () as isize);
             SLIDER_PROC.store(old,Ordering::Relaxed);
@@ -265,33 +376,56 @@ impl App{
             self.add(24+i as i32,ratio,514+i as i32*117,166,108,38);
         }
         self.add(20,"Resolution",514,216,459,43);
+        self.add(28,"Set brightness",514,304,210,34);
+        self.add(29,"Check Hz",375,169,102,32);
         self.add(22,"−",514,344,42,36);
         self.add(21,"Brightness",568,344,351,36);
         self.add(23,"+",931,344,42,36);
         self.add(40,"Save profile",514,468,146,41);
         self.add(32,"Preview 10 seconds",672,468,198,41);
+        self.add(30,"+ Mode",882,468,91,41);
         self.add(900,"",215,116,758,349);
-        self.add(60,"Copy recent log",215,483,181,40);
+        self.add(60,"Copy event counts",215,483,181,40);
         self.add(61,"Refresh",408,483,118,40);
+        self.add(65,"Detailed",538,483,125,40);
+        self.add(66,"Warnings",675,483,132,40);
+        self.add(67,"Measure 30 s",819,483,154,40);
         self.add(34,"Recover saved session",239,227,235,40);
-        for (i,title) in ["Start StretchPilot at sign-in","Start detection when StretchPilot opens","Open in the notification area","Check GitHub for stable releases at launch"].iter().enumerate(){
-            self.add(41+i as i32,title,215,124+i as i32*69,758,56);
+        self.add(901,"1740x1200",228,397,144,28);
+        self.add(37,"Check Hz",399,389,101,40);
+        self.add(38,"Use mode",510,389,105,40);
+        self.add(39,"Add to AMD",625,389,140,40);
+        self.add(47,"Undo last addition",775,389,195,40);
+        for (i,title) in ["Start StretchPilot at sign-in","Start detection when the app opens","Open in the notification area","Check GitHub for updates at launch","Enable VALORANT laptop stretch","Event-only detection"].iter().enumerate(){
+            self.add(41+i as i32,title,215+i as i32%2*386,109+i as i32/2*52,372,43);
         }
+        self.add(48,"Minimize to tray",215,265,372,43);
+        self.add(51,"Use Windows accent",601,265,372,43);
+        self.add(52,"Choose colour",215,337,175,42);
+        self.add(902,&extras::hex(),421,346,102,27);
+        self.add(53,"Use hex",552,337,123,42);
         self.add(50,"Apply settings",215,479,177,41);
         self.add(62,"Check for updates",239,266,200,40);
         self.add(63,"Open releases",453,266,166,40);
+        self.add(64,"Install update",633,266,166,40);
     }
-    unsafe fn refresh_log(&self){
-        let edit=GetDlgItem(self.window,900);
-        if edit==0{return}
+    fn recent(&self)->String{
         let mut text=String::new();
         if let Ok(mut f)=fs::File::open(root().join("alpha3.log")){
             use std::io::{Seek,SeekFrom,Read};
             let len=f.metadata().map(|m|m.len()).unwrap_or(0);
-            let _=f.seek(SeekFrom::Start(len.saturating_sub(24000)));
-            let mut data=Vec::new();let _=f.take(24000).read_to_end(&mut data);
-            text=String::from_utf8_lossy(&data).replace('\n',"\r\n");
+            // Two hours of play are about 50 KB, mostly measurements.
+            const TAIL:u64=200_000;
+            let _=f.seek(SeekFrom::Start(len.saturating_sub(TAIL)));
+            let mut data=Vec::new();let _=f.take(TAIL).read_to_end(&mut data);
+            text=String::from_utf8_lossy(&data).into_owned();
         }
+        text
+    }
+    unsafe fn refresh_log(&self){
+        let edit=GetDlgItem(self.window,900);
+        if edit==0{return}
+        let text=activity(&self.recent(),extras::details(),self.warnings);
         SetWindowTextW(edit,wide(&text).as_ptr());
         SendMessageW(edit,0xb1,usize::MAX,-1);
         SendMessageW(edit,WM_VSCROLL,7,0);
@@ -299,38 +433,51 @@ impl App{
     unsafe fn render(&mut self){
         if self.window==0{return}
         let running=busy();
-        let pending=journal().exists();
+        let pending=pending();
         // A disabled monitor entry can change the list, so read it only on the normal desktop.
-        if !running && !pending{self.modes=win::modes();}
+        self.refresh_modes();
         let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.icon,active:running,pending,offered:self.offered()}));
         let previous=old.map(|s|s.page);
         self.resolution_text();
         for &c in &self.controls{
             let id=GetDlgCtrlID(c);
             let visible=match id{
-                20..=27|32|40=>self.page==0,
-                60|61|900=>self.page==2,
-                34=>self.page==3,
-                41..=44|50=>self.page==4,
-                62|63=>self.page==5,
+                20..=30|32|40=>self.page==0,
+                60|61|65..=67|900=>self.page==2,
+                34|37..=39|47|901=>self.page==3,
+                41..=46|48|50..=53|902=>self.page==4,
+                62..=64=>self.page==5,
                 _=>true
             };
             let shown=GetWindowLongW(c,GWL_STYLE) as u32 & WS_VISIBLE!=0;
             if visible!=shown{ShowWindow(c,if visible{SW_SHOWNA}else{SW_HIDE});}
             if !visible{continue}
-            let enabled=match id{
-                35=>running,
-                34=>!running && pending,
-                20..=33|40..=50=>!running && !pending,
-                _=>true
-            };
-            if (IsWindowEnabled(c)!=0)!=enabled{EnableWindow(c,enabled as i32);}
+            if id==66{SetWindowTextW(c,wide(if self.warnings{"All events"}else{"Warnings"}).as_ptr());}
+            if id==65{SetWindowTextW(c,wide(if extras::details(){"Simple"}else{"Detailed"}).as_ptr());}
+            self.enable(c,running,pending);
             if !(10..16).contains(&id) || previous==Some((id-10) as usize) || self.page==(id-10) as usize{
                 InvalidateRect(c,null(),0);
             }
         }
         if self.page==2 && previous!=Some(2){self.refresh_log();}
         InvalidateRect(self.window,null(),0);
+    }
+    unsafe fn enable(&self,control:HWND,running:bool,pending:bool){
+        let id=GetDlgCtrlID(control);
+        let idle=!running && !pending && !installing();
+        let enabled=match id{
+            35=>running,
+            34=>!running && !installing() && pending,
+            21..=23=>idle && !self.p.keep_brightness,
+            24..=27=>idle && preferences::best(skin::BUTTONS[(id-24) as usize],&self.modes).is_some(),
+            31..=33|40=>idle && self.offered() && !self.p.disable_stretch,
+            20..=33|37..=50|901=>idle,
+            62=>!installing() && !CHECKING.load(Ordering::SeqCst),
+            64=>idle && !CHECKING.load(Ordering::SeqCst) && AVAILABLE.lock().unwrap().is_some(),
+            67=>!extras::measuring(),
+            _=>true
+        };
+        if (IsWindowEnabled(control)!=0)!=enabled{EnableWindow(control,enabled as i32);}
     }
     // Dragging the slider arrives here many times a second. Repaint only what a
     // profile change can affect, because a full render redraws every button.
@@ -340,15 +487,26 @@ impl App{
         let old=std::mem::replace(&mut scene.prefs,self.p);
         scene.offered=self.offered();
         skin::SCENE.set(Some(scene));
-        if old.preset!=self.p.preset{self.resolution_text();}
+        if old.mode()!=self.p.mode(){self.resolution_text();}
+        // A control that Windows enables or disables is redrawn by Windows.
+        for id in [21,22,23,31,32,33,40]{
+            let control=GetDlgItem(self.window,id);
+            if control!=0{self.enable(control,scene.active,scene.pending);}
+        }
         let (controls,areas)=skin::affected(old,self.p);
-        for id in controls{InvalidateRect(GetDlgItem(self.window,id),null(),0);}
-        self.repaint(&areas);
+        for id in controls{
+            let control=GetDlgItem(self.window,id);
+            if control!=0{InvalidateRect(control,null(),0);}
+        }
+        // They are all on the Display page.
+        if self.page==0{self.repaint(&areas);}
     }
     unsafe fn resolution_text(&self){
-        let m=preferences::PRESETS[self.p.preset].0;
+        let m=self.p.mode();
         SetWindowTextW(GetDlgItem(self.window,20),wide(&format!("{} × {}",m[0],m[1])).as_ptr());
     }
+    // The card is only on the Display page, the line at the bottom on every page.
+    unsafe fn repaint_status(&self){self.repaint(&skin::STATUS_AREAS[(self.page!=0) as usize..])}
     unsafe fn repaint(&self,areas:&[[i32;4]]){
         for [x,y,w,h] in areas{
             let r=RECT{left:self.px(*x),top:self.px(*y),right:self.px(x+w),bottom:self.px(y+h)};
@@ -361,9 +519,9 @@ impl App{
             .map(|&c|GetDlgCtrlID(c)).collect()
     }
     unsafe fn resolutions(&mut self){
-        self.modes=win::modes();
+        self.refresh_modes();
         // The rows have to outlive the menu, which only keeps their addresses.
-        let rows=skin::rows(self.p.preset,&self.modes);
+        let rows=skin::rows(self.p,&self.modes);
         let menu=CreatePopupMenu();
         let back=CreateSolidBrush(skin::CARD);
         let mut info:MENUINFO=zeroed();
@@ -371,7 +529,7 @@ impl App{
         SetMenuInfo(menu,&info);
         for row in &rows{
             let (flags,id)=match row.choice{
-                Some(i) if i==self.p.preset=>(MF_CHECKED,100+i),
+                Some(i) if self.p.custom.is_none() && i==self.p.preset=>(MF_CHECKED,100+i),
                 Some(i)=>(MF_STRING,100+i),
                 None=>(MF_DISABLED,0),
             };
@@ -389,7 +547,7 @@ impl App{
     unsafe fn menu(&self){
         let m=CreatePopupMenu();
         for (id,title) in [(71,"Open StretchPilot"),(33,"Start detection"),(35,"Stop and restore"),(74,"Quit")]{
-            let disabled=(id==33 && busy()) || (id==35 && !busy());
+            let disabled=(id==33 && (busy() || installing() || pending() || self.p.disable_stretch || !self.offered())) || (id==35 && !busy());
             AppendMenuW(m,if disabled{MF_GRAYED}else{MF_STRING},id,wide(title).as_ptr());
         }
         let mut pt=zeroed();GetCursorPos(&mut pt);
@@ -398,56 +556,179 @@ impl App{
         DestroyMenu(m);
         if selected!=0{post(selected as usize)}
     }
+    unsafe fn editor_size(&self)->Result<[u32;2]>{
+        let mut text=[0u16;24];
+        let len=GetWindowTextW(GetDlgItem(self.window,901),text.as_mut_ptr(),text.len() as i32);
+        preferences::dimensions(&String::from_utf16_lossy(&text[..len as usize])).ok_or("Enter width × height, such as 1740 × 1200.".into())
+    }
+    unsafe fn editor(&mut self,id:usize)->Result<()>{
+        self.fresh=false;
+        self.refresh_modes();
+        let [w,h,..]=self.p.mode();
+        if id==30{
+            self.page=3;
+            SetWindowTextW(GetDlgItem(self.window,901),wide(&format!("{w}x{h}")).as_ptr());
+            return Ok(())
+        }
+        let size=match id{29=>Some([w,h]),47=>None,_=>Some(self.editor_size()?)};
+        match id{
+            29|37=>status(&rates(size.unwrap(),&self.modes)),
+            38=>{
+                let size=size.unwrap();
+                let m=preferences::at_desktop(size);
+                guard(preferences::fits(m) && self.modes.contains(&m),"Windows does not offer this at your desktop size and refresh rate. Check Hz shows what it offers.")?;
+                self.p.choose(size);self.page=0;
+                status("Profile changed. Check before starting.");
+            }
+            39|47=>{
+                if amd::edit(size,|question|confirm(self.window,question))?{
+                    status("AMD list saved. Restart Windows, then check Hz.");
+                }
+            }
+            _=>unreachable!(),
+        }
+        Ok(())
+    }
+    unsafe fn save(&mut self,id:usize)->Result<()>{
+        let mut next=self.p;
+        if next.detect || id==40{
+            guard(!next.disable_stretch,"Turn on laptop stretch in Settings first.")?;
+            guard(self.offered(),"Choose an available resolution before saving.")?;
+            guard(!win::game()?.0,"Close VALORANT before saving a profile")?;
+            Display::healthy()?;
+            win::change(next.mode(),true)?;
+        }
+        next.approval=if next.detect{Some(startup::approval(next)?)}else{None};
+        if startup::save(next,id==50,self.saved,|question|confirm(self.window,question))?{
+            self.p=next;
+            self.later=false;
+            self.saved=startup::Loaded::Saved(next);
+            status("Profile and settings saved");
+        }
+        Ok(())
+    }
+    // Approved detection starts without a click. On battery the refresh rate is lower, and
+    // beside another screen nothing can be checked. Then it waits for the display to change.
+    unsafe fn start_approved(&mut self,again:bool){
+        let (later,show,reason)=if win::game().is_ok_and(|g|g.0){
+            // The display can be in a mode of that game, so judge it after the game has closed.
+            SetTimer(self.host,1,5000,None);
+            (true,false,"VALORANT is already open. Detection starts after it closes.".into())
+        }else{match startup::approved(self.p,&self.modes){
+            Ok(startup::Approval::Given) if self.offered()=>{
+                self.later=false;
+                work(33,self.p);
+                return self.render()
+            }
+            Ok(startup::Approval::Rate(hz))=>(true,false,format!("Detection starts when the desktop is back at {hz} Hz.")),
+            Ok(_)=>(false,true,"Automatic start paused. Check the profile and approve Settings again.".into()),
+            Err(e)=>(true,true,format!("Automatic start paused. {e}.")),
+        }};
+        if again{return}
+        self.later=later;
+        log(&reason);status(&reason);
+        if show{self.open();}
+    }
     unsafe fn action(&mut self,id:usize)->bool{
-        if busy() && matches!(id,20..=34|40..=50|100..=139|210..=300){return true}
+        // Quit stays possible. Until the setup runs nothing is changed, and then it waits for this process.
+        if installing() && !matches!(id,10..=15|70..=74|80..=89){return true}
+        if busy() && matches!(id,20..=34|37..=50|64|100..=139|210..=300){return true}
+        if matches!(id,20..=33|37..=50|64|100..=139|210..=300) && pending(){
+            self.page=3;self.open();self.render();return true
+        }
         if matches!(id,22..=27|100..=139|210..=300){
             if (210..=300).contains(&id) && self.p.brightness==(id-200) as u8{return true}
             const CHANGED:&str="Profile changed. Check before starting.";
             let mut status=STATUS.lock().unwrap();
             if *status!=CHANGED{
                 *status=CHANGED.into();
-                self.repaint(&skin::STATUS_AREAS);
+                self.repaint_status();
             }
         }
         match id{
             10..=15=>{if self.page==id-10{return true}self.page=id-10;}
             20=>{self.resolutions();return true}
             21=>return true,
-            24..=27=>self.p.preset=preferences::best(skin::BUTTONS[id-24],&self.modes),
-            100..=139=>self.p.preset=(id-100).min(preferences::PRESETS.len()-1),
+            24..=27|100..=139=>{
+                let Some(i)=(if id<100{preferences::best(skin::BUTTONS[id-24],&self.modes)}else{Some(id-100)}) else{return true};
+                if i>=preferences::PRESETS.len(){return true}
+                let m=preferences::preset(i);
+                if !preferences::fits(m) || !self.modes.contains(&m){return true}
+                self.p.preset=i;self.p.custom=None;
+            }
+            28=>self.p.keep_brightness=!self.p.keep_brightness,
+            29|30|37..=39|47=>if let Err(e)=self.editor(id){warn(self.window,&e)},
             210..=300=>self.p.brightness=(id-200) as u8,
             22=>self.p.brightness=self.p.brightness.saturating_sub(10).max(10),
             23=>self.p.brightness=(self.p.brightness+10).min(100),
-            31=>work(id,self.p),
-            32|33=>{
-                if journal().exists(){self.page=3;}
-                else if id==33 || confirm(self.window,&format!("Preview {} The built-in monitor entry will be disabled for ten seconds. Continue?",self.p.summary())){
+            31..=33=>{
+                if self.p.disable_stretch || !self.offered(){status("Enable laptop stretch and choose an available resolution.");self.open();}
+                else if id!=32 || confirm(self.window,&format!("Preview {} The built-in monitor entry will be disabled for ten seconds. Continue?",self.p.summary())){
+                    if id==33{self.later=false;}
                     work(id,self.p)
                 }
             }
             34=>if !journal().exists(){status("No recovery pending")}else if confirm(self.window,"Restore the saved monitor, desktop and brightness?"){work(id,self.p)},
             35=>if busy(){progress("Stopping…");win::stop()},
-            40|50=>{
-                match startup::save(self.p,id==50,self.saved,|question|confirm(self.window,question)){
-                    Ok(true)=>{self.saved=startup::Loaded::Saved(self.p);status("Profile and settings saved");}
-                    Ok(false)=>return true,
-                    Err(e)=>{status("Settings could not be saved");warn(self.window,&e);}
-                }
-            }
+            40|50=>if let Err(e)=self.save(id){status("Settings could not be saved");warn(self.window,&e);},
             41=>self.p.login=!self.p.login,
             42=>self.p.detect=!self.p.detect,
             43=>self.p.hidden=!self.p.hidden,
             44=>self.p.updates=!self.p.updates,
+            45=>{self.p.disable_stretch=!self.p.disable_stretch;if self.p.disable_stretch{self.p.detect=false;}}
+            46=>self.p.poll=!self.p.poll,
+            48=>self.p.taskbar=!self.p.taskbar,
+            51..=53|89=>{
+                let result=match id{
+                    51=>extras::use_system(!extras::system()),
+                    52=>extras::choose(self.window),
+                    53=>{
+                        let mut buf=[0u16;24];
+                        let n=GetWindowTextW(GetDlgItem(self.window,902),buf.as_mut_ptr(),buf.len() as i32);
+                        extras::set_hex(&String::from_utf16_lossy(&buf[..n as usize]))
+                    }
+                    _=>{extras::refresh();Ok(())}
+                };
+                if let Err(e)=result{warn(self.window,&e);return true}
+                if self.window!=0{
+                    SetWindowTextW(GetDlgItem(self.window,902),wide(&extras::hex()).as_ptr());
+                    for &c in &self.controls{InvalidateRect(c,null(),0);}
+                }
+            }
             60=>{
                 let edit=GetDlgItem(self.window,900);
+                if SetWindowTextW(edit,wide(&summary(&self.recent())).as_ptr())==0{return true}
                 SendMessageW(edit,0xb1,0,-1);SendMessageW(edit,WM_COPY,0,0);
+                self.refresh_log();
                 return true
             }
             61=>{self.refresh_log();return true}
+            65|66=>{
+                if id==66{self.warnings=!self.warnings}
+                else if let Err(e)=extras::set_details(!extras::details()){warn(self.window,&e);}
+                self.refresh_log();
+            }
+            67=>{
+                match extras::measure(|result|{log(&result);if !busy(){progress(&result)}post(84);}){
+                    Err(e)=>warn(self.window,&e),
+                    Ok(())=>if !busy(){progress("Measuring app usage for 30 seconds…")},
+                }
+            }
             62=>check_update(),
+            64=>{
+                let offer=AVAILABLE.lock().unwrap().clone();
+                if let Some(version)=offer.filter(|_|!CHECKING.load(Ordering::SeqCst)){
+                    // Everything is checked again after the download.
+                    if let Err(e)=updater::ready(){warn(self.window,&e)}
+                    else if confirm(self.window,&format!("Install {version}? StretchPilot downloads it from GitHub and compares it with the checksum that GitHub publishes. Then it closes, installs the new version and opens again. The setup is not signed. Keep VALORANT closed meanwhile.")){
+                        install(version);
+                    }
+                }
+            }
             63=>{ShellExecuteW(self.window,wide("open").as_ptr(),wide("https://github.com/AbidQayyumBaharuddin/StretchPilot/releases").as_ptr(),null(),null(),SW_SHOWNORMAL);return true}
             75=>{ShellExecuteW(self.window,wide("open").as_ptr(),wide("https://github.com/AbidQayyumBaharuddin/StretchPilot").as_ptr(),null(),null(),SW_SHOWNORMAL);return true}
             70=>{self.hide();return true}
+            76=>{if !self.p.taskbar{self.hide();}return true}
             71=>{self.open();return true}
             72=>{self.menu();return true}
             73=>{
@@ -464,17 +745,41 @@ impl App{
             80=>{
                 self.tray=keep_icon(|op|self.notify(op));
                 if self.page==2 && self.window!=0{self.refresh_log();}
-                if self.window!=0{self.repaint(&skin::STATUS_AREAS);}
+                if self.window!=0{self.repaint_status();}
                 return true
             }
             81=>{if self.page==2 && self.window!=0{self.refresh_log()}return true}
-            82=>{if self.page!=5{return true}}
+            82=>{
+                let offer=AVAILABLE.lock().unwrap().clone();
+                if let Some(version)=offer.filter(|_|self.window==0 && !installing()){
+                    self.tell(NIM_MODIFY,&format!("{version} is available. Open About to review it."));
+                }
+                if self.page!=5{return true}
+            }
+            84=>{if self.page!=2{return true}}
             83=>{
-                if self.quit && !journal().exists(){return false}
+                self.fresh=false;
+                self.refresh_modes();
+                if self.quit && !pending(){return false}
                 self.quit=false;
                 if journal().exists(){self.page=3;self.open();}
             }
             85=>{self.open();}
+            87=>{
+                self.fresh=false;
+                // Changes often come in groups, so look again when the display has settled.
+                if self.later{SetTimer(self.host,1,2000,None);}
+                if busy(){return true}
+                self.refresh_modes();
+            }
+            90=>{
+                if !self.later || pending(){return true}
+                if busy(){SetTimer(self.host,1,2000,None);return true}
+                self.fresh=false;
+                self.refresh_modes();
+                self.start_approved(true);
+            }
+            88=>if installing(){return false},
             86=>{
                 // Released before the question, which runs its own message loop.
                 let found=LEFTOVER.lock().unwrap().as_ref().map(|left|left.brightness);
@@ -486,13 +791,19 @@ impl App{
             }
             _=>return true
         }
-        if matches!(id,22..=27|41..=44|100..=139|210..=300){self.adjust();}else{self.render();}
+        if matches!(id,22..=28|41..=46|48|100..=139|210..=300){self.adjust();}else{self.render();}
         true
     }
 }
 unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     let saved=if smoke{startup::Loaded::Missing}else{startup::load()};
-    let (p,warning)=saved.initial();
+    let (mut p,mut warning)=saved.initial();
+    if !smoke && saved==startup::Loaded::Missing{
+        if let Some(previous)=preferences::legacy(){
+            p=previous;
+            warning=Some("Previous VALORANT profile found. Review and save it.");
+        }
+    }
     let pending=!smoke && journal().try_exists()
         .map_err(|e|format!("Cannot check pending recovery. Detection is stopped. {e}"))?;
     let detect=match startup::launch_plan(at_login,&saved,pending){
@@ -526,7 +837,14 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     // and the tray icon never returns after Explorer restarts.
     ChangeWindowMessageFilterEx(host,SHELL.load(Ordering::Relaxed),MSGFLT_ALLOW,std::ptr::null_mut());
     let scale=(GetDpiForSystem() as f64/96.0).min(GetSystemMetrics(SM_CYSCREEN) as f64/740.0).min(GetSystemMetrics(SM_CXSCREEN) as f64/1040.0);
-    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved,modes:vec![]};
+    extras::load(smoke);
+    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved,modes:vec![],fresh:false,warnings:false,later:false};
+    app.refresh_modes();
+    if !smoke && warning.is_none() && saved==startup::Loaded::Missing && !app.offered(){
+        if let Some(i)=["1.45 : 1","3 : 2","16 : 10","16 : 9","4 : 3","5 : 4"].into_iter().find_map(|r|preferences::best(r,&app.modes)){
+            app.p.preset=i;
+        }
+    }
     status(warning.unwrap_or("Standby. Press Start before you press Play"));
     if smoke{
         for factor in [1.0,1.75]{
@@ -542,7 +860,9 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
             }
             app.action(10);
             // A slider step may only redraw the slider, or the other buttons flash.
-            for (code,expected) in [(260,vec![21]),(23,vec![21]),(24,vec![20,24,25,26,27])]{
+            for (page,code,expected) in [(0,260,vec![21]),(0,23,vec![21]),(0,24,vec![20,24,25,26,27]),(0,28,vec![21,22,23,28]),(0,28,vec![21,22,23,28]),
+                (4,41,vec![41]),(4,42,vec![42]),(4,45,vec![31,33,42,45]),(4,45,vec![31,33,45]),(4,46,vec![46]),(4,48,vec![48])]{
+                app.action(10+page);
                 RedrawWindow(app.window,null(),0,RDW_UPDATENOW|RDW_ALLCHILDREN);
                 guard(app.waiting().is_empty(),"Controls still waiting to be drawn")?;
                 app.action(code);
@@ -550,7 +870,8 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
                 guard(redrawn.iter().all(|id|expected.contains(id)) && !redrawn.is_empty(),
                     &format!("Action {code} redraws {redrawn:?}"))?;
             }
-            (app.p.brightness,app.p.preset)=(p.brightness,p.preset);
+            app.p=p;
+            app.action(10);
             status("Standby. Press Start before you press Play");
             app.render();
             if factor==1.0 && std::env::var_os("CI").is_some(){skin::sample(app.window)?;}
@@ -570,20 +891,24 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
         return Ok(())
     }
     app.tray=app.notify(NIM_ADD);
+    updater::tidy();
     log(format!("StretchPilot Rust {VERSION}"));
     if let Some(message)=warning{log(message);}
     if let Some(detect)=detect{
         if !p.hidden || !app.tray{app.open();}
-        if detect{work(33,p);}
+        if detect{app.start_approved(false);}
     }else{
         app.page=3;status("Recovery pending. Close VALORANT first");app.open();
     }
-    if p.updates{check_update();}
+    if p.updates && !pending{check_update();}
     let mut msg:MSG=zeroed();
     while GetMessageW(&mut msg,0,0,0)>0{
         let mut open=true;
         if let Some(keys)=by_keyboard(msg.message,msg.wParam){
-            if KEYS.swap(keys,Ordering::Relaxed)!=keys{InvalidateRect(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus(),null(),0);}
+            if KEYS.swap(keys,Ordering::Relaxed)!=keys{
+                let focus=windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+                if focus!=0 && app.controls.contains(&focus){InvalidateRect(focus,null(),0);}
+            }
         }
         if msg.hwnd==host && msg.message==ACTION{
             open=app.action(msg.wParam);
@@ -633,11 +958,11 @@ mod tests{
         let h=CreateWindowExW(0,name.as_ptr(),null(),0,0,0,0,0,HWND_MESSAGE,0,0,null());
         assert_ne!(h,0);
         // A start, save and toggle click are dropped. Repeats are merged.
-        for code in [80,33,83,86,80,50,41,36,74,71]{PostMessageW(h,ACTION,code,0);}
+        for code in [80,33,83,86,80,50,41,90,36,74,71]{PostMessageW(h,ACTION,code,0);}
         let mut msg:MSG=zeroed();
         while PeekMessageW(&mut msg,h,0,0,PM_REMOVE)!=0{DispatchMessageW(&msg);}
         DestroyWindow(h);
-        assert_eq!(std::iter::from_fn(deferred).collect::<Vec<_>>(),[80,83,86,74,71]);
+        assert_eq!(std::iter::from_fn(deferred).collect::<Vec<_>>(),[80,83,86,90,74,71]);
     }}
     #[test] fn end_of_session_waits_for_restoration_but_not_forever(){
         let mut left=3;
@@ -664,7 +989,8 @@ mod tests{
     // Every text the user can see, including the activity log. Addresses are fine.
     #[test] fn no_slash_is_shown(){
         for source in [include_str!("gui.rs"),include_str!("skin.rs"),include_str!("startup.rs"),include_str!("preferences.rs"),include_str!("main.rs"),
-            include_str!("session.rs"),include_str!("monitor.rs"),include_str!("service.rs"),include_str!("recovery.rs"),include_str!("win.rs")]{
+            include_str!("session.rs"),include_str!("monitor.rs"),include_str!("service.rs"),include_str!("recovery.rs"),include_str!("win.rs"),
+            include_str!("amd.rs"),include_str!("extras.rs")]{
             let code=source.split("#[cfg(test)]\nmod").next().unwrap().split("#[cfg(test)]\r\nmod").next().unwrap().replace("'\"'","");
             for line in code.lines(){
                 let (mut text,mut inside,mut last)=(String::new(),false,' ');
@@ -679,6 +1005,38 @@ mod tests{
                 }
             }
         }
+    }
+    #[test] fn a_skipped_launch_is_explained(){
+        let reason="Launch skipped. Set Windows to 2560 x 1600 at 165 Hz first. It is now 2560 x 1600 at 60 Hz.";
+        assert!(reason.starts_with(SKIPPED));
+        assert_eq!(headline(reason,"Ready").as_deref(),Some(LEFT_ALONE));
+        // Detection is ready again as soon as that game closes, so the hint stays.
+        assert!(headline("Ready. Launch VALORANT.",LEFT_ALONE).unwrap().contains("skipped"));
+        assert!(!headline("Ready. Launch VALORANT.","Standby").unwrap().contains("skipped"));
+        let log=format!("2027-01-02 20:00:00.000  Ready. Launch VALORANT.\n2027-01-02 20:01:02.345  VALORANT detected\n2027-01-02 20:01:02.400  {reason}\n{}2027-01-02 21:00:00.000  Ready. Launch VALORANT.\n",
+            "2027-01-02 20:30:00.000  Monitor wall time | snapshots 1\n".repeat(200));
+        // Measurements do not push the events of one evening out of sight.
+        assert_eq!(activity(&log,false,false),
+            format!("20:00:00   Ready. Press Play in Riot Client.\r\n20:01:02   VALORANT opened.\r\n20:01:02   {reason}\r\n21:00:00   Ready. Press Play in Riot Client."));
+        assert_eq!(activity(&log,false,true),format!("20:01:02   {reason}"));
+        assert_eq!(activity(&log,true,true),format!("2027-01-02 20:01:02.400  {reason}"));
+        assert_eq!(activity("",false,false),"No matching events.");
+        // The list stays short, and the newest entries win.
+        let many:String=(0..200).map(|n|format!("2027-01-02 20:00:00.000  Check passed {n}\n")).collect();
+        let shown=activity(&many,true,false);
+        assert!(shown.lines().count()==80 && shown.ends_with("Check passed 199"));
+        // A cut first line or another language must not break it.
+        assert_eq!(activity("é\n×  Ready.",false,false),"   Ready. Press Play in Riot Client.");
+    }
+    #[test] fn the_log_drives_the_status(){
+        for (line,expected) in [
+            ("VALORANT detected",Some("VALORANT detected. Preparing the display…")),
+            ("Target verified 2320x1600 @ 165 Hz in 1ms",Some("Game display active at 165 Hz")),
+            ("The refresh rate is now 60 Hz. The stretch stays on.",Some("Game display active at 60 Hz")),
+            ("Restoring original display...",Some("Restoring desktop and brightness…")),
+            (OTHER_SCREEN,Some(DISCONNECT)),
+            ("Idle | 30.0s | CPU 0.000% of one core",None),
+        ]{assert_eq!(headline(line,"").as_deref(),expected,"{line}");}
     }
     #[test] fn stopping_does_not_hide_what_the_user_has_to_do(){
         for (shown,expected) in [("Ready","Stopping…"),(DISCONNECT,DISCONNECT)]{

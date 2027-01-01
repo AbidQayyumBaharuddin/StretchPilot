@@ -122,6 +122,7 @@ pub fn query_route()->std::result::Result<Path,RouteError>{
     }
 }
 impl Path {
+    pub fn adapter_luid(&self)->[u32;2]{[self.target[0],self.target[1]]}
     pub fn same(&self,other:&Self)->bool{
         self.source[..3]==other.source[..3] && self.target[..3]==other.target[..3]
     }
@@ -178,20 +179,35 @@ pub fn current()->Result<Mode>{
 pub fn saved()->Result<Mode>{
     mode(u32::MAX-1).map(|dm| dm.value()).ok_or_else(||"Cannot read the saved desktop".into())
 }
-pub fn change(wanted:Mode,test:bool)->Result<()>{commit(wanted,if test{None}else{Some(0)})}
+pub fn change(wanted:Mode,test:bool)->Result<()>{commit(wanted,if test{None}else{Some(0)},None)}
 // Applies the mode and saves it as the desktop: CDS_UPDATEREGISTRY. Saving alone, with
 // CDS_NORESET, reported success in a live test but was not kept during a full-screen game.
-pub fn keep(wanted:Mode)->Result<()>{commit(wanted,Some(1))}
-fn commit(wanted:Mode,flags:Option<u32>)->Result<()>{
+pub fn keep(wanted:Mode,path:&Path,id:&str,previous:Mode)->Result<()>{
+    commit(wanted,Some(1),Some((path,id,previous)))
+}
+fn commit(wanted:Mode,flags:Option<u32>,persistent:Option<(&Path,&str,Mode)>)->Result<()>{
     for i in 0..4096 {
         let Some(mut dm)=mode(i) else {break};
         if dm.value()!=wanted {continue}
         dm.fields=0x5c0000;
         if unsafe{ChangeDisplaySettingsExW(null(),&mut dm,0,2,0)}!=0 {continue}
         let Some(flags)=flags else{return Ok(())};
-        return check(unsafe{ChangeDisplaySettingsExW(null(),&mut dm,0,flags,0)} as i64,"Change mode")
+        // Pin persistent writes to the original GDI source, even if the primary changes.
+        #[repr(C)]
+        struct Source{header:[u32;5],name:[u16;32]}
+        let mut source:Source=unsafe{zeroed()};
+        let device=if let Some((path,id,previous))=persistent{
+            source.header=[1,size_of::<Source>() as u32,path.source[0],path.source[1],path.source[2]];
+            check(unsafe{DisplayConfigGetDeviceInfo((&mut source as *mut Source).cast())} as i64,"Desktop source")?;
+            let now=route()?;
+            if source.name[0]==0 || !source.name.contains(&0) || !now.same(path) || now.panel()?!=id || problem(id)?!=0 || saved()?!=previous{
+                return Err("Display changed before saving desktop".into())
+            }
+            source.name.as_ptr()
+        }else{null()};
+        return check(unsafe{ChangeDisplaySettingsExW(device,&mut dm,0,flags,0)} as i64,"Change mode")
     }
-    Err(format!("Windows does not offer {} x {} at {} Hz on this screen. Choose another resolution. No changes made",wanted[0],wanted[1],wanted[2]))
+    Err(format!("Windows does not offer {} x {} at {} Hz on this screen. Choose another resolution",wanted[0],wanted[1],wanted[2]))
 }
 pub fn game()->Result<(bool,bool)>{
     let ids=game_ids()?;
@@ -255,7 +271,7 @@ pub fn arm()->Result<Lock>{
         // Held to worker exit, using the stable engine's own exclusion name.
         let name=wide(r"Local\ValorantStretchV2");
         let lock=CreateMutexW(0,1,name.as_ptr());
-        if lock==0 || GetLastError()==183{if lock!=0{CloseHandle(lock);}return Err("Stop and exit the stable watcher or other alpha first".into())}
+        if lock==0 || GetLastError()==183{if lock!=0{CloseHandle(lock);}return Err("Another StretchPilot is using the display. Quit it, or wait a moment and try again".into())}
         let guard=Lock(lock);
         if RegisterHotKey(0,41,0x4003,0x79)==0{
             return Err("Could not arm Ctrl+Alt+F10".into())

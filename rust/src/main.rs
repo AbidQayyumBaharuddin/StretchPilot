@@ -1,5 +1,8 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod gui;
+mod updater;
+mod amd;
+mod extras;
 mod preferences;
 mod win;
 mod monitor;
@@ -11,13 +14,31 @@ type Mode=[u32;4];
 const BASE:Mode=[2560,1600,165,32];
 const VERSION:&str=env!("CARGO_PKG_VERSION");
 // Short name for titles. A test keeps it in step with the version.
-const LABEL:&str="Beta 4";
+const LABEL:&str="Beta 5";
 // Logged by the session, and recognised by the dashboard to tell the user what to do.
 const OTHER_SCREEN:&str="Another screen is connected. Restoration continues after you disconnect it.";
 // The start of the line that reports a new refresh rate while stretched.
 const RATE:&str="The refresh rate is now ";
+// The start of the line that says why a launch was left alone.
+const SKIPPED:&str="Launch skipped. ";
 thread_local! {static PROFILE:std::cell::Cell<(Mode,u8)>=const{std::cell::Cell::new(([2320,1600,165,32],100))};}
-fn target()->Mode{PROFILE.with(|p|p.get().0)}
+thread_local! {static DESKTOP:std::cell::Cell<Mode>=const{std::cell::Cell::new(BASE)};}
+thread_local! {static EVENT_ONLY:std::cell::Cell<bool>=const{std::cell::Cell::new(true)};}
+fn set_event_only(value:bool){EVENT_ONLY.with(|v|v.set(value))}
+fn desktop()->Mode{DESKTOP.with(|d|d.get())}
+fn valid_mode([w,h,hz,bits]:Mode)->bool{
+    (800..=8192).contains(&w) && (600..=4320).contains(&h) && w>=h && (23..=600).contains(&hz) && bits==32
+}
+fn select_desktop(mode:Mode)->Result<()>{
+    guard(valid_mode(mode),"Unsupported laptop desktop mode")?;
+    DESKTOP.with(|d|d.set(mode));
+    Ok(())
+}
+fn target()->Mode{
+    let mut mode=PROFILE.with(|p|p.get().0);
+    mode[2]=desktop()[2];
+    mode
+}
 fn level()->u8{PROFILE.with(|p|p.get().1)}
 fn pause(ms:u64){sleep(Duration::from_millis(ms))}
 // Unit tests must never reach the user's settings, log or recovery record. This
@@ -26,6 +47,23 @@ fn pause(ms:u64){sleep(Duration::from_millis(ms))}
 fn root()->PathBuf{std::env::temp_dir().join("stretchpilot-unit-tests-must-not-write")}
 #[cfg(not(test))]
 fn root()->PathBuf{PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("Windows user profile required")).join("StretchPilot")}
+// Installed-only operations never trust an environment variable or a link.
+fn installed_dir()->Result<PathBuf>{
+    use std::os::windows::{ffi::OsStringExt,fs::MetadataExt};
+    use windows_sys::Win32::UI::Shell::{SHGetFolderPathW,CSIDL_PROGRAM_FILES};
+    let mut buf=[0u16;260];
+    guard(unsafe{SHGetFolderPathW(0,CSIDL_PROGRAM_FILES as i32,0,0,buf.as_mut_ptr())}==0,"Program Files unavailable")?;
+    let n=buf.iter().position(|&u|u==0).ok_or("Program Files unavailable")?;
+    let base=PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+    let dir=base.join("StretchPilot");
+    let exe=dir.join("StretchPilot.exe");
+    let current=std::env::current_exe().map_err(|e|e.to_string())?;
+    guard(base.is_absolute() && current.as_os_str().eq_ignore_ascii_case(exe.as_os_str()),"Use the installed copy in Program Files")?;
+    for path in [&base,&dir,&exe]{
+        guard(fs::symlink_metadata(path).is_ok_and(|m|m.file_attributes()&0x400==0),"Installation contains a link or inaccessible file")?;
+    }
+    Ok(dir)
+}
 fn journal()->PathBuf{root().join("recovery.json")}
 fn log(message:impl AsRef<str>){
     let raw=message.as_ref();
@@ -63,8 +101,9 @@ include!("session.rs");
 mod simulation;
 fn benchmark()->Result<()>{
     let display=Display::preflight()?;
-    let brightness=service::brightness(&display.id)?;
-    log(format!("Check passed. Desktop 2560x1600, 165 Hz. Brightness {brightness}%."));
+    let [w,h,hz,_]=desktop();
+    let light=if level()==0{"Brightness unchanged".into()}else{format!("Brightness {}%",service::brightness(&display.id)?)};
+    log(format!("Check passed. Desktop {w}x{h}, {hz} Hz. {light}."));
     Ok(())
 }
 fn main(){

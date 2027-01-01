@@ -1,5 +1,5 @@
 // Sign-in registration and settings must agree after an explicit Apply.
-// Only the app's own per-user Run value is ever read or changed.
+// Installed copies use the per-user task. Portable copies retain the Beta Run entry.
 use crate::{guard,preferences::{wide,Settings},Result};
 use std::ptr::null_mut;
 use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND,ERROR_SUCCESS},System::Registry::*};
@@ -19,6 +19,90 @@ fn classify(result:std::io::Result<Option<Settings>>)->Loaded{
     }
 }
 pub(super) fn load()->Loaded{classify(Settings::load())}
+
+// Automatic detection is approved for one display, driver, executable and
+// game profile. Keep only the digest in the local settings file.
+pub(crate) fn digest(bytes:&[u8])->Result<[u8;32]>{
+    #[link(name="bcrypt")]
+    extern "system"{
+        fn BCryptOpenAlgorithmProvider(alg:*mut isize,name:*const u16,provider:*const u16,flags:u32)->i32;
+        fn BCryptHash(alg:isize,key:*const u8,key_len:u32,input:*const u8,len:u32,output:*mut u8,size:u32)->i32;
+        fn BCryptCloseAlgorithmProvider(alg:isize,flags:u32)->i32;
+    }
+    let mut alg=0;
+    let mut output=[0u8;32];
+    unsafe{
+        guard(BCryptOpenAlgorithmProvider(&mut alg,wide("SHA256").as_ptr(),std::ptr::null(),0)==0,"Cannot prepare profile verification")?;
+        let rc=BCryptHash(alg,std::ptr::null(),0,bytes.as_ptr(),bytes.len() as u32,output.as_mut_ptr(),32);
+        BCryptCloseAlgorithmProvider(alg,0);
+        guard(rc==0,"Cannot verify the profile")?;
+    }
+    Ok(output)
+}
+struct Identity{panel:String,drivers:Vec<(String,String)>,exe:Vec<u16>}
+fn fingerprint(s:Settings,id:&Identity,hz:u32)->Result<[u8;32]>{
+    guard(!id.drivers.is_empty() && !id.panel.is_empty() && id.drivers.iter().all(|(device,version)|!device.is_empty() && !version.is_empty()),
+        "Cannot verify the active display driver")?;
+    let ([w,h,_,bits],[sw,sh,..])=(crate::desktop(),s.mode());
+    let data=(&id.panel,&id.drivers,&id.exe,[w,h,hz,bits],[sw,sh],s.keep_brightness,s.brightness,s.disable_stretch,s.poll);
+    digest(&serde_json::to_vec(&data).map_err(|e|e.to_string())?)
+}
+#[test] fn automatic_approval_is_bound_to_display_driver_profile_and_installation(){
+    let p=Settings::default();
+    let id=|panel:&str,version:&str,exe|Identity{panel:panel.into(),drivers:vec![("adapter".into(),version.into())],exe:vec![exe]};
+    let usual=id("panel","32",65);
+    let stamp=|s|fingerprint(s,&usual,165).unwrap();
+    let key=stamp(p);
+    for edited in [Settings{custom:Some([1250,800]),..p},Settings{preset:3,..p},Settings{brightness:40,..p},Settings{keep_brightness:true,..p},Settings{poll:true,..p}]{
+        assert_ne!(stamp(edited),key);
+    }
+    for other in [id("panel","32",66),id("panel2","32",65),id("panel","33",65)]{
+        assert_ne!(fingerprint(p,&other,165).unwrap(),key);
+    }
+    for bad in [id("","32",65),id("panel","",65),Identity{panel:"panel".into(),drivers:vec![],exe:vec![65]}]{
+        assert!(fingerprint(p,&bad,165).is_err());
+    }
+    let smaller=||{crate::select_desktop([1920,1200,165,32]).unwrap();fingerprint(p,&id("panel","32",65),165).unwrap()};
+    assert_ne!(std::thread::scope(|s|s.spawn(smaller).join().unwrap()),key);
+    // On battery another tool lowers the refresh rate. That is not a new display.
+    assert_eq!(compare(key,165,[60,165,120],|hz|fingerprint(p,&usual,hz)),Ok(Approval::Given));
+    assert_eq!(compare(key,60,[60,165,120],|hz|fingerprint(p,&usual,hz)),Ok(Approval::Rate(165)));
+    assert_eq!(compare(key,60,[60,120],|hz|fingerprint(p,&usual,hz)),Ok(Approval::Missing));
+    assert_eq!(compare(key,60,[165],|hz|fingerprint(Settings{preset:3,..p},&usual,hz)),Ok(Approval::Missing));
+    assert!(compare(key,60,[165],|_|Err("driver".into())).is_err());
+}
+// Whether detection may start without a click. Rate means only at that refresh rate.
+#[derive(Debug,PartialEq)]
+pub(super) enum Approval{Given,Rate(u32),Missing}
+fn compare(key:[u8;32],now:u32,offered:impl IntoIterator<Item=u32>,stamp:impl Fn(u32)->Result<[u8;32]>)->Result<Approval>{
+    if stamp(now)?==key{return Ok(Approval::Given)}
+    for hz in offered{if stamp(hz)?==key{return Ok(Approval::Rate(hz))}}
+    Ok(Approval::Missing)
+}
+pub(super) fn approved(s:Settings,modes:&[crate::Mode])->Result<Approval>{
+    let Some(key)=s.approval else{return Ok(Approval::Missing)};
+    let (id,desktop)=(identity(s)?,crate::desktop());
+    compare(key,desktop[2],modes.iter().filter(|m|m[..2]==desktop[..2]).map(|m|m[2]),|hz|fingerprint(s,&id,hz))
+}
+pub(super) fn approval(s:Settings)->Result<[u8;32]>{fingerprint(s,&identity(s)?,crate::desktop()[2])}
+fn identity(s:Settings)->Result<Identity>{
+    use std::os::windows::ffi::OsStrExt;
+    #[derive(serde::Deserialize)]
+    struct Driver{
+        #[serde(rename="PNPDeviceID")] device:String,
+        #[serde(rename="DriverVersion")] version:String,
+    }
+    guard(!s.disable_stretch,"Turn on laptop stretch before automatic detection")?;
+    guard(!crate::win::game()?.0,"Close VALORANT before approving detection")?;
+    let panel=crate::Display::healthy()?.id;
+    let exe=std::env::current_exe().map_err(|e|e.to_string())?;
+    let rows:Vec<Driver>=wmi::WMIConnection::new().and_then(|db|
+        db.raw_query("SELECT PNPDeviceID, DriverVersion FROM Win32_VideoController WHERE CurrentHorizontalResolution IS NOT NULL"))
+        .map_err(|_|"Cannot verify the active display driver")?;
+    let mut drivers=rows.into_iter().map(|d|(d.device,d.version)).collect::<Vec<_>>();
+    drivers.sort();drivers.dedup();
+    Ok(Identity{panel,drivers,exe:exe.as_os_str().encode_wide().collect()})
+}
 
 #[derive(Debug,PartialEq)]
 pub(super) enum Launch{Skip,Recovery,Dashboard{detect:bool}}
@@ -56,13 +140,49 @@ fn prepare(next:Settings,apply:bool,baseline:Loaded,mut read:impl FnMut()->Loade
     }
     Ok(action)
 }
-pub(super) fn save(next:Settings,apply:bool,baseline:Loaded,confirm:impl FnMut(&str)->bool)->Result<bool>{
-    let action=prepare(next,apply,baseline,load,confirm)?;
+pub(super) fn save(next:Settings,apply:bool,baseline:Loaded,mut confirm:impl FnMut(&str)->bool)->Result<bool>{
+    let action=prepare(next,apply,baseline,load,&mut confirm)?;
     if action==Action::Cancel{return Ok(false)}
+    if action==Action::Reconcile && crate::installed_dir().is_ok(){
+        let before=task("read")?;
+        if next.login && !before{
+            let checked=load();
+            if !confirm("Allow Task Scheduler to start the installed StretchPilot as administrator at your sign-in?"){return Ok(false)}
+            guard(checked==load(),"Settings changed during confirmation")?;
+        }
+        let save=||persist(true,||Ok(None),Key::read,Key::write,||next.save());
+        return reconcile_task(before,next.login,task,save).map(|_|true)
+    }
     persist(action==Action::Reconcile,
         ||crate::preferences::startup_entry(next.login,std::env::current_exe).map(|v|v.map(Entry::command)),
         Key::read,Key::write,||next.save())?;
     Ok(true)
+}
+fn reconcile_task(before:bool,enable:bool,mut run:impl FnMut(&str)->Result<bool>,save:impl FnOnce()->Result<()>)->Result<()>{
+    if before==enable{return save()}
+    let change=|on|if on{"add"}else{"remove"};
+    guard(run(change(enable))?==enable,"Could not verify sign-in task")?;
+    if let Err(e)=save(){
+        guard(run("read")==Ok(enable) && run(change(before))==Ok(before),"Settings save failed. Check Task Scheduler before trying again")?;
+        return Err(e)
+    }
+    Ok(())
+}
+fn task(action:&str)->Result<bool>{
+    use std::{os::windows::{process::CommandExt,ffi::OsStringExt},process::Command};
+    guard(!cfg!(test) && matches!(action,"read"|"add"|"remove"),"Sign-in task unavailable")?;
+    let dir=crate::installed_dir()?;
+    #[link(name="kernel32")]
+    extern "system"{fn GetSystemDirectoryW(buf:*mut u16,size:u32)->u32;}
+    let mut buf=[0u16;260];
+    let n=unsafe{GetSystemDirectoryW(buf.as_mut_ptr(),260)} as usize;
+    guard(n>0 && n<buf.len(),"Windows folder unavailable")?;
+    let system=std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+    let code=Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .current_dir(dir).creation_flags(0x08000000)
+        .args(["-NoProfile","-NonInteractive","-Command",include_str!("login.ps1")])
+        .env("STRETCHPILOT_OPERATION",action).output().map_err(|_|"Cannot open Task Scheduler")?.status.code();
+    match code{Some(10)=>Ok(true),Some(11)=>Ok(false),_=>Err("Cannot verify the StretchPilot sign-in task. Check Task Scheduler.".into())}
 }
 impl Loaded{
     pub(super) fn initial(&self)->(Settings,Option<&'static str>){
@@ -87,7 +207,8 @@ fn plan(loaded:&Loaded,next:Settings,apply:bool,changed:bool,mut confirm:impl Fn
         _=>()
     }
     let (old,_)=loaded.initial();
-    if next.detect && (!old.detect || old.preset!=next.preset || old.brightness!=next.brightness) &&
+    if next.detect && (!old.detect || old.preset!=next.preset || old.custom!=next.custom || old.brightness!=next.brightness ||
+        old.keep_brightness!=next.keep_brightness || old.approval!=next.approval || old.poll!=next.poll) &&
         !confirm(&format!("Start detection automatically with {} The monitor entry will be temporarily disabled when VALORANT opens. Continue?",next.summary())){
         return Ok(Action::Cancel)
     }
@@ -175,6 +296,18 @@ fn persist(reconcile:bool,desired:impl FnOnce()->Result<Option<Entry>>,
 mod tests{
     use super::*;
     use std::cell::RefCell;
+    #[test] fn task_changes_require_verification_and_rollback(){
+        for on in [true,false]{
+            let mut calls=vec![];
+            let result=reconcile_task(!on,on,|action|{
+                calls.push(action.to_owned());
+                Ok(if action=="read"{on}else{action=="add"})
+            },||Err("disk".into()));
+            assert_eq!(result,Err("disk".into()));
+            assert_eq!(calls,if on{["add","read","remove"]}else{["remove","read","add"]});
+            assert!(reconcile_task(!on,on,|_|Ok(!on),||panic!()).is_err());
+        }
+    }
     #[test] fn profile_changed_while_dashboard_open_is_not_silently_overwritten(){
         let p=Settings::default();
         let changed=Loaded::Saved(Settings{brightness:55,..p});
@@ -319,7 +452,8 @@ mod tests{
         assert_eq!(prompts.len(),2);
         assert!(prompts[1].contains("Start detection automatically"));
         let saved=Loaded::Saved(p);
-        for changed in [Settings{preset:1,..p},Settings{brightness:50,..p}]{
+        for changed in [Settings{preset:1,..p},Settings{brightness:50,..p},Settings{poll:true,..p},
+            Settings{custom:Some([1500,1000]),..p},Settings{keep_brightness:true,..p}]{
             assert_eq!(plan(&saved,changed,false,false,|_|false),Ok(Action::Cancel));
         }
         assert_eq!(plan(&saved,p,false,false,|_|panic!()),Ok(Action::Save));

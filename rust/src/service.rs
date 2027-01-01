@@ -57,6 +57,14 @@ pub struct Listener(Receiver<Result<()>>);
 const LISTENER_TICK:Duration=Duration::from_millis(250);
 const DISCONNECTED:&str="Launch subscription disconnected";
 type Received=std::result::Result<Result<()>,RecvTimeoutError>;
+// Backup detection, in case Windows loses an event. Looking through the processes takes
+// about 11 ms, so do it every two seconds and not on every tick.
+fn with_backup(received:Received,quiet:&mut u32)->Received{
+    *quiet=if received==Err(RecvTimeoutError::Timeout){*quiet+1}else{0};
+    if *quiet<8{return received}
+    *quiet=0;
+    Ok(Ok(()))
+}
 impl Listener {
     pub fn start()->Result<Self>{
         Self::subscribe("SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'VALORANT.exe' OR ProcessName = 'VALORANT-Win64-Shipping.exe'")
@@ -118,11 +126,14 @@ impl Listener {
         }
     }
     pub fn wait(&self)->Result<()>{
-        log("Ready. Launch VALORANT. No idle process polling. Ctrl+Alt+F10 stops.");
-        let mut usage=Usage::start();
+        let events=EVENT_ONLY.with(|v|v.get());
+        if events{log("Ready. Launch VALORANT. No idle process polling. Ctrl+Alt+F10 stops.")}
+        else{log("Ready. Launch VALORANT. Backup detection enabled. Ctrl+Alt+F10 stops.")}
+        let (mut usage,mut quiet)=(Usage::start(),0);
         self.wait_with(||Ok(win::game()?.0),check_stop,||{
             usage.report("Idle",false);
-            self.0.recv_timeout(LISTENER_TICK)
+            let received=self.0.recv_timeout(LISTENER_TICK);
+            if events{received}else{with_backup(received,&mut quiet)}
         })
     }
     fn wait_with(&self,mut game:impl FnMut()->Result<bool>,mut stop:impl FnMut()->Result<()>,
@@ -252,6 +263,23 @@ mod tests{
             ||{ticks.set(ticks.get()+1);Err(RecvTimeoutError::Timeout)});
         assert_eq!(result,Err("Stop requested".into()));
         assert_eq!(scans,1);
+    }
+    #[test] fn backup_detection_looks_every_two_seconds(){
+        let (_tx,l)=channel();
+        let (mut scans,mut quiet)=(0,0);
+        let ticks=std::cell::Cell::new(0);
+        // A minute without any event, then the game is there.
+        let result=l.wait_with(||{scans+=1;Ok(ticks.get()==240)},||Ok(()),||{
+            ticks.set(ticks.get()+1);
+            with_backup(Err(RecvTimeoutError::Timeout),&mut quiet)
+        });
+        assert_eq!((result,scans,ticks.get()),(Ok(()),31,240));
+        // Events and failures pass through, and the count starts again after them.
+        let mut quiet=7;
+        for received in [Ok(Ok(())),Ok(Err("WMI failed".to_string())),Err(RecvTimeoutError::Disconnected)]{
+            assert_eq!(with_backup(received.clone(),&mut quiet),received);
+            assert_eq!(std::mem::replace(&mut quiet,7),0);
+        }
     }
     #[test] fn listener_launch_during_snapshot_is_not_lost(){
         let (tx,l)=channel();

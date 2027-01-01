@@ -1,8 +1,8 @@
 // All geometry is in logical pixels. Each frame is composed off-screen once.
 // Native button handles remain alive across navigation for keyboard and focus.
 use crate::{LABEL,VERSION};
-use super::{STATUS,UPDATE,KEYS,BG,WHITE,GOLD,guard,Result};
-use crate::{Mode,preferences::{Settings,PRESETS,RATIOS,TOO_NARROW,choices,too_narrow,wide}};
+use super::{STATUS,UPDATE,AVAILABLE,KEYS,BG,WHITE,guard,Result};
+use crate::{extras,Mode,preferences::{Settings,PRESETS,RATIOS,TOO_NARROW,choices,native,too_narrow,wide}};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{Controls::{DRAWITEMSTRUCT,MEASUREITEMSTRUCT,ODT_MENU},WindowsAndMessaging::*}};
 use std::{cell::Cell,mem::zeroed};
 
@@ -30,20 +30,30 @@ thread_local! {pub static SCENE:Cell<Option<Scene>>=const{Cell::new(None)};}
 pub const STATUS_AREAS:[[i32;4];2]=[[231,416,242,69],[212,561,323,47]];
 const IN_GAME:[i32;4]=[231,309,248,33];
 const PERCENT:[i32;4]=[914,310,62,27];
-const NOTE:[i32;4]=[514,264,462,42];
+const NOTE:[i32;4]=[514,264,462,38];
 pub fn affected(old:Settings,new:Settings)->(Vec<i32>,Vec<[i32;4]>){
     let (mut controls,mut areas)=(vec![],vec![]);
-    if old.preset!=new.preset{controls.extend([20,24,25,26,27]);areas.extend([IN_GAME,NOTE]);}
+    if old.mode()!=new.mode(){controls.extend([20,24,25,26,27]);areas.extend([IN_GAME,NOTE]);}
     if old.brightness!=new.brightness{controls.push(21);areas.push(PERCENT);}
-    let switches=|p:Settings|[p.login,p.detect,p.hidden,p.updates];
-    for (i,(a,b)) in switches(old).into_iter().zip(switches(new)).enumerate(){
-        if a!=b{controls.push(41+i as i32);}
+    if old.keep_brightness!=new.keep_brightness{areas.push(PERCENT);}
+    if old.disable_stretch!=new.disable_stretch{areas.push(NOTE);}
+    for id in SWITCHES{
+        if switched(id,old)!=switched(id,new){controls.push(id as i32);}
     }
     (controls,areas)
 }
+// Controls drawn as a switch. 51 belongs to the appearance and not to the profile.
+const SWITCHES:[u32;8]=[28,41,42,43,44,45,46,48];
+fn switched(id:u32,p:Settings)->bool{
+    match id{
+        28=>!p.keep_brightness,41=>p.login,42=>p.detect,43=>p.hidden,44=>p.updates,
+        45=>!p.disable_stretch,46=>!p.poll,48=>!p.taskbar,
+        _=>extras::system(),
+    }
+}
 // The page colour behind each button.
 pub fn base(id:u32)->u32{
-    match id{10..=15|70|74|75=>SIDE,31|33|35=>FOOT,34|62|63=>CARD,_=>BG}
+    match id{10..=15|70|74|75=>SIDE,31|33|35=>FOOT,29|34|62..=64=>CARD,_=>BG}
 }
 // The GitHub mark as Bezier curves, in hundredths of a 16 x 16 square.
 const GITHUB:[(i32,i32);76]=[
@@ -54,6 +64,11 @@ const GITHUB:[(i32,i32);76]=[
     (372,1194),(357,1170),(312,1111),(249,1112),(182,1113),(222,1150),(250,1165),(284,1184),(323,1255),(332,1278),(348,1323),(400,1409),(601,1372),
     (601,1439),(602,1502),(602,1521),(602,1542),(587,1566),(547,1559),(220,1450),(0,1144),(0,800),(0,358),(358,0),(800,0),
 ];
+// Around the slider when the keyboard is used: the accent, well below its full strength.
+fn halo(accent:u32)->u32{
+    let [b,g,r,_]=accent.to_le_bytes().map(|c|(c as u32*45/100+6) as u8);
+    u32::from_le_bytes([b,g,r,0])
+}
 struct Canvas{dc:HDC,s:Scene}
 impl Canvas{
     fn p(&self,n:i32)->i32{(n as f64*self.s.scale).round() as i32}
@@ -135,30 +150,32 @@ impl Canvas{
         let chosen=item.itemState&8!=0;
         if chosen{
             let (x,y,d)=(left+self.p(3),(r.top+r.bottom)/2,self.p(3));
-            self.box_px(RECT{left:x-d,top:y-d,right:x+d+1,bottom:y+d+1},3,GOLD,GOLD);
+            self.box_px(RECT{left:x-d,top:y-d,right:x+d+1,bottom:y+d+1},3,extras::accent(),extras::accent());
         }
         let heading=row.choice.is_none() && !row.empty;
         if heading && !row.first{self.box_px(RECT{left,top:r.top+self.p(3),right,bottom:r.top+self.p(3)+1},0,LINE,LINE);}
         if heading{r.top+=self.p(6);}
         r.left=left+if heading{0}else{self.p(16)};r.right=right;
         let flags=DT_SINGLELINE|DT_VCENTER;
-        self.write(&row.title,r,if heading{1}else{0},if heading || chosen{GOLD}else if row.empty{0x888888}else{WHITE},flags);
+        self.write(&row.title,r,if heading{1}else{0},if heading || chosen{extras::label()}else if row.empty{0x888888}else{WHITE},flags);
         self.write(row.note,r,3,if row.warn{WARNING}else{MUTED},flags|DT_RIGHT);
     }
     unsafe fn page(&self){
         let s=self.s;
         let p=s.prefs;
+        // The colour itself, and a readable version of it for text on the dark page.
+        let (accent,bright)=(extras::accent(),extras::label());
         let status=STATUS.lock().unwrap().clone();
         self.block(0,0,1026,656,0,BG);
         self.block(0,0,185,656,0,SIDE);
         self.block(184,0,1,656,0,LINE);
         DrawIconEx(self.dc,self.p(20),self.p(26),s.icon,self.p(28),self.p(28),0,0,DI_NORMAL);
         self.line("StretchPilot",55,23,125,32,4,WHITE);
-        self.pill(LABEL,21,62,58,23,GOLD);
+        self.pill(LABEL,21,62,58,23,bright);
         self.line("for Windows",88,62,90,23,3,MUTED);
         self.line("Single display",23,451,150,22,0,MUTED);
         let state=if s.active{"SERVICE ACTIVE"}else if s.pending{"RECOVERY PENDING"}else{"STANDBY"};
-        self.line(state,23,475,158,22,5,GOLD);
+        self.line(state,23,475,158,22,5,bright);
         self.line(TITLES[s.page],214,20,765,45,2,WHITE);
         match s.page{
             0=>{
@@ -166,8 +183,8 @@ impl Canvas{
                 let (y,d)=(self.p(79),self.p(24));
                 for (number,step) in [("1","Close VALORANT"),("2","Check your profile"),("3","Press Play when ready")]{
                     let circle=RECT{left:x,top:y,right:x+d,bottom:y+d};
-                    self.box_px(circle,12,GOLD,GOLD);
-                    self.write(number,circle,5,BG,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
+                    self.box_px(circle,12,accent,accent);
+                    self.write(number,circle,5,extras::ink(),DT_SINGLELINE|DT_VCENTER|DT_CENTER);
                     x+=d+self.p(9);
                     let w=self.width(step,1);
                     self.write(step,RECT{left:x,top:y,right:x+w,bottom:y+d},1,WHITE,DT_SINGLELINE|DT_VCENTER);
@@ -176,35 +193,36 @@ impl Canvas{
                 self.line("Display status",215,126,255,28,1,WHITE);
                 self.line("Game resolution",513,126,460,28,1,WHITE);
                 self.block(215,166,274,92,9,CARD);
-                self.line("Desktop profile",231,177,240,24,0,MUTED);
-                self.size(crate::BASE,[231,204,248,33]);
+                self.line("Desktop profile",231,177,135,24,0,MUTED);
+                self.size(crate::desktop(),[231,204,248,33]);
                 self.block(215,270,274,92,9,CARD);
                 self.line("In game",231,282,230,24,0,MUTED);
-                let m=PRESETS[p.preset].0;
+                let m=p.mode();
                 self.size(m,IN_GAME);
                 self.block(215,374,274,120,9,CARD);
                 self.line("Latest event",231,385,230,24,0,MUTED);
                 let [x,y,w,h]=STATUS_AREAS[0];
                 self.para(&status,x,y,w,h,WHITE);
-                let (note,color)=if !s.offered{("Windows does not offer this at 165 Hz. Choose another one.",WARNING)}
+                let (note,color)=if p.disable_stretch{("Laptop stretch is off. Turn it on in Settings.",WARNING)}
+                    else if !s.offered{("Not available at your desktop size and refresh rate.",WARNING)}
                     else if too_narrow(m){(TOO_NARROW,WARNING)}
-                    else if m==crate::BASE{("The screen's own resolution, without stretch.",MUTED)}
-                    else{("Available on this screen at 165 Hz.",MUTED)};
+                    else if native(m){("This is your desktop resolution. Nothing is stretched.",MUTED)}
+                    else{("Available at your desktop refresh rate.",MUTED)};
                 self.para(note,NOTE[0],NOTE[1],NOTE[2],NOTE[3],color);
-                self.line("Game brightness",514,310,258,27,1,WHITE);
-                self.line(&format!("{}%",p.brightness),PERCENT[0],PERCENT[1],PERCENT[2],PERCENT[3],1,GOLD);
-                self.para("Stretch temporarily disables the built-in monitor entry. The screen may blink. Your original brightness returns after you exit VALORANT.",514,397,455,70,MUTED);
+                let light=if p.keep_brightness{"Off".into()}else{format!("{}%",p.brightness)};
+                self.line(&light,PERCENT[0],PERCENT[1],PERCENT[2],PERCENT[3],1,bright);
+                self.para("Stretch temporarily disables the built-in monitor entry. The screen may blink. If you set brightness here, the original level returns after play.",514,397,455,70,MUTED);
             }
             1=>{
                 for (i,(title,description)) in [
-                    ("01    Check the desktop","Close VALORANT. Keep Riot Client open and use only the built-in 2560 × 1600 display at 165 Hz."),
-                    ("02    Choose your resolution","Choose a ratio or open the resolution list. Try 2320 × 1600 first. Check the profile before saving."),
+                    ("01    Check the desktop","Close VALORANT. Keep Riot Client open and use only the built-in display at its normal resolution and refresh rate."),
+                    ("02    Choose your resolution","Choose a ratio or open the resolution list. Use + Mode to enter another size. Check the profile before saving."),
                     ("03    Preview for 10 seconds","Adjust brightness and preview the change. The brightness slider can be unavailable until the display returns."),
                     ("04    Start before pressing Play","Wait for Ready, then launch VALORANT. Hide in tray to keep detection running. Click the tray icon to return."),
                     ("05    Exit or recover","Exit VALORANT to restore your desktop. Press Ctrl + Alt + F10 to stop. If recovery is pending, open Recovery.")
                 ].iter().enumerate(){
                     let y=85+i as i32*89;
-                    self.line(title,215,y,760,26,1,GOLD);
+                    self.line(title,215,y,760,26,1,bright);
                     self.para(description,215,y+31,752,49,MUTED);
                 }
             }
@@ -213,18 +231,25 @@ impl Canvas{
                 self.block(215,98,758,188,10,CARD);
                 self.line(if s.active{"Detection active"}else if s.pending{"Saved display session found"}else{"No recovery pending"},239,117,670,32,4,WHITE);
                 self.para("During a live session, use Stop and restore or Ctrl + Alt + F10. Close VALORANT before manual recovery.",239,162,675,62,MUTED);
-                self.para("If the screen stays black, restart Windows, then return here. If the saved session cannot be used, StretchPilot checks the display and helps you finish.",216,324,708,70,MUTED);
+                self.para("If the screen stays black, restart Windows, then return here.",216,299,728,38,MUTED);
+                self.line("Custom resolution     ·     Width × height",215,342,735,35,1,bright);
+                self.outline(self.rect(215,389,174,40),7,LINE);
+                self.para("Use mode selects a Windows resolution. Adding a mode on AMD changes the driver list for all users and saves an undo backup. Restart Windows after adding or undoing a mode.",215,453,754,85,MUTED);
             }
             4=>{
                 self.line("Choose what happens when StretchPilot opens.",215,76,745,26,0,MUTED);
-                self.para("Applying settings also saves your display profile. Windows may ask for administrator approval at sign-in. Disable sign-in before moving this portable copy.",216,409,725,65,MUTED);
+                self.outline(self.rect(408,337,132,42),7,LINE);
+                self.para(if super::installed(){"Applying settings also saves your display profile. At sign-in, Task Scheduler opens StretchPilot as administrator without asking."}
+                    else{"Applying settings also saves your display profile. Windows asks for administrator approval at each sign-in. Turn off sign-in before you move this portable copy."},216,409,725,65,MUTED);
             }
             _=>{
                 self.block(215,98,758,286,10,CARD);
-                self.line(&format!("StretchPilot {VERSION}"),239,119,645,36,4,GOLD);
+                self.line(&format!("StretchPilot {VERSION}"),239,119,645,36,4,bright);
                 self.line("Native Windows utility for VALORANT by Abid Qayyum",239,168,680,28,1,WHITE);
-                self.para("This portable beta checks stable release versions on GitHub. Updates are installed manually.",239,211,672,54,MUTED);
-                self.para(&UPDATE.lock().unwrap().clone(),239,326,692,50,GOLD);
+                self.para("Check for stable releases on GitHub. Installed copies can verify and run an update. For portable copies, open Releases.",239,211,672,54,MUTED);
+                let mut update=UPDATE.lock().unwrap().clone();
+                if s.active && AVAILABLE.lock().unwrap().is_some(){update+=". Press Stop and restore before you install it.";}
+                self.para(&update,239,326,692,50,bright);
                 self.line("Apache License 2.0",215,415,500,28,0,MUTED);
             }
         }
@@ -236,6 +261,7 @@ impl Canvas{
     }
     unsafe fn button(&self,item:&DRAWITEMSTRUCT){
         let id=item.CtlID;
+        let (accent,ink)=(extras::accent(),extras::ink());
         let disabled=item.itemState&4!=0;
         let down=item.itemState&1!=0;
         let nav=(10..16).contains(&id);
@@ -244,25 +270,25 @@ impl Canvas{
         let len=GetWindowTextW(item.hwndItem,text.as_mut_ptr(),256);
         let label=String::from_utf16_lossy(&text[..len as usize]);
         let active=nav && id==10+self.s.page as u32 ||
-            (24..=27).contains(&id) && BUTTONS[id as usize-24]==PRESETS[self.s.prefs.preset].1;
+            (24..=27).contains(&id) && self.s.prefs.custom.is_none() && BUTTONS[id as usize-24]==PRESETS[self.s.prefs.preset].1;
         let primary=matches!(id,33|34|50);
         let base=base(id);
         let focus=item.itemState&16!=0 && KEYS.load(std::sync::atomic::Ordering::Relaxed);
         self.box_px(r,0,base,base);
         // Nothing to recover is the normal case, so this one has to stay easy to find.
         let waiting=disabled && id==34;
-        let fill=if waiting{0x303030}else if disabled{0x1d1d1d}else if down && !nav{0x404040}else if primary{GOLD}else if active{0x292929}
+        let fill=if waiting{0x303030}else if disabled{0x1d1d1d}else if down && !nav{0x404040}else if primary{accent}else if active{0x292929}
             else if nav || matches!(id,21|74|75){base}else if id==20{0x121212}else{0x232323};
-        let fg=if waiting{0xb0b0b0}else if disabled{0x888888}else if primary{BG}else if active{GOLD}else if nav || id==74{0xc6c6c6}else{WHITE};
-        self.box_px(r,7,fill,if id==20 || waiting{0x505050}else if active && !nav{GOLD}else{fill});
+        let fg=if waiting{0xb0b0b0}else if disabled{0x888888}else if primary{ink}else if active{extras::label()}else if nav || id==74{0xc6c6c6}else{WHITE};
+        self.box_px(r,7,fill,if id==20 || waiting{0x505050}else if active && !nav{accent}else{fill});
         if id==21{
             let track=(r.bottom/2)-self.p(2);
             let pad=self.p(9);
             let knob=pad+(r.right-2*pad)*(self.s.prefs.brightness as i32-10)/90;
-            let color=if disabled{0x666666}else{GOLD};
+            let color=if disabled{0x666666}else{accent};
             self.box_px(RECT{left:pad,right:r.right-pad,top:track,bottom:track+self.p(4)},2,0x404040,0x404040);
             if knob>pad{self.box_px(RECT{left:pad,right:knob,top:track,bottom:track+self.p(4)},2,color,color);}
-            if focus{self.box_px(RECT{left:knob-self.p(11),right:knob+self.p(11),top:track-self.p(9),bottom:track+self.p(13)},11,0x1b5f7a,0x1b5f7a);}
+            if focus{self.box_px(RECT{left:knob-self.p(11),right:knob+self.p(11),top:track-self.p(9),bottom:track+self.p(13)},11,halo(accent),halo(accent));}
             self.box_px(RECT{left:knob-self.p(7),right:knob+self.p(7),top:track-self.p(5),bottom:track+self.p(9)},7,color,color);
         }else{
             if id==75{
@@ -270,22 +296,22 @@ impl Canvas{
                 self.github(r.left+self.p(9),r.top+(r.bottom-r.top-size)/2,size,WHITE,fill);
                 r.left+=self.p(21);
             }
-            let left=nav || matches!(id,20|75) || (41..=44).contains(&id);
+            let toggle=id==51 || SWITCHES.contains(&id);
+            let left=nav || matches!(id,20|75) || toggle;
             if left{r.left+=self.p(14);}
             if id==20{
                 r.right-=self.p(14);
-                self.write("165 Hz      ▾",r,0,fg,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
+                self.write(&format!("{} Hz      ▾",crate::desktop()[2]),r,0,fg,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
                 r.right-=self.p(25);
             }
-            if (41..=44).contains(&id){
-                let p=self.s.prefs;
-                let on=[p.login,p.detect,p.hidden,p.updates][(id-41) as usize];
+            if toggle{
+                let on=switched(id,self.s.prefs);
                 let x=r.right-self.p(62);
                 let y=r.bottom/2-self.p(11);
-                let color=if on{GOLD}else{0x494949};
+                let color=if on{accent}else{0x494949};
                 self.box_px(RECT{left:x,top:y,right:x+self.p(42),bottom:y+self.p(22)},11,color,color);
                 let k=x+self.p(if on{23}else{3});
-                self.box_px(RECT{left:k,top:y+self.p(3),right:k+self.p(16),bottom:y+self.p(19)},8,BG,BG);
+                self.box_px(RECT{left:k,top:y+self.p(3),right:k+self.p(16),bottom:y+self.p(19)},8,if on{ink}else{BG},if on{ink}else{BG});
                 r.right=x-self.p(8);
             }
             self.write(&label,r,if primary || nav || id==20{1}else{0},fg,DT_SINGLELINE|DT_VCENTER|if left{DT_LEFT}else{DT_CENTER});
@@ -294,7 +320,7 @@ impl Canvas{
             let mut r=item.rcItem;
             let inset=if primary{self.p(3)}else{0};
             InflateRect(&mut r,-inset,-inset);
-            self.outline(r,if primary{5}else{7},if primary{BG}else{OUTLINE});
+            self.outline(r,if primary{5}else{7},if primary{ink}else{OUTLINE});
         }
     }
 }
@@ -348,23 +374,24 @@ pub struct Row{
     // The position in PRESETS. Headings have none.
     pub choice:Option<usize>,
 }
-pub fn rows(current:usize,offered:&[Mode])->Vec<Row>{
+pub fn rows(current:Settings,offered:&[Mode])->Vec<Row>{
     let mut rows=vec![];
     let mut add=|title:String,note:&'static str,warn:bool,empty:bool,choice:Option<usize>|{
         let spoken=wide(&format!("{title} {note}"));
         rows.push(Row{signature:0xaa0df00d,len:spoken.len() as u32-1,text:spoken.as_ptr(),spoken,title,note,warn,first:rows.is_empty(),empty,choice});
     };
     for ratio in RATIOS{
-        let mut found=choices(ratio,offered);
-        // Keep showing the saved choice, even if Windows no longer offers it.
-        if PRESETS[current].1==ratio && !found.contains(&current){found.push(current);}
+        let found=choices(ratio,offered);
         let narrow=PRESETS.iter().any(|p|p.1==ratio && too_narrow(p.0));
-        add(ratio.into(),match ratio{"1.45 : 1"=>"Most stretch VALORANT allows","16 : 10"=>"No stretch",_ if narrow=>"Black bars likely",_=>""},narrow,false,None);
+        add(ratio.into(),match ratio{"1.45 : 1"=>"Most stretch VALORANT allows",_ if narrow=>"Black bars likely",_=>""},narrow,false,None);
+        if current.custom.is_none() && PRESETS[current.preset].1==ratio && !found.contains(&current.preset){
+            let m=current.mode();
+            add(format!("{} × {}",m[0],m[1]),"Not available",true,true,None);
+        }
         if found.is_empty(){add("None offered by Windows on this screen".into(),"",false,true,None);}
         for i in found{
             let m=PRESETS[i].0;
-            let (note,warn)=if !offered.contains(&m){("Not available",true)}else if m==crate::BASE{("Native",false)}else{("",false)};
-            add(format!("{} × {}",m[0],m[1]),note,warn,false,Some(i));
+            add(format!("{} × {}",m[0],m[1]),if native(m){"Your desktop"}else{""},false,false,Some(i));
         }
     }
     rows
@@ -386,6 +413,9 @@ mod tests{
         assert_eq!(with(|p|p.preset=3),(vec![20,24,25,26,27],vec![IN_GAME,NOTE]));
         assert_eq!(with(|p|p.login=!p.login).0,[41]);
         assert_eq!(with(|p|p.updates=!p.updates).0,[44]);
+        assert_eq!(with(|p|p.keep_brightness=true),(vec![28],vec![PERCENT]));
+        assert_eq!(with(|p|{p.disable_stretch=true;p.detect=true}),(vec![42,45],vec![NOTE]));
+        assert_eq!(with(|p|p.taskbar=true).0,[48]);
     }
     // The dotted rectangle of Windows was visible to mouse users on every control.
     #[test] fn a_control_used_with_the_mouse_looks_like_any_other(){unsafe{
@@ -420,7 +450,7 @@ mod tests{
     }}
     #[test] fn the_menu_lists_every_ratio_and_marks_problems(){
         let offered=[PRESETS[0].0,PRESETS[2].0,PRESETS[6].0,PRESETS[10].0,crate::BASE];
-        let text=|current|rows(current,&offered).into_iter().map(|r|{
+        let text=|preset|rows(Settings{preset,..Settings::default()},&offered).into_iter().map(|r|{
             assert_eq!(r.len as usize,r.spoken.len()-1);
             assert!(r.text==r.spoken.as_ptr());
             format!("{}{}{}|{}",if r.choice.is_some(){"  "}else{""},r.title,if r.warn{" !"}else{""},r.note)
@@ -428,8 +458,8 @@ mod tests{
         let none="None offered by Windows on this screen|";
         assert_eq!(text(0),["5 : 4 !|Black bars likely",none,"4 : 3 !|Black bars likely","  2048 × 1536|","  1024 × 768|",
             "1.45 : 1|Most stretch VALORANT allows","  2320 × 1600|","  1740 × 1200|","3 : 2|",none,
-            "16 : 10|No stretch","  2560 × 1600|Native","16 : 9|",none]);
-        assert!(text(1).contains(&"  2400 × 1600 !|Not available".into()));
+            "16 : 10|","  2560 × 1600|Your desktop","16 : 9|",none]);
+        assert!(text(1).contains(&"2400 × 1600 !|Not available".into()));
     }
     #[test] fn the_github_mark_is_one_closed_shape(){
         assert_eq!((GITHUB.len()%3,GITHUB[0]),(1,GITHUB[GITHUB.len()-1]));

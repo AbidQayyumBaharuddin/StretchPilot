@@ -1,11 +1,12 @@
 // Shared verbatim by the Windows app and the in-memory simulation tests.
-struct Display {path:win::Path,id:String,brightness:Option<u8>}
+struct Display {path:win::Path,id:String,brightness:Option<u8>,saved:Mode,stretch:Option<Mode>}
 #[derive(Clone,Copy,Debug,PartialEq)]
 enum Panel{Disabled,Changed,Blocked}
 // The refresh rate may differ. Tools such as G-Helper lower it on battery, and the
 // picture is still stretched. Applying and restoring check the exact mode.
 fn showing_target(mode:Mode)->bool{mode[..2]==target()[..2] && mode[3]==target()[3]}
-fn leftover(mode:Mode)->bool{showing_target(mode) && mode[..2]!=BASE[..2]}
+fn leftover(mode:Mode)->bool{showing_target(mode) && mode[..2]!=desktop()[..2]}
+fn normal(mode:Mode)->bool{mode[..2]==desktop()[..2] && mode[3]==desktop()[3]}
 impl Display {
     fn verify(&self)->Result<()>{
         let now=win::route()?;
@@ -15,18 +16,21 @@ impl Display {
     fn healthy()->Result<Self>{
         let path=win::route()?;
         let id=path.panel()?;
-        let display=Self{path,id,brightness:None};
+        let display=Self{path,id,brightness:None,saved:win::saved()?,stretch:Some(target())};
         display.verify()?;
-        let desktop=win::current()?;
-        guard(desktop==BASE,&format!("Set Windows to {} x {} at {} Hz first. It is now {} x {} at {} Hz. No changes made",
-            BASE[0],BASE[1],BASE[2],desktop[0],desktop[1],desktop[2]))?;
+        let (now,usual)=(win::current()?,desktop());
+        guard(now==usual,&format!("Set Windows to {} x {} at {} Hz first. It is now {} x {} at {} Hz",
+            usual[0],usual[1],usual[2],now[0],now[1],now[2]))?;
         Ok(display)
     }
     fn preflight()->Result<Self>{
         let start=Instant::now();
         let display=Self::healthy()?;
         let panel=start.elapsed();
-        win::change(BASE,true)?;
+        guard(crate::valid_mode(target()) && target()[0]<=desktop()[0] && target()[1]<=desktop()[1],"Choose a mode supported by this laptop")?;
+        guard(crate::valid_mode(display.saved) && !leftover(display.saved),
+            "Windows has the game resolution saved as your desktop. Choose your desktop resolution in Windows display settings again")?;
+        win::change(desktop(),true)?;
         win::change(target(),true)?;
         log(format!("Panel check {panel:?} | mode checks {:?} | preflight total {:?}",start.elapsed()-panel,start.elapsed()));
         Ok(display)
@@ -42,72 +46,80 @@ impl Display {
     fn apply(&self,watch:bool)->Result<()>{
         check_stop()?;
         self.verify()?;
-        guard(win::current()?==BASE && win::game()?.0==watch,"Desktop or game changed")?;
+        guard(win::current()?==desktop() && win::game()?.0==watch,"Desktop or game changed")?;
         let t=Instant::now();
-        service::set(&self.id,level())?;
-        log(format!("Brightness verified {}% in {:?}",level(),t.elapsed()));
+        if self.brightness.is_some(){
+            service::set(&self.id,level())?;
+            log(format!("Brightness verified {}% in {:?}",level(),t.elapsed()));
+        }
         check_stop()?;
         self.verify()?;
-        guard(win::current()?==BASE && win::game()?.0==watch,"Game or display changed during brightness adjustment")?;
+        guard(win::current()?==desktop() && win::game()?.0==watch,"Game or display changed during brightness adjustment")?;
         let t=Instant::now();
         win::toggle(&self.id,false)?;
         wait_for(||self.disabled(),2200,true)?;
         log(format!("Panel transition {:?}",t.elapsed()));
         guard(win::game()?.0==watch && self.disabled(),"Route or game changed")?;
         check_stop()?;
-        // Otherwise switching away from the game would not show the normal desktop.
-        // The stretch itself does not depend on it, so a failure can wait for restoring.
-        if win::saved().is_ok_and(|mode|mode!=BASE){
-            log(match Self::keep_desktop(){
-                Ok(())=>"Windows had another mode saved as your desktop. Corrected.".into(),
-                Err(e)=>format!("Windows has another mode saved as your desktop. Not corrected yet: {e}"),
-            });
-        }
+        guard(win::saved()?==self.saved,"Saved desktop changed during preparation")?;
         let t=Instant::now();
         win::change(target(),false)?;
         wait_for(||self.disabled() && win::current()==Ok(target()),2000,true)?;
-        log(format!("Target verified {}x{} @ 165 Hz in {:?}",target()[0],target()[1],t.elapsed()));
+        log(format!("Target verified {}x{} @ {} Hz in {:?}",target()[0],target()[1],target()[2],t.elapsed()));
         Ok(())
+    }
+    // The stretch of this session, at any refresh rate. Another mode is not ours to correct.
+    fn ours(&self,mode:Mode)->bool{
+        self.stretch.is_some_and(|stretch|mode[..2]==stretch[..2] && mode[3]==stretch[3] && mode[..2]!=desktop()[..2])
     }
     // Windows returns to its saved mode whenever a full-screen game lets go of the
     // screen. A tool that changes the refresh rate during a game also saves the
     // stretched resolution there, and the desktop would stay stretched afterwards.
     // This also applies the desktop mode, so never call it while the stretch is in use.
-    fn keep_desktop()->Result<()>{
-        if win::saved()?==BASE{return Ok(())}
-        win::keep(BASE)?;
-        guard(win::saved()?==BASE,"Windows did not save the desktop mode")
-    }
-    // Only for a closed game. A running one may still be using its own mode.
-    fn settle(&self)->Result<()>{
-        if leftover(win::saved()?) || leftover(win::current()?){
-            log("Windows went back to the stretched mode after the game closed. Restoring the desktop again.");
-            retry(||{
-                self.verify()?;
-                let kept=Self::keep_desktop();
-                if leftover(win::current()?){win::change(BASE,false)?}
-                wait_for(||self.verify().is_ok() && !win::current().is_ok_and(leftover),2000,false)?;
-                kept
-            }).map_err(|e|format!("Windows still has the stretched mode as your desktop. Set it to {} x {} at {} Hz. {e}",BASE[0],BASE[1],BASE[2]))?;
-        }
+    fn keep_desktop(&self)->Result<()>{
+        let now=win::saved()?;
+        if !self.ours(now) || now==self.saved{return Ok(())}
         self.verify()?;
-        guard(win::current()?==BASE,"Desktop mode changed after restoration. Check display settings before restarting.")
+        win::keep(self.saved,&self.path,&self.id,now)?;
+        self.verify()?;
+        guard(win::saved()?==self.saved,"Windows did not save the desktop mode")
+    }
+    // After the game has closed. The refresh rate may have changed since the desktop was
+    // restored, for example on battery. That is for the next launch to judge.
+    fn settle(&self)->Result<()>{
+        retry(||{
+            self.verify()?;
+            let kept=self.keep_desktop();
+            self.verify()?;
+            if self.ours(win::current()?){win::change(desktop(),false)?}
+            wait_for(||self.verify().is_ok() && win::current().is_ok_and(|m|!self.ours(m)),2000,false)?;
+            kept?;
+            guard(normal(win::current()?),"Desktop mode changed after restoration. Check display settings before restarting")
+        })
     }
     fn restore(&self)->Result<()>{
         if win::problem(&self.id)?==22 {win::toggle(&self.id,true)?}
         wait_for(||self.verify().is_ok(),4000,false)?;
         // Reported at the end, so a failure does not hold back the rest.
-        let kept=Self::keep_desktop();
-        if win::current()?!=BASE {win::change(BASE,false)?}
-        wait_for(||self.verify().is_ok() && win::current()==Ok(BASE),2000,false)?;
+        let kept=self.keep_desktop();
+        wait_for(||self.verify().is_ok(),4000,false)?;
+        if win::current()?!=desktop() {win::change(desktop(),false)?}
+        wait_for(||self.verify().is_ok() && win::current()==Ok(desktop()),2000,false)?;
         if let Some(level)=self.brightness{
             let t=Instant::now();
             service::set(&self.id,level)?;
             log(format!("Brightness restored and verified {level}% in {:?}",t.elapsed()));
         }
         self.verify()?;
-        guard(win::current()?==BASE,"Desktop changed during recovery")?;
+        guard(win::current()?==desktop(),"Desktop changed during recovery")?;
         kept?;
+        Ok(())
+    }
+    // A game that is still open may use a mode of its own. Windows leaves that for the
+    // saved one when it closes, so the saved one has to be right in every case.
+    fn clear(&self,playing:bool)->Result<()>{
+        self.verify()?;
+        guard((playing || normal(win::current()?)) && !self.ours(win::saved()?),"Desktop changed before recovery completed")?;
         fs::remove_file(journal()).map_err(|e|format!("Desktop restored but journal retained: {e}"))?;
         Ok(())
     }
@@ -134,12 +146,18 @@ fn retry(mut attempt:impl FnMut()->Result<()>)->Result<()>{
 struct Recovery<'a>(&'a Display,bool);
 impl Recovery<'_>{
     fn finish(&mut self)->Result<()>{
+        self.restore(false)
+    }
+    fn restore(&mut self,defer:bool)->Result<()>{
         let t=Instant::now();
-        let result=retry(||self.0.restore());
+        let result=retry(||{
+            self.0.restore()?;
+            if defer{Ok(())}else{self.0.clear(false)}
+        });
         self.1=false;
         result.map_err(|last|format!("RECOVERY PENDING: {last}. Restart Windows, then open Recovery."))?;
         win::ACTIVE.store(false,Ordering::SeqCst);
-        log(format!("Restored 2560x1600 @ 165 Hz, panel healthy in {:?}",t.elapsed()));
+        log(format!("Restored {}x{} @ {} Hz, panel healthy in {:?}",desktop()[0],desktop()[1],desktop()[2],t.elapsed()));
         Ok(())
     }
 }
@@ -159,13 +177,12 @@ fn execute(watch:bool)->Result<()>{
     }
     static LISTENER:std::sync::Mutex<Option<service::Listener>>=std::sync::Mutex::new(None);
     let mut slot=LISTENER.lock().map_err(|_|"Restart StretchPilot")?;
-    drop_dead(&mut slot);
-    if slot.is_none(){*slot=Some(service::Listener::start()?);}
     let (mut lost,mut failed)=(0u32,0);
     loop{
         check_stop()?;
-        // A subscription can fail during monitoring, outside Listener::wait.
-        // Discarding stale events is safe. wait() checks running games first.
+        // A subscription can fail during monitoring, outside Listener::wait, and the first
+        // one can come too early at sign-in. Discarding stale events is safe, because
+        // wait() checks running games first.
         drop_dead(&mut slot);
         let since=Instant::now();
         let waited=match slot.as_ref(){
@@ -213,43 +230,69 @@ fn after_restore(watch:bool,restored:Result<()>,result:Result<monitor::End>,wait
         Err(e)=>Err(e),
     }
 }
-fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
-    let watch=listener.is_some();
-    let start=Instant::now();
+// Checks the display, records how to restore it and arms the guard. Changes nothing yet.
+fn prepare()->Result<(Display,recovery::Watchdog)>{
     let mut display=Display::preflight()?;
-    let t=Instant::now();
-    let original=service::brightness(&display.id)?;
-    display.brightness=Some(original);
-    log(format!("Original brightness {original}% captured in {:?}",t.elapsed()));
+    if level()!=0{
+        let t=Instant::now();
+        let original=service::brightness(&display.id)?;
+        display.brightness=Some(original);
+        log(format!("Original brightness {original}% captured in {:?}",t.elapsed()));
+    }
     check_stop()?;
     let t=Instant::now();
-    recovery::Snapshot::new(display.id.clone(),original).save()?;
-    let mut recovery=Recovery(&display,true);
+    recovery::Snapshot::capture(display.id.clone(),display.brightness,display.saved).save()?;
     win::ACTIVE.store(true,Ordering::SeqCst);
     log(format!("Recovery journal {:?}",t.elapsed()));
     let t=Instant::now();
-    let watchdog=match recovery::Watchdog::start(){
-        Ok(guard)=>guard,
-        Err(error)=>{
-            // Drop is a last resort and cannot report a retained journal.
-            recovery.finish()?;
-            return Err(error)
+    match recovery::Watchdog::start(){
+        Ok(watchdog)=>{
+            log(format!("Recovery guard armed in {:?}",t.elapsed()));
+            Ok((display,watchdog))
         }
+        // Drop is a last resort and cannot report a retained journal.
+        Err(error)=>Recovery(&display,true).finish().and(Err(error)),
+    }
+}
+// This launch cannot be served and the display is untouched, for example on battery with
+// another refresh rate. Leave the game alone and be ready again after it has closed.
+fn skip(reason:&str,listener:&service::Listener)->Result<()>{
+    // Detection keeps the desktop it was started with, and either one can be the usual one.
+    let rate=win::current().is_ok_and(|now|normal(now) && now!=desktop());
+    log(format!("{SKIPPED}{}.{}",reason.trim_end_matches('.'),
+        if rate{" To play at this refresh rate, stop and start detection."}else{""}));
+    monitor::wait_for_exit(listener)
+}
+fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
+    let watch=listener.is_some();
+    let start=Instant::now();
+    let (display,watchdog)=match (prepare(),listener){
+        (Ok(ready),_)=>ready,
+        // A record that is there by now belongs to a recovery, and that comes first.
+        (Err(e),Some(events)) if e!="Stop requested" && !journal().exists()=>return skip(&e,events).map(|_|None),
+        (Err(e),_)=>return Err(e),
     };
-    log(format!("Recovery guard armed in {:?}",t.elapsed()));
+    let mut recovery=Recovery(&display,true);
     let result=display.apply(watch).and_then(|_|{
         log(format!("Preparation total {:?}",start.elapsed()));
         monitor::run(&display,listener)
     });
     log("Restoring original display...");
-    let restored=recovery.finish();
-    watchdog.done();
-    after_restore(watch,restored,result,||{
+    // Keep both the journal and the helper until the game has released its mode.
+    let defer=matches!(result,Ok(monitor::End::Mismatch)) ||
+        (watch && result.as_ref().is_err_and(|e|e!="Stop requested"));
+    let restored=recovery.restore(defer);
+    let outcome=after_restore(watch,restored,result,||{
+        log("Desktop restored. Waiting for VALORANT to exit.");
         let waited=monitor::wait_for_exit(listener.ok_or("Unexpected preview mismatch")?);
-        if waited.is_err() && win::saved().is_ok_and(leftover){let _=Display::keep_desktop();}
+        // Stopped, or the processes cannot be listed. Never write while the game may be open.
+        let playing=if waited.is_ok(){Ok(false)}else{win::game().map(|g|g.0)};
+        if playing==Ok(false){display.settle()}else{display.verify()}
+            .and_then(|_|retry(||display.clear(playing==Ok(true))))
+            .map_err(|e|format!("RECOVERY PENDING: {e}"))?;
         waited?;
-        // The game may have changed mode again after restoration. Only undo our own.
-        display.settle()?;
         check_stop()
-    })
+    });
+    watchdog.done();
+    outcome
 }

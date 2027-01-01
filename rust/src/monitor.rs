@@ -184,9 +184,8 @@ fn finished(preview:bool,game:bool,elapsed:Duration,missing:&mut Option<Duration
 }
 
 // The launch listener would immediately accept the still-running game.
-// After verified restoration, observe exit only. Never force a mode again.
+// Observe its exit only. Never force a mode again.
 pub fn wait_for_exit(listener:&service::Listener)->Result<()>{
-    log("Desktop restored. Waiting for VALORANT to exit.");
     let start=Instant::now();
     let mut processes=Processes::default();
     observe_exit(check_stop,||{
@@ -206,6 +205,15 @@ fn observe_exit(mut stop:impl FnMut()->Result<()>,
     }
 }
 
+// Losing the subscription is no reason to end the stretch during a match. Handles and
+// snapshots still show the exit, and the next launch gets a new subscription.
+fn launched(news:Result<bool>,lost:&mut bool)->bool{
+    news.unwrap_or_else(|e|{
+        if !std::mem::replace(lost,true){log(format!("{e}. The stretch stays on."));}
+        false
+    })
+}
+
 pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
     let start=Instant::now();
     let mut usage=service::Usage::start();
@@ -214,6 +222,7 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
     let events=Notifications::new();
     let mut processes=Processes::default();
     let mut first=true;
+    let mut lost=false;
     let mut missing=None;
     let mut watch=Watch::default();
     let mut last_check=None;
@@ -227,7 +236,7 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
         profile.focus.add(t);
         let focus_changed=focus_event || last_fg!=fg;
         last_fg=fg;
-        let new_launch=match listener{Some(l)=>l.changed()?,None=>true};
+        let new_launch=listener.is_none_or(|l|launched(l.changed(),&mut lost));
         let t=Instant::now();
         let refreshed=processes.refresh(new_launch || (focus_changed && !processes.ids.contains(&fg)))?;
         if refreshed{profile.scans.add(t);}
@@ -334,6 +343,11 @@ mod tests{
             (4250,true,false),(5000,false,false),(8999,false,false),(9000,false,true)]{
             assert_eq!(finished(false,game,Duration::from_millis(ms),&mut missing),done);
         }
+    }
+    #[test] fn a_lost_subscription_does_not_end_the_stretch(){
+        let mut lost=false;
+        assert!(launched(Ok(true),&mut lost) && !launched(Ok(false),&mut lost) && !lost);
+        for _ in 0..3{assert!(!launched(Err("Launch subscription disconnected".into()),&mut lost) && lost);}
     }
     #[test] fn exit_is_quicker_once_the_game_has_started(){
         for (left,ended) in [(0,4000),(29_999,33_999),(30_000,31_000),(3_600_000,3_601_000)]{

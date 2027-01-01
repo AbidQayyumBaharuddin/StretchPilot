@@ -19,24 +19,55 @@ pub const RATIOS:[&str;6]=["5 : 4","4 : 3","1.45 : 1","3 : 2","16 : 10","16 : 9"
 // VALORANT stretches up to 1.45 : 1. Narrower pictures get black bars.
 pub fn too_narrow(mode:Mode)->bool{mode[0]*100<mode[1]*145}
 pub const TOO_NARROW:&str="More stretch than VALORANT allows (1.45 : 1). Expect black bars.";
+pub fn at_desktop([w,h]:[u32;2])->Mode{[w,h,desktop()[2],desktop()[3]]}
+pub fn preset(i:usize)->Mode{
+    let [w,h,..]=PRESETS[i].0;
+    at_desktop([w,h])
+}
+pub fn fits([w,h,..]:Mode)->bool{
+    let [dw,dh,..]=desktop();
+    valid_mode(at_desktop([w,h])) && w<=dw && h<=dh
+}
+pub fn native(mode:Mode)->bool{mode[..2]==desktop()[..2]}
+pub fn dimensions(text:&str)->Option<[u32;2]>{
+    let (w,h)=text.trim().split_once(['x','X','×'])?;
+    let number=|s:&str,min|{
+        let s=s.trim();
+        if s.len()>4 || !s.bytes().all(|b|b.is_ascii_digit()) || s.starts_with('0'){return None}
+        s.parse::<u32>().ok().filter(|v|(min..=8192).contains(v))
+    };
+    Some([number(w,640)?,number(h,480)?])
+}
 // Positions in PRESETS that Windows offers, largest first.
 pub fn choices(ratio:&str,offered:&[Mode])->Vec<usize>{
-    let mut found:Vec<usize>=(0..PRESETS.len()).filter(|&i|PRESETS[i].1==ratio && offered.contains(&PRESETS[i].0)).collect();
+    let mut found:Vec<usize>=(0..PRESETS.len()).filter(|&i|PRESETS[i].1==ratio && offered.contains(&preset(i)) && fits(preset(i))).collect();
     found.sort_by_key(|&i|std::cmp::Reverse(PRESETS[i].0[0]*PRESETS[i].0[1]));
     found
 }
-// The best one for a ratio button. Without any, the first, which the page marks as unavailable.
-pub fn best(ratio:&str,offered:&[Mode])->usize{
-    choices(ratio,offered).first().copied().or_else(||PRESETS.iter().position(|p|p.1==ratio)).unwrap_or(0)
-}
+// For the ratio buttons. The size of the desktop stretches nothing, so only the list has it.
+pub fn best(ratio:&str,offered:&[Mode])->Option<usize>{choices(ratio,offered).into_iter().find(|&i|!native(preset(i)))}
 // Far above the size of a real settings file.
 const LIMIT:usize=8192;
 #[derive(Clone,Copy,Debug,PartialEq,serde::Serialize,serde::Deserialize)]
 pub struct Settings{
     pub preset:usize,pub brightness:u8,pub detect:bool,pub hidden:bool,pub login:bool,pub updates:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub custom:Option<[u32;2]>,
+    #[serde(default,skip_serializing_if="is_false")]
+    pub keep_brightness:bool,
+    #[serde(default,skip_serializing_if="is_false")]
+    pub disable_stretch:bool,
+    #[serde(default,skip_serializing_if="is_false")]
+    pub poll:bool,
+    #[serde(default,skip_serializing_if="is_false")]
+    pub taskbar:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub approval:Option<[u8;32]>,
 }
+fn is_false(b:&bool)->bool{!*b}
 impl Default for Settings{
-    fn default()->Self{Self{preset:0,brightness:100,detect:false,hidden:false,login:false,updates:false}}
+    fn default()->Self{Self{preset:0,brightness:100,detect:false,hidden:false,login:false,updates:false,
+        custom:None,keep_brightness:false,disable_stretch:false,poll:false,taskbar:false,approval:None}}
 }
 // The file steps behind load and save, so tests can interrupt or refuse them.
 trait Disk{
@@ -103,14 +134,38 @@ impl Settings{
         // Settings are an object. serde would also take the values as an array.
         if data.len()>LIMIT || data.iter().find(|b|!b" \t\r\n".contains(b))!=Some(&b'{'){return None}
         serde_json::from_slice::<Self>(data).ok()
-            .filter(|s|s.preset<PRESETS.len() && (10..=100).contains(&s.brightness))
+            .filter(|s|s.preset<PRESETS.len() && (10..=100).contains(&s.brightness) &&
+                s.custom.is_none_or(|[w,h]|(640..=8192).contains(&w) && (480..=8192).contains(&h)))
     }
-    pub fn apply(self){PROFILE.with(|p|p.set((PRESETS[self.preset].0,self.brightness)))}
+    pub fn mode(self)->Mode{self.custom.map(at_desktop).unwrap_or_else(||preset(self.preset))}
+    pub fn choose(&mut self,size:[u32;2]){
+        if let Some(i)=PRESETS.iter().position(|p|p.0[..2]==size){self.custom=None;self.preset=i}
+        else{self.custom=Some(size)}
+    }
+    pub fn apply(self){PROFILE.with(|p|p.set((self.mode(),if self.keep_brightness{0}else{self.brightness})))}
     pub fn summary(self)->String{
-        let (m,ratio)=PRESETS[self.preset];
+        let m=self.mode();
+        let ratio=if self.custom.is_some(){"custom"}else{PRESETS[self.preset].1};
+        let light=if self.keep_brightness{"without changing brightness".into()}else{format!("with {}% brightness",self.brightness)};
         let warning=if too_narrow(m){format!(" {TOO_NARROW}")}else{String::new()};
-        format!("{} × {} ({ratio}) at {} Hz with {}% brightness.{warning}",m[0],m[1],m[2],self.brightness)
+        format!("{} × {} ({ratio}) at {} Hz {light}.{warning}",m[0],m[1],m[2])
     }
+}
+// Read once only when the Rust settings file is absent. Never import
+// automatic startup, network or detection consent from another executable.
+pub fn legacy()->Option<Settings>{legacy_profile(&Files.read(&root().join("preferences.json")).ok()?)}
+fn legacy_profile(data:&[u8])->Option<Settings>{
+    if data.len()>LIMIT{return None}
+    let json:serde_json::Value=serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data)).ok()?;
+    let profiles=match json.get("profiles"){Some(list)=>list.as_array()?.as_slice(),None=>std::slice::from_ref(&json)};
+    profiles.iter().find_map(|p|{
+        if !p.get("game").map_or(Some("VALORANT"),|g|g.as_str())?.eq_ignore_ascii_case("VALORANT"){return None}
+        let brightness=p["level"].as_u64().filter(|b|(1..=100).contains(b))? as u8;
+        let mut s=Settings{brightness:brightness.max(10),keep_brightness:!p["brightness"].as_bool()? || brightness<10,
+            disable_stretch:p["laptop"]==false,..Settings::default()};
+        s.choose(dimensions(p["mode"].as_str()?)?);
+        Some(s)
+    })
 }
 // The Run key value, or None to remove it. Removal never depends on the path.
 pub(crate) fn startup_entry(enable:bool,exe:impl FnOnce()->io::Result<PathBuf>)->Result<Option<Vec<u16>>>{
@@ -161,7 +216,15 @@ fn release_message(tag:&str,current:&str)->Result<String>{
     let current=version(current).ok_or("Unrecognized app version")?;
     Ok(if latest>current{format!("New stable release {tag} available")}else{format!("Latest stable release {tag}. No newer stable build.")})
 }
-pub fn check_release()->Result<String>{
+fn stable(tag:&str,current:&str)->Result<(String,Option<String>)>{
+    let (numbers,stage,_)=version(tag).ok_or("Unrecognized release version")?;
+    let canonical=format!("v{}.{}.{}",numbers[0],numbers[1],numbers[2]);
+    guard(stage==2 && tag==canonical,"Stable release expected")?;
+    let message=release_message(tag,current)?;
+    Ok((message,(version(tag)>version(current)).then_some(canonical)))
+}
+pub fn check_release()->Result<(String,Option<String>)>{
+    guard(!win::game()?.0,"Close VALORANT before checking for updates")?;
     unsafe{
         let session=Handle::new(WinHttpOpen(wide(&format!("StretchPilot/{VERSION}")).as_ptr(),0,null(),null(),0))?;
         WinHttpSetTimeouts(session.0,5000,5000,5000,7000);
@@ -179,7 +242,8 @@ pub fn check_release()->Result<String>{
         }
         let data:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
         let tag=data["tag_name"].as_str().ok_or("GitHub release unavailable")?;
-        release_message(tag,VERSION)
+        guard(data["draft"]==false && data["prerelease"]==false,"Stable release expected")?;
+        stable(tag,VERSION)
     }
 }
 #[test]
@@ -202,6 +266,48 @@ fn release_messages(){
     assert!(release_message("nightly",VERSION).is_err());
 }
 #[test]
+fn only_newer_stable_releases_are_offered(){
+    assert_eq!(stable("v2.0.0","2.0.0-beta.5").unwrap(),("New stable release v2.0.0 available".into(),Some("v2.0.0".into())));
+    for (tag,current) in [("v1.3.0","2.0.0-beta.5"),("v2.0.0","2.0.0"),("v2.0.0","2.0.1-beta.1")]{
+        assert_eq!(stable(tag,current).unwrap().1,None,"{tag} {current}");
+    }
+    for bad in ["v2.0.0-beta.6","v2.0.0-alpha.9","2.0.0","v2.00.0","v02.0.0","latest",""]{assert!(stable(bad,"2.0.0-beta.5").is_err(),"{bad}");}
+}
+#[test]
+fn entered_sizes_are_exact(){
+    for (text,size) in [("1740x1200",[1740,1200]),(" 1740 X 1200 ",[1740,1200]),("1740 × 1200",[1740,1200]),("640x480",[640,480]),("8192x4320",[8192,4320])]{
+        assert_eq!(dimensions(text),Some(size),"{text}");
+    }
+    for bad in ["","x","1740","1740x","x1200","639x480","640x479","8193x480","640x8193","0640x480","1740x0480","+740x1200","-1740x1200",
+        "1740.0x1200","1740x1200x60","1740*1200","1e3x1200","１740x1200","99999x1200"]{
+        assert_eq!(dimensions(bad),None,"{bad}");
+    }
+}
+// What 1.3.0 and earlier versions wrote.
+#[test]
+fn an_old_profile_is_read_but_starts_nothing(){
+    let read=|text:&str|legacy_profile(text.as_bytes());
+    let old=|more:&str|format!("\u{feff}{{\"profiles\":[{{\"mode\":\"1740x1200\",\"brightness\":true,\"level\":70{more}}}]}}\r\n");
+    let profile=Settings{preset:2,brightness:70,..Settings::default()};
+    for more in ["",",\"laptop\":true",",\"game\":\"VALORANT\"",",\"game\":\"valorant\",\"detect\":true,\"login\":true,\"updates\":true,\"hidden\":true"]{
+        assert_eq!(read(&old(more)),Some(profile),"{more}");
+    }
+    // Only a clear no turns the laptop stretch off.
+    assert_eq!(read(&old(",\"laptop\":false")),Some(Settings{disable_stretch:true,..profile}));
+    // Before there were several profiles, and a size that is not in the list.
+    assert_eq!(read(r#"{"mode":"1500x1000","brightness":false,"level":40}"#),Some(Settings{custom:Some([1500,1000]),brightness:40,keep_brightness:true,..Settings::default()}));
+    // The slider starts at 10%. A darker level is left alone instead of raised.
+    assert_eq!(read(r#"{"mode":"1740x1200","brightness":true,"level":5}"#),Some(Settings{preset:2,brightness:10,keep_brightness:true,..Settings::default()}));
+    // The first profile that is valid and for VALORANT.
+    let several=r#"{"profiles":[{"game":"Counter-Strike 2","mode":"1280x960","brightness":true,"level":80},{"mode":"1280","brightness":true,"level":80},
+        {"mode":"1280x960","brightness":"yes","level":80},{"mode":"1280x960","brightness":true,"level":0},{"mode":"1740x1200","brightness":true,"level":70}]}"#;
+    assert_eq!(read(several),Some(profile));
+    for bad in ["","[]","{}","null",r#"{"profiles":[]}"#,r#"{"profiles":{}}"#,r#"{"game":"Counter-Strike 2","mode":"1740x1200","brightness":true,"level":70}"#]{
+        assert_eq!(read(bad),None,"{bad}");
+    }
+    assert_eq!(legacy_profile(&[old("").as_bytes(),&[b' ';LIMIT]].concat()),None);
+}
+#[test]
 fn label_matches_version(){
     let (_,stage,[major,minor])=version(VERSION).unwrap();
     let number=if minor==0{format!("{major}")}else{format!("{major}.{minor}")};
@@ -215,7 +321,8 @@ mod tests{
     use std::{cell::{Cell,RefCell},collections::HashMap,ffi::OsString,os::windows::{ffi::OsStringExt,fs::OpenOptionsExt}};
     // As written by Alpha 3.
     const SAVED:&str="{\n  \"preset\": 1,\n  \"brightness\": 75,\n  \"detect\": false,\n  \"hidden\": true,\n  \"login\": false,\n  \"updates\": true\n}";
-    const STORED:Settings=Settings{preset:1,brightness:75,detect:false,hidden:true,login:false,updates:true};
+    const STORED:Settings=Settings{preset:1,brightness:75,detect:false,hidden:true,login:false,updates:true,
+        custom:None,keep_brightness:false,disable_stretch:false,poll:false,taskbar:false,approval:None};
     fn decode(data:impl AsRef<[u8]>)->Option<Settings>{Settings::decode(data.as_ref())}
     fn with(field:&str,value:&str)->String{
         let mut out=String::new();
@@ -253,11 +360,20 @@ mod tests{
             .map(|[w,h]|[w,h,165,32]);
         let sizes=|ratio|choices(ratio,&offered).into_iter().map(|i|PRESETS[i].0[0]).collect::<Vec<_>>();
         assert_eq!(RATIOS.map(sizes),[vec![1280],vec![2048,1600,1024],vec![2320,1740],vec![],vec![2560,1920],vec![1920]]);
+        assert_eq!(best("16 : 10",&offered).map(|i|PRESETS[i].0[0]),Some(1920));
+        assert_eq!(best("16 : 10",&[BASE]),None);
+        // A smaller laptop. Windows can list sizes beyond its desktop as well.
+        std::thread::spawn(move||{
+            select_desktop([1920,1200,165,32]).unwrap();
+            let sizes=|ratio|choices(ratio,&offered).into_iter().map(|i|PRESETS[i].0[0]).collect::<Vec<_>>();
+            assert_eq!(RATIOS.map(sizes),[vec![1280],vec![1600,1024],vec![1740],vec![],vec![1920],vec![1920]]);
+            assert_eq!((best("16 : 10",&offered),best("16 : 9",&offered)),(None,Some(4)));
+        }).join().unwrap();
         // The same size at another refresh rate does not count.
         assert!(choices("16 : 9",&[[1920,1080,60,32]]).is_empty());
-        assert_eq!((PRESETS[best("4 : 3",&offered)].0[0],best("3 : 2",&offered),best("1.45 : 1",&[])),(2048,1,0));
+        assert_eq!((PRESETS[best("4 : 3",&offered).unwrap()].0[0],best("3 : 2",&offered),best("1.45 : 1",&[])),(2048,None,None));
         // Most stretched first.
-        let widths=RATIOS.map(|r|{let m=PRESETS[best(r,&[])].0;m[0]*1000/m[1]});
+        let widths=RATIOS.map(|r|{let m=PRESETS.iter().find(|p|p.1==r).unwrap().0;m[0]*1000/m[1]});
         assert!(widths.is_sorted(),"{widths:?}");
     }
     #[test] fn format_is_unchanged(){
@@ -271,14 +387,16 @@ mod tests{
             for brightness in 10..=100{
                 for bits in 0..16{
                     let on=|n:u32|bits>>n&1==1;
-                    let p=Settings{preset,brightness,detect:on(0),hidden:on(1),login:on(2),updates:on(3)};
+                    let p=Settings{preset,brightness,detect:on(0),hidden:on(1),login:on(2),updates:on(3),..Settings::default()};
                     assert_eq!(decode(serde_json::to_vec_pretty(&p).unwrap()),Some(p));
                 }
             }
         }
     }
     #[test] fn defaults_start_nothing(){
-        assert_eq!(Settings::default(),Settings{preset:0,brightness:100,detect:false,hidden:false,login:false,updates:false});
+        let p=Settings::default();
+        assert!(!p.detect && !p.hidden && !p.login && !p.updates && !p.poll && p.approval.is_none());
+        assert_eq!((p.preset,p.brightness),(0,100));
         assert_eq!(PRESETS[0].0,[2320,1600,165,32]);
     }
     #[test] fn out_of_range_values_are_rejected(){
@@ -488,7 +606,7 @@ mod tests{
     }
     #[test] fn an_interrupted_save_keeps_the_old_or_the_new_settings(){
         let dir=Path::new("x");
-        let next=Settings{preset:3,brightness:30,detect:true,hidden:false,login:true,updates:false};
+        let next=Settings{preset:3,brightness:30,detect:true,hidden:false,login:true,updates:false,..Settings::default()};
         let (mut kept,mut replaced)=(0,0);
         for power_cut in [false,true]{
             for step in 0..3{
