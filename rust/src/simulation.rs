@@ -820,7 +820,7 @@ fn a_session_goes_on_without_a_brightness_that_cannot_be_read() {
     // A stop still stops, and nothing has been written by then.
     pc(|m| { *m = Machine::new(); m.launches = vec![60]; m.fail = vec!["capture"]; m.stop_after = Some("capture"); });
     assert_eq!(execute(true).unwrap_err(), "Stop requested");
-    pc(|m| { m.restored(60); assert!(!m.events.iter().any(|e| CHANGES.contains(e))); });
+    pc(|m| { assert!(m.skipped.is_empty(), "A stop is not a skipped launch"); m.restored(60); assert!(!m.events.iter().any(|e| CHANGES.contains(e))); });
 }
 
 #[test]
