@@ -1,6 +1,7 @@
 // Shared verbatim by the Windows app and the in-memory simulation tests.
 // The record is the one that this session wrote, or the one that recovery works from.
-struct Display {path:win::Path,id:String,brightness:Option<u8>,saved:Mode,stretch:Option<Mode>,record:Option<recovery::Snapshot>}
+// Replaced: the saved mode was put back, which also applied it, and the desktop has not been verified since.
+struct Display {path:win::Path,id:String,brightness:Option<u8>,saved:Mode,stretch:Option<Mode>,record:Option<recovery::Snapshot>,replaced:std::cell::Cell<bool>}
 // Names the refresh rate that a session returned to although another program had changed it.
 const BACK:&str="The desktop is back at ";
 // Ends a session whose helper takes over. The dashboard may close although a record is pending.
@@ -22,7 +23,7 @@ impl Display {
     fn healthy()->Result<Self>{
         let path=win::route()?;
         let id=path.panel()?;
-        let display=Self{path,id,brightness:None,saved:win::saved()?,stretch:Some(target()),record:None};
+        let display=Self{path,id,brightness:None,saved:win::saved()?,stretch:Some(target()),record:None,replaced:Default::default()};
         display.verify()?;
         let (now,usual)=(win::current()?,desktop());
         guard(now==usual,&format!("Set Windows to {} x {} at {} Hz first. It is now {} x {} at {} Hz",
@@ -92,6 +93,7 @@ impl Display {
         let now=win::saved()?;
         if !self.ours(now) || now==self.saved{return Ok(false)}
         self.verify()?;
+        self.replaced.set(true);
         win::keep(self.saved,&self.path,&self.id,now)?;
         self.verify()?;
         guard(win::saved()?==self.saved,"Windows did not save the desktop mode")?;
@@ -105,9 +107,11 @@ impl Display {
         let kept=self.keep_desktop();
         self.verify()?;
         let now=win::current()?;
-        // The saved mode can have another refresh rate than the desktop of this session.
-        if self.ours(now) || kept==Ok(true) && now!=desktop(){win::change(desktop(),Some(&self.path))?}
+        // The saved mode can differ from the desktop of this session. It is in use after it was put
+        // back, also in an attempt before this one, and after a game lets go of the screen.
+        if self.ours(now) || now!=desktop() && (self.replaced.get() || now==self.saved && !normal(now)){win::change(desktop(),Some(&self.path))?}
         wait_for(||self.verify().is_ok() && win::current().is_ok_and(|m|!self.ours(m)),2000,false)?;
+        self.replaced.set(false);
         kept?;
         guard(normal(win::current()?),"Desktop mode changed after restoration. Check display settings before restarting")
     }
@@ -124,6 +128,7 @@ impl Display {
         wait_for(||self.verify().is_ok(),4000,false)?;
         if win::current()?!=desktop() {win::change(desktop(),Some(&self.path))?}
         wait_for(||self.verify().is_ok() && win::current()==Ok(desktop()),2000,false)?;
+        self.replaced.set(false);
         if let Some(level)=self.brightness{
             let t=Instant::now();
             // The interface can need a few seconds after the monitor entry is enabled again.
@@ -211,7 +216,7 @@ fn take_desktop(base:Mode,last:Mode)->Result<()>{
 }
 fn execute(watch:bool)->Result<()>{
     let _lock=win::arm()?;
-    guard(!journal().exists(),"Recovery pending. Open Recovery first.")?;
+    guard(matches!(journal().try_exists(),Ok(false)),"Recovery pending. Open Recovery first.")?;
     guard(!win::game()?.0,"Close VALORANT before starting")?;
     Display::preflight()?;
     check_stop()?;
@@ -333,7 +338,7 @@ fn session(listener:Option<&service::Listener>,base:Mode,last:&mut Mode)->Result
     let (display,watchdog)=match (chosen.and_then(|_|prepare()),listener){
         (Ok(ready),_)=>ready,
         // A record that is there by now belongs to a recovery, and that comes first.
-        (Err(e),Some(events)) if e!="Stop requested" && !journal().exists()=>return skip(&e,events).map(|_|None),
+        (Err(e),Some(events)) if e!="Stop requested" && matches!(journal().try_exists(),Ok(false))=>return skip(&e,events).map(|_|None),
         (Err(e),_)=>return Err(e),
     };
     let mut recovery=Recovery(&display,true);

@@ -157,7 +157,8 @@ fn wait_for(mut test: impl FnMut() -> bool, ms: u64, interruptible: bool) -> Res
 struct Journal;
 fn journal() -> Journal { Journal }
 impl Journal {
-    fn exists(&self) -> bool { pc(|m| m.saved.is_some()) }
+    fn exists(&self) -> bool { self.try_exists().unwrap() }
+    fn try_exists(&self) -> Result<bool> { pc(|m| Ok(m.saved.is_some())) }
 }
 mod fs {
     use super::*;
@@ -971,7 +972,7 @@ fn the_record_outlives_a_desktop_that_is_not_normal() {
     ];
     for (i, (playing, change, cleared)) in cases.into_iter().enumerate() {
         pc(|m| { *m = Machine::new(); (m.saved, m.armed, m.game) = (Some(60), true, playing); change(m); });
-        let display = Display { path: win::route().unwrap(), id: "fake".into(), brightness: Some(60), saved: BASE, stretch: Some(target()), record: recovery::load().ok() };
+        let display = Display { path: win::route().unwrap(), id: "fake".into(), brightness: Some(60), saved: BASE, stretch: Some(target()), record: recovery::load().ok(), replaced: Default::default() };
         assert_eq!(display.clear(playing).is_ok(), cleared, "{i}");
         pc(|m| assert_eq!(m.saved.is_none(), cleared, "{i}"));
     }
@@ -1580,4 +1581,38 @@ fn combined_battery_launch_and_recovery_sequences() {
         }
         assert!(handed>100);
     });
+}
+// Windows can have another desktop saved than the one in use, and goes back to it whenever a
+// game lets go of the screen.
+const OTHERS: [Mode; 2] = [[1920,1080,60,32], [2560,1600,60,32]];
+#[test]
+fn a_game_that_closes_late_leaves_the_desktop_of_the_session() {
+    pc(|m| { *m = Machine::new(); m.launches = vec![75]; (m.desktop, m.usual) = (OTHERS[0], OTHERS[0]); (m.mismatch, m.fail) = (true, vec!["own mode"]); });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| m.restored(75));
+    // Only another refresh rate is left to the next launch, which then uses it.
+    pc(|m| { *m = Machine::new(); m.launches = vec![75]; (m.desktop, m.usual) = (OTHERS[1], OTHERS[1]); (m.mismatch, m.fail) = (true, vec!["own mode"]); });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| { assert_eq!((m.mode, m.desktop, m.disabled), (OTHERS[1], OTHERS[1], false)); assert!(m.saved.is_none()); });
+}
+#[test]
+fn a_late_correction_that_is_interrupted_still_ends_on_the_desktop_of_the_session() {
+    let cases: [fn(&mut Machine); 3] = [|m| m.fail = vec!["native"], |m| m.fail = vec!["native"; 2], |m| m.settling = 1];
+    for saved in OTHERS {
+        for (i, trouble) in cases.into_iter().enumerate() {
+            pc(|m| {
+                *m = Machine::new(); m.launches = vec![75]; (m.desktop, m.usual) = (saved, saved);
+                (m.mismatch, m.unplugged_late, m.meanwhile) = (true, true, Some(("exit", trouble)));
+            });
+            assert_eq!(execute(true).unwrap_err(), "end of script", "{saved:?} {i}");
+            pc(|m| m.restored(75));
+        }
+    }
+}
+// A correction made before the game closed is over. A rate that a tool chose since then stays.
+#[test]
+fn a_correction_during_restoration_does_not_undo_a_later_rate() {
+    pc(|m| { *m = Machine::new(); m.launches = vec![75]; (m.mismatch, m.unplugged) = (true, true); m.meanwhile = Some(("exit", |m| m.charger(60))); });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| { assert!(m.events.contains(&"keep")); assert_eq!((m.mode[2], m.desktop[2]), (60, 60)); assert!(m.saved.is_none()); });
 }

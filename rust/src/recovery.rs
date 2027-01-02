@@ -147,7 +147,7 @@ fn doubtful(record:&Snapshot)->Result<bool>{
 }
 fn describe(record:&Snapshot,path:win::Path)->Result<Display>{
     crate::select_desktop(record.mode)?;
-    Ok(Display{path,id:record.monitor_id.clone(),brightness:record.brightness,record:Some(record.clone()),
+    Ok(Display{path,id:record.monitor_id.clone(),brightness:record.brightness,record:Some(record.clone()),replaced:Default::default(),
         stretch:record.session.map(|s|s[0]),saved:record.session.map_or(record.mode,|s|s[1])})
 }
 // The game may still be open after a crash of the app, or after Quit. The record stays until
@@ -258,7 +258,8 @@ pub fn child()->Result<()>{
           win::current()?==record.mode && record.session.is_none_or(|s|win::saved()==Ok(s[1])),"Panel changed before guard startup")?;
     let order=orders()?;
     if order==Order::Done{return Ok(())}
-    if !journal().exists(){return Ok(())}
+    // Only a sure no. If the check itself fails, the record is read below and may need this helper.
+    if matches!(journal().try_exists(),Ok(false)){return Ok(())}
     // Do not race the parent, a new watcher, or a recovery already in progress.
     win::recovery_lock()?;
     if order==Order::Wait{
@@ -697,7 +698,7 @@ mod crash{
     }
     struct Journal;
     fn journal()->Journal{Journal}
-    impl Journal{fn exists(&self)->bool{op(|m,_|Ok(m.journal.is_some())).unwrap_or(false)}}
+    impl Journal{fn try_exists(&self)->Result<bool>{op(|m,_|Ok(m.journal.is_some()))}}
     fn open_journal()->Result<std::io::Cursor<Vec<u8>>>{
         op(|m,_|m.journal.clone().map(std::io::Cursor::new).ok_or("not found".into()))
     }
