@@ -42,6 +42,30 @@ pub fn choices(ratio:&str,offered:&[Mode])->Vec<usize>{
 }
 // For the ratio buttons. The size of the desktop stretches nothing, so only the list has it.
 pub fn best(ratio:&str,offered:&[Mode])->Option<usize>{choices(ratio,offered).into_iter().find(|&i|!native(preset(i)))}
+// The heading of the menu that a size belongs to. Drivers round to whole or even pixels. A size
+// that is narrower than 1.45 : 1 by rounding is not under the heading that promises no black bars.
+pub fn ratio([w,h]:[u32;2])->Option<&'static str>{
+    RATIOS.into_iter().find(|text|{
+        let (x,y)=text.split_once(" : ").unwrap();
+        let wanted=x.parse::<f64>().unwrap()/y.parse::<f64>().unwrap();
+        (w as f64-h as f64*wanted).abs()<=2.0 && too_narrow([w,h,0,0])==(wanted<1.45)
+    })
+}
+// What the menu lists under a ratio, largest first. Besides PRESETS these are the sizes that matter
+// on other screens: those with the full width or height of the desktop, also its own, and everything
+// at 1.45 : 1, which is no usual ratio, so somebody added it for the game.
+#[allow(dead_code)] // Until the menu uses it instead of choices.
+pub fn listed(heading:&str,offered:&[Mode])->Vec<[u32;2]>{
+    let on=desktop();
+    let mut found:Vec<[u32;2]>=offered.iter().filter(|&&m|modes::game(m,on)).map(|m|[m[0],m[1]]).filter(|&size|ratio(size)==Some(heading) &&
+        (heading=="1.45 : 1" || size[0]==on[0] || size[1]==on[1] || PRESETS.iter().any(|p|p.0[..2]==size))).collect();
+    found.sort_by_key(|&[w,h]|std::cmp::Reverse((w*h,w)));
+    found.dedup();
+    found
+}
+// For the ratio buttons and a first launch, instead of best.
+#[allow(dead_code)]
+pub fn stretch(heading:&str,offered:&[Mode])->Option<[u32;2]>{listed(heading,offered).into_iter().find(|size|size[..]!=desktop()[..2])}
 // Far above the size of a real settings file.
 const LIMIT:usize=8192;
 #[derive(Clone,Copy,Debug,PartialEq,serde::Serialize,serde::Deserialize)]
@@ -141,7 +165,7 @@ impl Settings{
     pub fn apply(self){PROFILE.with(|p|p.set((self.mode(),if self.keep_brightness{0}else{self.brightness})))}
     pub fn summary(self)->String{
         let m=self.mode();
-        let ratio=if self.custom.is_some(){"custom"}else{PRESETS[self.preset].1};
+        let ratio=ratio([m[0],m[1]]).unwrap_or("custom");
         let light=if self.keep_brightness{"without changing brightness".into()}else{format!("with {}% brightness",self.brightness)};
         let warning=if too_narrow(m){format!(" {TOO_NARROW}")}else{String::new()};
         format!("{} × {} ({ratio}) at {} Hz {light}.{warning}",m[0],m[1],m[2])
@@ -149,7 +173,11 @@ impl Settings{
 }
 // Read once only when the Rust settings file is absent. Never import
 // automatic startup, network or detection consent from another executable.
-pub fn legacy()->Option<Settings>{legacy_profile(&Files.read(&root().join("preferences.json")).ok()?)}
+pub fn legacy()->Option<Settings>{legacy_from(&Files,&root())}
+fn legacy_from(disk:&impl Disk,folder:&Path)->Option<Settings>{
+    let file=folder.join("preferences.json");
+    legacy_profile(&patiently(||disk.wait(),||disk.read(&file)).ok()?)
+}
 fn legacy_profile(data:&[u8])->Option<Settings>{
     if data.len()>LIMIT{return None}
     let json:serde_json::Value=serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data)).ok()?;
@@ -304,9 +332,12 @@ mod tests{
         out
     }
     #[test] fn presets_keep_their_saved_index(){
-        // The index is stored on disk, so reordering would change a saved resolution.
-        for (i,size) in [[2320,1600],[2400,1600],[1740,1200],[1920,1440],[1920,1080],[1280,1024]].into_iter().enumerate(){
+        // The index is stored on disk, so reordering would change a saved resolution. Alpha 3 to Beta 3
+        // had the first five, Beta 4 and 5 all of these.
+        for (i,size) in [[2320,1600],[2400,1600],[1740,1200],[1920,1440],[1920,1080],[1280,1024],[2048,1536],[1600,1200],[1440,1080],[1280,960],[1024,768],
+            [1568,1080],[2160,1440],[1800,1200],[2560,1600],[1920,1200],[1680,1050],[1600,1000],[1440,900],[1280,800],[2560,1440],[1600,900],[1280,720]].into_iter().enumerate(){
             assert_eq!(PRESETS[i].0[..2],size);
+            assert_eq!(decode(with("preset",&format!("{i} "))).unwrap().mode(),[size[0],size[1],165,32]);
         }
         for (i,(mode,label)) in PRESETS.into_iter().enumerate(){
             let parts:Vec<f64>=label.split(" : ").map(|n|n.parse().unwrap()).collect();
@@ -345,11 +376,135 @@ mod tests{
         let widths=RATIOS.map(|r|{let m=PRESETS.iter().find(|p|p.1==r).unwrap().0;m[0]*1000/m[1]});
         assert!(widths.is_sorted(),"{widths:?}");
     }
+    // A screen, then its full height at 1.45 : 1, 3 : 2 and 4 : 3, rounded to even pixels.
+    const SCREENS:[[[u32;2];4];10]=[
+        [[1366,768],[1114,768],[1152,768],[1024,768]],[[1600,900],[1306,900],[1350,900],[1200,900]],
+        [[1920,1080],[1568,1080],[1620,1080],[1440,1080]],[[1920,1200],[1740,1200],[1800,1200],[1600,1200]],
+        [[2256,1504],[2182,1504],[2256,1504],[2006,1504]],[[2560,1440],[2088,1440],[2160,1440],[1920,1440]],
+        [[2560,1600],[2320,1600],[2400,1600],[2134,1600]],[[2880,1800],[2610,1800],[2700,1800],[2400,1800]],
+        [[3200,2000],[2900,2000],[3000,2000],[2666,2000]],[[3840,2160],[3132,2160],[3240,2160],[2880,2160]],
+    ];
+    // Made up: the usual smaller sizes. What a real driver offers on these screens is not known.
+    const USUAL:[[u32;2];24]=[[640,480],[800,600],[1024,768],[1152,864],[1280,720],[1280,768],[1280,800],[1280,960],[1280,1024],[1360,768],[1400,1050],
+        [1440,900],[1600,900],[1600,1200],[1680,1050],[1920,1080],[1920,1200],[1920,1440],[2048,1152],[2048,1536],[2560,1440],[2560,1600],[3200,1800],[3840,2400]];
+    #[test] fn every_screen_has_its_own_size_and_its_best_stretch(){
+        std::thread::spawn(||for [screen,full @ ..] in SCREENS{for hz in [60,90,120,144,165,180,240,300,360]{
+            let case=format!("{screen:?} {hz}");
+            let at=|hz:u32|move |[w,h]:[u32;2]|[w,h,hz,32];
+            select_desktop(at(hz)(screen)).unwrap();
+            let other=if hz==60{144}else{60};
+            // Windows lists modes of other rates and colours, repeats some, and can list larger ones.
+            let mut offered:Vec<Mode>=USUAL.into_iter().chain([screen,screen]).map(at(hz)).collect();
+            offered.extend(full.map(at(other)));
+            offered.extend(full.map(|[w,h]|[w,h,hz,16]));
+            let check=|offered:&[Mode]|{
+                let all:Vec<_>=RATIOS.into_iter().flat_map(|r|listed(r,offered)).collect();
+                for (i,&size) in all.iter().enumerate(){
+                    assert!(offered.contains(&at(hz)(size)) && size[0]<=screen[0] && size[1]<=screen[1] && !all[..i].contains(&size),"{case} {size:?}");
+                    // Choosing it gives exactly this size, also after a restart.
+                    let mut p=Settings::default();
+                    p.choose(size);
+                    let p=decode(serde_json::to_vec_pretty(&p).unwrap()).unwrap();
+                    assert_eq!(p.mode(),at(hz)(size),"{case}");
+                }
+                assert!(all.contains(&screen),"{case}");
+                // Whatever the 23 entries had is still there.
+                for r in RATIOS{for i in choices(r,offered){assert!(listed(r,offered).contains(&[PRESETS[i].0[0],PRESETS[i].0[1]]),"{case} {r}");}}
+                all
+            };
+            let stock=check(&offered);
+            assert!(stock.len()>1 && RATIOS.iter().any(|r|stretch(r,&offered).is_some_and(|s|s[0]*screen[1]<screen[0]*s[1])),"{case}");
+            assert_eq!(stretch("1.45 : 1",&offered),None,"{case}");
+            // Added in the driver, the full height is what the ratio buttons take.
+            offered.extend(full.map(at(hz)));
+            check(&offered);
+            for (r,size) in ["1.45 : 1","3 : 2","4 : 3"].into_iter().zip(full){
+                if size==screen{assert_ne!(stretch(r,&offered),Some(size));}else{assert_eq!(stretch(r,&offered),Some(size),"{case} {r}");}
+                assert_eq!(listed(r,&offered)[0],size,"{case} {r}");
+            }
+        }}).join().unwrap();
+    }
+    #[test] fn the_menu_of_the_reference_laptop_stays_as_it_is(){
+        // Everything that its driver offers, the same at 60 and 165 Hz.
+        let offered=[[640,480],[800,600],[1024,768],[1280,720],[1280,800],[1280,1024],[1600,1000],[1600,1200],[1680,1050],[1740,1200],[1920,1080],[1920,1200],
+            [2048,1536],[2320,1600],[2560,1600]].map(|[w,h]|[w,h,165,32]);
+        assert_eq!(RATIOS.map(|r|listed(r,&offered)),[vec![[1280,1024]],vec![[2048,1536],[1600,1200],[1024,768]],vec![[2320,1600],[1740,1200]],vec![],
+            vec![[2560,1600],[1920,1200],[1680,1050],[1600,1000],[1280,800]],vec![[1920,1080],[1280,720]]]);
+        for r in RATIOS{
+            let old=|i:usize|[PRESETS[i].0[0],PRESETS[i].0[1]];
+            assert_eq!(listed(r,&offered),choices(r,&offered).into_iter().map(old).collect::<Vec<_>>(),"{r}");
+            assert_eq!(stretch(r,&offered),best(r,&offered).map(old),"{r}");
+        }
+    }
+    #[test] fn a_size_belongs_to_one_heading_or_none(){
+        for (mode,label) in PRESETS{assert_eq!(ratio([mode[0],mode[1]]),Some(label),"{mode:?}");}
+        for (size,label) in [([1366,768],"16 : 9"),([2180,1504],""),([2182,1504],"1.45 : 1"),([2183,1504],""),([1112,768],""),([2146,1480],"1.45 : 1"),
+            ([1360,768],""),([1280,768],""),([1500,1000],"3 : 2"),([1502,1000],"3 : 2"),([1503,1000],""),([1498,1000],"3 : 2"),([1497,1000],"")]{
+            assert_eq!(ratio(size).unwrap_or(""),label,"{size:?}");
+        }
+        // 1.3.0 suggested smaller sizes at exactly 1.45 : 1 where the height is no multiple of 40.
+        std::thread::spawn(||{
+            select_desktop([2256,1504,60,32]).unwrap();
+            let offered=[[2256,1504,60,32],[2146,1480,60,32],[1500,1000,60,32]];
+            assert_eq!((listed("1.45 : 1",&offered),listed("3 : 2",&offered)),(vec![[2146,1480]],vec![[2256,1504]]));
+            // The full width, with a lower height.
+            select_desktop([3200,2000,60,32]).unwrap();
+            assert_eq!(listed("16 : 9",&[[3200,1800,60,32],[3000,1688,60,32]]),vec![[3200,1800]]);
+        }).join().unwrap();
+        let text=|size|Settings{custom:Some(size),brightness:40,..Settings::default()}.summary();
+        assert_eq!(text([2146,1480]),"2146 × 1480 (1.45 : 1) at 165 Hz with 40% brightness.");
+        assert_eq!(text([2200,1250]),"2200 × 1250 (custom) at 165 Hz with 40% brightness.");
+    }
     #[test] fn format_is_unchanged(){
         assert_eq!(String::from_utf8(serde_json::to_vec_pretty(&STORED).unwrap()).unwrap(),SAVED);
         assert_eq!(decode(SAVED),Some(STORED));
         // Order, spacing and fields from a newer version do not matter.
         assert_eq!(decode(" \r\n\t{\"future\":[1],\"updates\":true,\"login\":false,\"hidden\":true,\"detect\":false,\"brightness\":75,\"preset\":1}\n"),Some(STORED));
+    }
+    #[test] fn a_file_of_beta_5_keeps_its_meaning_and_older_versions_can_read_it(){
+        let bytes=|first:&str|format!("    {first}{}",",\n    0".repeat(31));
+        let file=format!("{},\n  \"custom\": [\n    2200,\n    1250\n  ],\n  \"keep_brightness\": true,\n  \"disable_stretch\": true,\n  \"poll\": true,\n  \"taskbar\": true,\n  \"approval\": [\n{}\n  ]\n}}",
+            SAVED.strip_suffix("\n}").unwrap(),bytes("7"));
+        let mut approval=[0;32];
+        approval[0]=7;
+        let all=Settings{custom:Some([2200,1250]),keep_brightness:true,disable_stretch:true,poll:true,taskbar:true,approval:Some(approval),..STORED};
+        assert_eq!(decode(&file),Some(all));
+        assert_eq!(String::from_utf8(serde_json::to_vec_pretty(&all).unwrap()).unwrap(),file);
+        for (good,bad) in [("2200","639"),("2200","8193"),("1250","479"),("2200,\n    1250","2200"),("2200","2200,\n    1250"),
+            ("\"poll\": true","\"poll\": 1"),("\"keep_brightness\": true","\"keep_brightness\": null"),("7,","256,"),("7,",""),("7,","7,\n    7,")]{
+            assert!(file.contains(good));
+            assert_eq!(decode(file.replacen(good,bad,1)),None,"{good} {bad}");
+        }
+        // What every version since Alpha 3 needs, whatever else is set. They ignore the rest.
+        #[derive(serde::Deserialize)]
+        struct Alpha3{preset:usize,brightness:u8,detect:bool,hidden:bool,login:bool,updates:bool}
+        for s in [all,STORED,Settings::default()]{
+            let old:Alpha3=serde_json::from_slice(&serde_json::to_vec_pretty(&s).unwrap()).unwrap();
+            assert_eq!((old.preset,old.brightness,old.detect,old.hidden,old.login,old.updates),(s.preset,s.brightness,s.detect,s.hidden,s.login,s.updates));
+        }
+    }
+    // Exactly what the statements of 1.3.0, and of the versions with several profiles, write.
+    #[test] fn files_of_the_stable_versions_are_imported(){
+        let one="\u{feff}{\r\n    \"level\":  70,\r\n    \"laptop\":  true,\r\n    \"game\":  \"VALORANT\",\r\n    \"brightness\":  true,\r\n    \"mode\":  \"2610x1800\"\r\n}\r\n";
+        let profile=|game:&str,laptop:&str|format!("                     {{\r\n{laptop}                         \"brightness\":  false,\r\n                         \"level\":  65,\r\n                         \"game\":  \"{game}\",\r\n                         \"mode\":  \"1740x1200\"\r\n                     }}");
+        let several=|active:&str,laptop:&str|format!("\u{feff}{{\r\n    \"active\":  \"{active}\",\r\n    \"profiles\":  [\r\n{},\r\n{}\r\n                 ]\r\n}}\r\n",
+            profile("cs2","                         \"laptop\":  false,\r\n").replace("1740x1200","1280x960"),profile("VALORANT",laptop));
+        let imported=Settings{preset:2,brightness:65,keep_brightness:true,..Settings::default()};
+        assert_eq!(legacy_profile(one.as_bytes()),Some(Settings{custom:Some([2610,1800]),brightness:70,..Settings::default()}));
+        // The selected game does not matter, as only VALORANT is left. Alpha 7 to 9 had no laptop choice.
+        for active in ["cs2","VALORANT"]{for laptop in ["","                         \"laptop\":  true,\r\n"]{
+            assert_eq!(legacy_profile(several(active,laptop).as_bytes()),Some(imported),"{active} {laptop}");
+        }}
+        assert_eq!(legacy_profile(several("VALORANT","                         \"laptop\":  false,\r\n").as_bytes()),Some(Settings{disable_stretch:true,..imported}));
+        // A scanner that holds the file for a moment must not cost the profile.
+        let (dir,file)=(Path::new("x"),Path::new("x").join("preferences.json"));
+        for (times,found) in [(0,true),(5,true),(6,false)]{
+            let disk=Fake::default();
+            disk.files.borrow_mut().insert(file.clone(),(one.into(),true));
+            disk.refuse.set(("read",32,times));
+            assert_eq!(legacy_from(&disk,dir).is_some(),found,"{times}");
+        }
+        assert_eq!(legacy_from(&Fake::default(),dir),None);
     }
     #[test] fn every_valid_combination_survives_a_round_trip(){
         for preset in 0..PRESETS.len(){
