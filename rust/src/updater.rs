@@ -860,6 +860,10 @@ mod tests{
         assert_eq!(script.matches("Result := Problem();").count(),2);
         let in_place=script.split("procedure CheckInPlace();").nth(1).unwrap();
         assert!(in_place.find("Reason := Problem();").unwrap()<in_place.find("Ready := CopyFile(").unwrap());
+        // Removing it asks twice as well, the second time after the user has confirmed and before anything goes.
+        let removing=script.split("procedure CurUninstallStepChanged(").nth(1).unwrap();
+        let again=removing.find("if CurUninstallStep = usAppMutexCheck then\n    if not CanRemove() then\n      Abort;").unwrap();
+        assert!(again<removing.find("RemoveTasks();").unwrap() && script.contains("Result := CanRemove();"));
         // The only mention of the user's data is that check. Nothing there is deleted.
         for word in ["localappdata","userappdata","ModeBackups","alpha3.json","preferences.json"]{
             let uses=script.lines().filter(|l|l.contains(word) && !l.trim_start().starts_with(';')).count();

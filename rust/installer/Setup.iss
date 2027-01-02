@@ -325,7 +325,7 @@ begin
   end;
 end;
 
-function InitializeUninstall(): Boolean;
+function CanRemove(): Boolean;
 var
   Reason: String;
 begin
@@ -339,10 +339,20 @@ begin
     SuppressibleMsgBox(Reason, mbError, MB_OK, IDOK);
 end;
 
+function InitializeUninstall(): Boolean;
+begin
+  Result := CanRemove();
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Command: String;
 begin
+  // The question before this can stay open for long, and a session may have started meanwhile.
+  // Nothing has been removed yet, and here an error still stops everything.
+  if CurUninstallStep = usAppMutexCheck then
+    if not CanRemove() then
+      Abort;
   if CurUninstallStep <> usUninstall then Exit;
   RemoveTasks();
   RemoveUsedSetups();
