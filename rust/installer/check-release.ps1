@@ -90,6 +90,27 @@ foreach ($file in $program,$setup,"$Folder\README.md","$Folder\RELEASE.md","$roo
   $mail=@($texts | ForEach-Object { [regex]::Matches($_,'(?i)@(?<=[\w.+-]{2}@)[a-z0-9-]{2,}\.(com|net|org|edu|gov|io|dev|me|my|de|uk)\b') } | ForEach-Object { $_.Value } | Sort-Object -Unique)
   # The log is public for everyone who is signed in, so it says what kind, not what.
   Assert (!@($users -ne $own)) "$name holds no path of another Windows account"
+  if ($mail.Count) {
+    # Report only the byte location and encoding. Never print a possible address.
+    for ($i=0; $i -lt $texts.Count; $i++) {
+      foreach ($hit in [regex]::Matches($texts[$i],'(?i)@(?<=[\w.+-]{2}@)[a-z0-9-]{2,}\.(com|net|org|edu|gov|io|dev|me|my|de|uk)\b')) {
+        $offset=if ($i -eq 0) { $hit.Index } else { 2*$hit.Index+$i-1 }
+        $section='unknown'
+        if ($name -eq 'StretchPilot-Beta.exe') {
+          $pe=[BitConverter]::ToInt32($bytes,60)
+          $start=$pe+24+[BitConverter]::ToUInt16($bytes,$pe+20)
+          for ($n=0; $n -lt [BitConverter]::ToUInt16($bytes,$pe+6); $n++) {
+            $at=$start+40*$n
+            $ptr=[BitConverter]::ToUInt32($bytes,$at+20)
+            if ($offset -ge $ptr -and $offset -lt $ptr+[BitConverter]::ToUInt32($bytes,$at+16)) {
+              $section=$n
+            }
+          }
+        }
+        Write-Host "Possible mail in $name at byte $offset, encoding $i, section $section, length $($hit.Length)"
+      }
+    }
+  }
   Assert (!$mail.Count) "$name holds no mail address"
 }
 
