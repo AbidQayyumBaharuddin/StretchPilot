@@ -378,7 +378,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
 }
 
 struct App{
-    host:HWND,window:HWND,instance:HINSTANCE,icon:HICON,scale:f64,
+    host:HWND,window:HWND,instance:HINSTANCE,icon:HICON,logo:HICON,scale:f64,
     fonts:[HFONT;6],p:Settings,page:usize,controls:Vec<HWND>,
     tray:bool,quit:bool,smoke:bool,saved:startup::Loaded,modes:Vec<Mode>,fresh:bool,
     warnings:bool,
@@ -550,7 +550,7 @@ impl App{
         let focus=GetFocus();
         // A disabled monitor entry can change the list, so read it only on the normal desktop.
         self.refresh_modes();
-        let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.icon,active:running,pending,offered:self.offered(),unusable:self.unusable}));
+        let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.logo,active:running,pending,offered:self.offered(),unusable:self.unusable}));
         let previous=old.map(|s|s.page);
         self.resolution_text();
         self.speak();
@@ -1085,6 +1085,8 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     }
     let mut icon=LoadIconW(instance,1 as *const u16);
     if icon==0{icon=LoadIconW(0,IDI_APPLICATION);}
+    let logo=LoadImageW(instance,1 as *const u16,IMAGE_ICON,skin::LOGO,skin::LOGO,LR_SHARED);
+    let logo=if logo==0{icon}else{logo};
     let wc=WNDCLASSW{lpfnWndProc:Some(proc),hInstance:instance,lpszClassName:class.as_ptr(),hIcon:icon,
         hCursor:LoadCursorW(0,IDC_ARROW),hbrBackground:CreateSolidBrush(BG),..zeroed()};
     guard(RegisterClassW(&wc)!=0,"Cannot register dashboard")?;
@@ -1097,7 +1099,7 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     ChangeWindowMessageFilterEx(host,SHELL.load(Ordering::Relaxed),MSGFLT_ALLOW,std::ptr::null_mut());
     let scale=(GetDpiForSystem() as f64/96.0).min(GetSystemMetrics(SM_CYSCREEN) as f64/740.0).min(GetSystemMetrics(SM_CXSCREEN) as f64/1040.0);
     extras::load(smoke);
-    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved,modes:vec![],fresh:false,warnings:false,later:false,unusable:None,pended:pending};
+    let mut app=App{host,window:0,instance,icon,logo,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved,modes:vec![],fresh:false,warnings:false,later:false,unusable:None,pended:pending};
     app.refresh_modes();
     if !smoke && warning.is_none() && saved==startup::Loaded::Missing && !app.offered(){
         if let Some(size)=["1.45 : 1","3 : 2","16 : 10","16 : 9","4 : 3","5 : 4"].into_iter().find_map(|r|preferences::stretch(r,&app.modes)){
@@ -1357,7 +1359,7 @@ mod tests{
     }
     #[test] fn the_standby_text_follows_the_display(){
         let all=preferences::PRESETS.map(|p|p.0).to_vec();
-        let mut app=App{host:0,window:0,instance:0,icon:0,scale:1.0,fonts:[0;6],p:Settings::default(),page:0,controls:vec![],tray:false,quit:false,smoke:true,
+        let mut app=App{host:0,window:0,instance:0,icon:0,logo:0,scale:1.0,fonts:[0;6],p:Settings::default(),page:0,controls:vec![],tray:false,quit:false,smoke:true,
             saved:startup::Loaded::Missing,modes:all.clone(),fresh:false,warnings:false,later:false,unusable:None,pended:false};
         let said=||STATUS.lock().unwrap().clone();
         *STATUS.lock().unwrap()=app.resting().into();
@@ -1382,7 +1384,7 @@ mod tests{
         assert_ne!(RegisterClassW(&class),0);
         let host=CreateWindowExW(0,name.as_ptr(),null(),0,0,0,0,0,HWND_MESSAGE,0,0,null());
         assert_ne!(host,0);
-        App{host,window:0,instance:0,icon:0,scale:1.0,fonts:[0;6],p:Settings{detect:true,..Settings::default()},page:0,controls:vec![],tray:false,quit:false,smoke:true,
+        App{host,window:0,instance:0,icon:0,logo:0,scale:1.0,fonts:[0;6],p:Settings{detect:true,..Settings::default()},page:0,controls:vec![],tray:false,quit:false,smoke:true,
             saved:startup::Loaded::Missing,modes:vec![],fresh:false,warnings:false,later:true,unusable:None,pended:false}
     }
     #[test] fn approved_detection_keeps_waiting_through_an_update_or_another_action(){unsafe{

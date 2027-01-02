@@ -38,6 +38,7 @@ Display and recovery
 Interface
 
 - Cleaner texts throughout the app, no more dotted rectangles, and a clearer button on the Recovery page.
+- Circles, corners and the logo have smooth edges.
 
 ## What has been tested
 

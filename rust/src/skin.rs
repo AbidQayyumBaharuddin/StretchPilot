@@ -92,6 +92,36 @@ fn locked(s:&Scene)->Option<&'static str>{
     else if super::installing(){Some("An update is being installed. Nothing can be changed meanwhile.")}
     else{None}
 }
+// A radius for circles and round ends: never more than half the shape.
+const FULL:i32=999;
+// The size of the logo that is loaded for the page.
+pub const LOGO:i32=128;
+// One pixel of a rounded shape, with its colour already multiplied by its opacity, as GdiAlphaBlend wants it.
+fn edge([x,y]:[i32;2],[w,h]:[i32;2],radius:f64,fill:Option<u32>,border:u32,line:i32)->u32{
+    // How far the centre of the pixel is outside the edge.
+    let beyond=|at:i32,size:i32|(at as f64+0.5-size as f64/2.0).abs()-size as f64/2.0+radius;
+    let (dx,dy)=(beyond(x,w),beyond(y,h));
+    let outside=dx.max(0.0).hypot(dy.max(0.0))+dx.max(dy).min(0.0)-radius;
+    let covered=|d:f64|(0.5-d).clamp(0.0,1.0);
+    let inner=covered(outside+line as f64);
+    let ring=covered(outside)-inner;
+    let (fill,inner)=fill.map_or((0,0.0),|color|(color,inner));
+    let [r,g,b,_]=std::array::from_fn(|i|(fill.to_le_bytes()[i] as f64*inner+border.to_le_bytes()[i] as f64*ring).round() as u8);
+    u32::from_le_bytes([b,g,r,((inner+ring)*255.0).round() as u8])
+}
+// One pixel of a square picture that is shown smaller. Pixels that are only partly inside count partly.
+fn average(from:&[[u8;4]],big:usize,size:usize,i:usize)->[u8;4]{
+    let step=big as f64/size as f64;
+    let span=|n:usize|{
+        let (start,end)=(n as f64*step,(n+1) as f64*step);
+        (start as usize..(end.ceil() as usize).min(big)).map(move |k|(k,(end.min(k as f64+1.0)-start.max(k as f64)).max(0.0)))
+    };
+    let mut sum=[0.0;4];
+    for (y,down) in span(i/size){for (x,across) in span(i%size){
+        for (total,part) in sum.iter_mut().zip(from[y*big+x]){*total+=part as f64*down*across;}
+    }}
+    sum.map(|total|(total/(step*step)).round() as u8)
+}
 struct Canvas{dc:HDC,s:Scene}
 impl Canvas{
     fn p(&self,n:i32)->i32{(n as f64*self.s.scale).round() as i32}
@@ -103,36 +133,100 @@ impl Canvas{
         self.box_px(rect,r,color,color);
     }
     unsafe fn box_px(&self,r:RECT,radius:i32,fill:u32,border:u32){
-        let dc=self.dc;
-        let old_b=SelectObject(dc,GetStockObject(DC_BRUSH));
-        let old_p=SelectObject(dc,GetStockObject(DC_PEN));
-        SetDCBrushColor(dc,fill);SetDCPenColor(dc,border);
-        if radius==0{FillRect(dc,&r,GetStockObject(DC_BRUSH));}
-        else{RoundRect(dc,r.left,r.top,r.right,r.bottom,self.p(radius*2),self.p(radius*2));}
-        SelectObject(dc,old_p);SelectObject(dc,old_b);
+        if radius==0{self.flat(r.left,r.top,r.right,r.bottom,fill);}
+        else{self.round(r,radius,Some(fill),border,1);}
     }
-    // Drawn four times as large and scaled down, because GDI does not smooth edges.
+    unsafe fn flat(&self,left:i32,top:i32,right:i32,bottom:i32,color:u32){
+        if left>=right || top>=bottom{return}
+        SetDCBrushColor(self.dc,color);
+        FillRect(self.dc,&RECT{left,top,right,bottom},GetStockObject(DC_BRUSH));
+    }
+    // GDI does not smooth edges. So the corners are a small picture in which every pixel of the
+    // edge is as opaque as the shape covers it. The straight parts between them need no smoothing.
+    unsafe fn round(&self,r:RECT,radius:i32,fill:Option<u32>,border:u32,line:i32){
+        let (w,h)=(r.right-r.left,r.bottom-r.top);
+        if w<=0 || h<=0{return}
+        let radius=(radius as f64*self.s.scale).min(w.min(h) as f64/2.0);
+        let corner=2*radius.ceil() as i32+2;
+        let (tw,th)=(w.min(corner),h.min(corner));
+        // Each corner takes half of the picture.
+        let (x,y)=(tw/2,th/2);
+        let (right,bottom)=(r.right-(tw-x),r.bottom-(th-y));
+        if let Some(fill)=fill{
+            self.flat(r.left+x,r.top+line,right,r.bottom-line,fill);
+            self.flat(r.left+line,r.top+y,r.left+x,bottom,fill);
+            self.flat(right,r.top+y,r.right-line,bottom,fill);
+        }
+        self.flat(r.left+x,r.top,right,r.top+line,border);
+        self.flat(r.left+x,r.bottom-line,right,r.bottom,border);
+        self.flat(r.left,r.top+y,r.left+line,bottom,border);
+        self.flat(r.right-line,r.top+y,r.right,bottom,border);
+        let dc=CreateCompatibleDC(self.dc);
+        let mut info:BITMAPINFO=zeroed();
+        info.bmiHeader.biSize=std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        (info.bmiHeader.biWidth,info.bmiHeader.biHeight)=(tw,-th);
+        (info.bmiHeader.biPlanes,info.bmiHeader.biBitCount)=(1,32);
+        let mut data=std::ptr::null_mut();
+        let bmp=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&mut data,0,0);
+        if bmp!=0 && !data.is_null(){
+            let pixels=std::slice::from_raw_parts_mut(data as *mut u32,(tw*th) as usize);
+            for (i,pixel) in pixels.iter_mut().enumerate(){
+                *pixel=edge([i as i32%tw,i as i32/tw],[tw,th],radius,fill,border,line);
+            }
+            let old=SelectObject(dc,bmp);
+            let blend=BLENDFUNCTION{BlendOp:AC_SRC_OVER as u8,BlendFlags:0,SourceConstantAlpha:255,AlphaFormat:AC_SRC_ALPHA as u8};
+            for (left,from,w) in [(r.left,0,x),(right,x,tw-x)]{
+                for (top,below,h) in [(r.top,0,y),(bottom,y,th-y)]{
+                    if w>0 && h>0{GdiAlphaBlend(self.dc,left,top,w,h,dc,from,below,w,h,blend);}
+                }
+            }
+            SelectObject(dc,old);
+        }
+        DeleteObject(bmp);DeleteDC(dc);
+    }
+    // Composes a large picture and shows it smaller. Every pixel is the average of the area that it
+    // stands for. The scaling of Windows leaves a dark line around bright shapes.
+    unsafe fn reduced(&self,x:i32,y:i32,size:i32,big:i32,compose:impl FnOnce(&Canvas)){
+        let sheet=|size:i32|{
+            let dc=CreateCompatibleDC(self.dc);
+            let mut info:BITMAPINFO=zeroed();
+            info.bmiHeader.biSize=std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            (info.bmiHeader.biWidth,info.bmiHeader.biHeight)=(size,-size);
+            (info.bmiHeader.biPlanes,info.bmiHeader.biBitCount)=(1,32);
+            let mut data=std::ptr::null_mut();
+            let bmp=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&mut data,0,0);
+            (dc,bmp,data as *mut [u8;4],SelectObject(dc,bmp))
+        };
+        let (from,to)=(sheet(big),sheet(size));
+        if !from.2.is_null() && !to.2.is_null(){
+            compose(&Canvas{dc:from.0,s:self.s});
+            GdiFlush();
+            let pixels=std::slice::from_raw_parts(from.2,(big*big) as usize);
+            let small=std::slice::from_raw_parts_mut(to.2,(size*size) as usize);
+            for (i,pixel) in small.iter_mut().enumerate(){*pixel=average(pixels,big as usize,size as usize,i);}
+            BitBlt(self.dc,x,y,size,size,to.0,0,0,SRCCOPY);
+        }
+        for (dc,bmp,_,old) in [from,to]{SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);}
+    }
     unsafe fn github(&self,x:i32,y:i32,size:i32,color:u32,back:u32){
         let big=size*4;
-        let dc=CreateCompatibleDC(self.dc);
-        let bmp=CreateCompatibleBitmap(self.dc,big,big);
-        let old=SelectObject(dc,bmp);
-        Canvas{dc,s:self.s}.box_px(RECT{left:0,top:0,right:big,bottom:big},0,back,back);
-        let points=GITHUB.map(|(x,y)|POINT{x:x*big/1600,y:y*big/1600});
-        BeginPath(dc);PolyBezier(dc,points.as_ptr(),points.len() as u32);EndPath(dc);
-        let old_b=SelectObject(dc,GetStockObject(DC_BRUSH));
-        SetDCBrushColor(dc,color);FillPath(dc);SelectObject(dc,old_b);
-        SetStretchBltMode(self.dc,HALFTONE);SetBrushOrgEx(self.dc,0,0,std::ptr::null_mut());
-        StretchBlt(self.dc,x,y,size,size,dc,0,0,big,big,SRCCOPY);
-        SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
+        self.reduced(x,y,size,big,|c|{
+            c.flat(0,0,big,big,back);
+            let points=GITHUB.map(|(x,y)|POINT{x:x*big/1600,y:y*big/1600});
+            BeginPath(c.dc);PolyBezier(c.dc,points.as_ptr(),points.len() as u32);EndPath(c.dc);
+            let old=SelectObject(c.dc,GetStockObject(DC_BRUSH));
+            SetDCBrushColor(c.dc,color);FillPath(c.dc);SelectObject(c.dc,old);
+        });
+    }
+    // From the large picture in the file. Windows would stretch a small one without smoothing.
+    unsafe fn logo(&self,x:i32,y:i32,size:i32,back:u32){
+        self.reduced(x,y,size,LOGO,|c|{
+            c.flat(0,0,LOGO,LOGO,back);
+            DrawIconEx(c.dc,0,0,self.s.icon,LOGO,LOGO,0,0,DI_NORMAL);
+        });
     }
     unsafe fn outline(&self,r:RECT,radius:i32,color:u32){
-        let pen=CreatePen(PS_SOLID,self.p(1).max(1),color);
-        let old_b=SelectObject(self.dc,GetStockObject(NULL_BRUSH));
-        let old_p=SelectObject(self.dc,pen);
-        RoundRect(self.dc,r.left,r.top,r.right,r.bottom,self.p(radius*2),self.p(radius*2));
-        SelectObject(self.dc,old_p);SelectObject(self.dc,old_b);
-        DeleteObject(pen);
+        self.round(r,radius,None,color,self.p(1).max(1));
     }
     unsafe fn write(&self,text:&str,mut rect:RECT,font:usize,color:u32,flags:u32){
         let old=SelectObject(self.dc,self.s.fonts[font]);
@@ -155,7 +249,7 @@ impl Canvas{
         r.right
     }
     unsafe fn pill(&self,text:&str,x:i32,y:i32,w:i32,h:i32,color:u32){
-        self.block(x,y,w,h,h/2,PILL);
+        self.block(x,y,w,h,FULL,PILL);
         self.write(text,self.rect(x,y,w,h),3,color,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
     }
     unsafe fn size(&self,m:Mode,[x,y,w,h]:[i32;4]){
@@ -173,7 +267,7 @@ impl Canvas{
         let chosen=item.itemState&8!=0;
         if chosen{
             let (x,y,d)=(left+self.p(3),(r.top+r.bottom)/2,self.p(3));
-            self.box_px(RECT{left:x-d,top:y-d,right:x+d+1,bottom:y+d+1},3,extras::accent(),extras::accent());
+            self.box_px(RECT{left:x-d,top:y-d,right:x+d+1,bottom:y+d+1},FULL,extras::accent(),extras::accent());
         }
         let heading=row.choice.is_none() && !row.empty;
         if heading && !row.first{self.box_px(RECT{left,top:r.top+self.p(3),right,bottom:r.top+self.p(3)+1},0,LINE,LINE);}
@@ -192,7 +286,7 @@ impl Canvas{
         self.block(0,0,1026,656,0,BG);
         self.block(0,0,185,656,0,SIDE);
         self.block(184,0,1,656,0,LINE);
-        DrawIconEx(self.dc,self.p(20),self.p(26),s.icon,self.p(28),self.p(28),0,0,DI_NORMAL);
+        self.logo(self.p(20),self.p(26),self.p(28),SIDE);
         self.line("StretchPilot",55,23,125,32,4,WHITE);
         self.pill(LABEL,21,62,58,23,bright);
         self.line("for Windows",88,62,90,23,3,MUTED);
@@ -206,7 +300,7 @@ impl Canvas{
                 let (y,d)=(self.p(79),self.p(24));
                 for (number,step) in [("1","Close VALORANT"),("2","Check your profile"),("3","Press Play when ready")]{
                     let circle=RECT{left:x,top:y,right:x+d,bottom:y+d};
-                    self.box_px(circle,12,accent,accent);
+                    self.box_px(circle,FULL,accent,accent);
                     self.write(number,circle,5,extras::ink(),DT_SINGLELINE|DT_VCENTER|DT_CENTER);
                     x+=d+self.p(9);
                     let w=self.width(step,1);
@@ -317,10 +411,10 @@ impl Canvas{
             let pad=self.p(9);
             let knob=pad+(r.right-2*pad)*(self.s.prefs.brightness as i32-10)/90;
             let color=if disabled{0x666666}else{accent};
-            self.box_px(RECT{left:pad,right:r.right-pad,top:track,bottom:track+self.p(4)},2,0x404040,0x404040);
-            if knob>pad{self.box_px(RECT{left:pad,right:knob,top:track,bottom:track+self.p(4)},2,color,color);}
-            if focus{self.box_px(RECT{left:knob-self.p(11),right:knob+self.p(11),top:track-self.p(9),bottom:track+self.p(13)},11,halo(accent),halo(accent));}
-            self.box_px(RECT{left:knob-self.p(7),right:knob+self.p(7),top:track-self.p(5),bottom:track+self.p(9)},7,color,color);
+            self.box_px(RECT{left:pad,right:r.right-pad,top:track,bottom:track+self.p(4)},FULL,0x404040,0x404040);
+            if knob>pad{self.box_px(RECT{left:pad,right:knob,top:track,bottom:track+self.p(4)},FULL,color,color);}
+            if focus{self.box_px(RECT{left:knob-self.p(11),right:knob+self.p(11),top:track-self.p(9),bottom:track+self.p(13)},FULL,halo(accent),halo(accent));}
+            self.box_px(RECT{left:knob-self.p(7),right:knob+self.p(7),top:track-self.p(5),bottom:track+self.p(9)},FULL,color,color);
         }else{
             if id==75{
                 let size=self.p(18);
@@ -341,9 +435,9 @@ impl Canvas{
                 let x=r.right-self.p(62);
                 let y=r.bottom/2-self.p(11);
                 let color=if on{accent}else{0x494949};
-                self.box_px(RECT{left:x,top:y,right:x+self.p(42),bottom:y+self.p(22)},11,color,color);
+                self.box_px(RECT{left:x,top:y,right:x+self.p(42),bottom:y+self.p(22)},FULL,color,color);
                 let k=x+self.p(if on{23}else{3});
-                self.box_px(RECT{left:k,top:y+self.p(3),right:k+self.p(16),bottom:y+self.p(19)},8,if on{ink}else{BG},if on{ink}else{BG});
+                self.box_px(RECT{left:k,top:y+self.p(3),right:k+self.p(16),bottom:y+self.p(19)},FULL,if on{ink}else{BG},if on{ink}else{BG});
                 r.right=x-self.p(8);
             }
             self.write(label,r,if primary || nav || id==20{1}else{0},fg,DT_SINGLELINE|DT_VCENTER|if left{DT_LEFT}else{DT_CENTER});
@@ -495,6 +589,56 @@ mod tests{
         KEYS.store(false,std::sync::atomic::Ordering::Relaxed);
         SCENE.set(None);
     }}
+    // Without this, circles and corners look like stairs.
+    #[test] fn edges_are_smooth_and_stay_inside(){unsafe{
+        let scene=|scale|Scene{page:0,fonts:[0;6],scale,prefs:Settings::default(),icon:0,active:false,pending:false,offered:true,unusable:None};
+        const N:i32=64;
+        const BACK:u32=0x101010;
+        let picture=|compose:&dyn Fn(HDC)|{
+            let dc=CreateCompatibleDC(0);
+            let mut info:BITMAPINFO=zeroed();
+            (info.bmiHeader.biSize,info.bmiHeader.biWidth,info.bmiHeader.biHeight)=(40,N,-N);
+            (info.bmiHeader.biPlanes,info.bmiHeader.biBitCount)=(1,32);
+            let mut data=std::ptr::null_mut();
+            let bmp=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&mut data,0,0);
+            let old=SelectObject(dc,bmp);
+            Canvas{dc,s:scene(1.0)}.flat(0,0,N,N,BACK);
+            compose(dc);
+            GdiFlush();
+            let pixels=std::slice::from_raw_parts(data as *const u32,(N*N) as usize).iter().map(|p|p&0xffffff).collect::<Vec<_>>();
+            SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
+            pixels
+        };
+        for (w,h,radius,scale) in [(24,24,12,1.0),(21,21,7,1.5),(42,22,11,1.75),(43,37,7,1.0),(50,7,2,1.75),(5,5,9,1.0),(1,1,3,1.0)]{
+            let r=RECT{left:6,top:5,right:6+w,bottom:5+h};
+            let at=|p:&[u32],x:i32,y:i32|p[((5+y)*N+6+x) as usize];
+            for (name,fill,border,line) in [("plain",Some(0xffffff),0xffffff,1),("bordered",Some(0x404040),0xffffff,1),("outline",None,0xffffff,2)]{
+                let p=picture(&|dc|Canvas{dc,s:scene(scale)}.round(r,radius,fill,border,line));
+                let name=format!("{name} {w} x {h}");
+                for y in 0..N{for x in 0..N{
+                    if !(6..6+w).contains(&x) || !(5..5+h).contains(&y){assert_eq!(p[(y*N+x) as usize],BACK,"{name}: {x} {y}");}
+                }}
+                // The four corners are the same, and the parts meet without a gap.
+                for y in 0..h{for x in 0..w{
+                    let here=at(&p,x,y);
+                    assert!(here==at(&p,w-1-x,y) && here==at(&p,x,h-1-y),"{name}: {x} {y}");
+                }}
+                if w<20 || h<20{continue}
+                assert_eq!(at(&p,w/2,h/2),fill.unwrap_or(BACK),"{name}");
+                // Even the top of a circle is a little round.
+                assert!(at(&p,w/2,0)&0xff>0xf0 && at(&p,0,0)==BACK,"{name}");
+                let between=p.iter().filter(|&&c|c!=BACK && c!=0xffffff && Some(c)!=fill).count();
+                assert!(between>=12,"{name}: {between}");
+            }
+        }
+    }}
+    #[test] fn a_smaller_picture_keeps_its_colours(){
+        let plain=[[9,200,255,0];128*128];
+        for size in [1,28,42,49,128]{for i in 0..size*size{assert_eq!(average(&plain,128,size,i),plain[0],"{size} {i}");}}
+        // Half of the middle pixel is white.
+        assert_eq!([0,1,2].map(|i|average(&[[0;4],[0;4],[0;4],[255;4],[255;4],[255;4],[0;4],[0;4],[0;4],[255;4],[255;4],[255;4],[0;4],[0;4],[0;4],[255;4],[255;4],[255;4],
+            [0;4],[0;4],[0;4],[255;4],[255;4],[255;4],[0;4],[0;4],[0;4],[255;4],[255;4],[255;4],[0;4],[0;4],[0;4],[255;4],[255;4],[255;4]],6,3,i)[0]),[0,128,255]);
+    }
     #[test] fn the_menu_lists_every_ratio_and_marks_problems(){
         let offered=[PRESETS[0].0,PRESETS[2].0,PRESETS[6].0,PRESETS[10].0,crate::BASE];
         let text=|preset|rows(Settings{preset,..Settings::default()},&offered).into_iter().map(|r|{
