@@ -2,16 +2,26 @@
 //! adapter may change. No driver restart, timing calculation or GPU switching.
 use crate::{guard, journal, modes, root, win, Mode, Result};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::{Read, Write}, path::Path, ptr::null, time::{SystemTime, UNIX_EPOCH}};
+use std::{fs, io::{Read, Write}, path::Path, ptr::null, sync::mpsc, time::{Duration, SystemTime, UNIX_EPOCH}};
 use windows_sys::Win32::{Devices::Display::*, Foundation::LUID, System::Registry::*};
 
 const VALUE:&str="DALNonStandardModesBCD1";
 const CLASS:&str=r"{4d36e968-e325-11ce-bfc1-08002be10318}\";
-const BAD_LIST:&str="Compatible AMD scaled resolution list not found";
-const GPU:&str="Requires one active AMD adapter driving the built-in screen";
+const NO_LIST:&str="This AMD driver has no list of extra resolutions, so nothing can be added or undone here";
+const BAD_LIST:&str="The resolution list of this AMD driver has an unknown format. Nothing was changed";
+const FULL:&str="The resolution list of this AMD driver is full. Nothing was changed";
+const UNKNOWN:&str="Windows did not identify the graphics adapter of the laptop screen. Nothing was changed";
+const NOT_AMD:&str="The laptop screen does not run on AMD graphics. This feature changes only the list of an AMD driver";
+const SEVERAL:&str="Windows reports more than one active graphics adapter. This feature needs the AMD one alone";
+const SECOND:&str="Disconnect the other screen first";
+const SLOW:&str="Windows took too long to describe the display. Nothing was changed. Try again";
 const CHANGED:&str="Display or driver list changed. Try again";
 const NO_BACKUP:&str="Undo requires a matching backup, the same driver and an unchanged list";
-const VERIFY:&str="Could not verify the updated list. Inspect the driver before retrying";
+const NEW_DRIVER:&str="The AMD driver changed after this addition, so it cannot be undone here";
+// What is known about the list after a write that did not go as planned.
+const UNCHANGED:&str="Windows did not accept the change. The AMD list is as it was before";
+const UNCONFIRMED:&str="The AMD list was changed, but Windows did not confirm that it is stored. Restart Windows, then use Check Hz to see the result";
+const VERIFY:&str="The AMD list could not be verified after the change. Restart Windows and use Check Hz before trying again";
 type Row=[u8;8];
 
 fn decimal(n:u32)->[u8;2]{
@@ -28,7 +38,8 @@ fn valid(data:&[u8])->bool{
         data.iter().all(|b|b>>4<=9 && b&15<=9)
 }
 fn candidate(data:&[u8],desktop:Mode,requested:[u32;2],offered:&[Mode],test:impl Fn(Mode)->bool)->Result<Row>{
-    guard(valid(data) && data.len()<2048,BAD_LIST)?;
+    guard(valid(data),BAD_LIST)?;
+    guard(data.len()<2048,FULL)?;
     let [_,_,hz,depth]=desktop;
     let [w,h]=requested;
     guard(modes::desktop(desktop),"Unsupported desktop format")?;
@@ -36,7 +47,7 @@ fn candidate(data:&[u8],desktop:Mode,requested:[u32;2],offered:&[Mode],test:impl
     let proposed=[w,h,hz,depth];
     guard(!offered.contains(&proposed) && !test(proposed),"Already available. Select this mode on Display")?;
     let mut rows:Vec<_>=data.chunks_exact(8).collect();
-    guard(!rows.iter().any(|row|dimensions(row)==requested),"Already saved. Restart Windows and check available rates")?;
+    guard(!rows.iter().any(|row|dimensions(row)==requested),"Already in the AMD list. Restart Windows, then use Check Hz")?;
     // Only unambiguous default-depth rows with automatic or matching refresh.
     // Copy the entire suffix from a known working mode just as 1.3.0 did.
     rows.retain(|row|row[4..6]==[0;2] && (row[6..]==[0;2] || row[6..]==decimal(hz)));
@@ -53,7 +64,7 @@ fn candidate(data:&[u8],desktop:Mode,requested:[u32;2],offered:&[Mode],test:impl
         entry[4..].copy_from_slice(&row[4..]);
         return Ok(entry)
     }
-    Err("No compatible AMD reference at this refresh rate. Choose an existing resolution".into())
+    Err(format!("The AMD list has no entry that works at {hz} Hz and could be copied. Choose an existing resolution"))
 }
 
 // The same format as 1.3.0. Backup files never supply registry paths, values,
@@ -91,14 +102,18 @@ fn undo(folder:&Path,identity:&str,data:&[u8])->Result<Vec<u8>>{
         !old.chunks_exact(8).any(|r|r[..4]==row[..4]) &&
         old.chunks_exact(8).any(|r|r[4..]==row[4..]),NO_BACKUP)?;
     let (before,record)=(hex(old),hex(row));
+    let mut reason=NO_BACKUP;
     for f in fs::read_dir(folder).map_err(|_|NO_BACKUP)?.flatten(){
         let path=f.path();
         if !f.file_type().is_ok_and(|t|t.is_file()) || !path.extension().is_some_and(|s|s.eq_ignore_ascii_case("json")){continue}
-        if Backup::read(&path).is_some_and(|b|b.identity.eq_ignore_ascii_case(identity) && b.before==before && b.record==record){
-            return Ok(old.to_vec())
-        }
+        if Backup::read(&path).is_some_and(|b|{
+            let list=b.before==before && b.record==record;
+            let driver=b.identity.eq_ignore_ascii_case(identity);
+            if list && !driver{reason=NEW_DRIVER;}
+            list && driver
+        }){return Ok(old.to_vec())}
     }
-    Err(NO_BACKUP.into())
+    Err(reason.into())
 }
 
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
@@ -108,37 +123,52 @@ impl Key{
     fn open(path:&str,access:u32)->Result<Self>{
         let mut h=0;
         guard(unsafe{RegOpenKeyExW(HKEY_LOCAL_MACHINE,wide(path).as_ptr(),0,access|KEY_WOW64_64KEY,&mut h)}==0,
-            "Cannot open the AMD driver settings")?;
+            "Cannot open the driver settings. Nothing was changed")?;
         Ok(Self(h))
     }
-    fn value(&self,name:&str,expected:u32)->Result<Vec<u8>>{
+    fn value(&self,name:&str,expected:u32)->Result<Option<Vec<u8>>>{
         let mut bytes=vec![0u8;2048];
         let (mut kind,mut n)=(0,bytes.len() as u32);
         let code=unsafe{RegQueryValueExW(self.0,wide(name).as_ptr(),null(),&mut kind,bytes.as_mut_ptr(),&mut n)};
+        if code==2{return Ok(None)}
         guard(code==0 && kind==expected,BAD_LIST)?;
         bytes.truncate(n as usize);
-        Ok(bytes)
+        Ok(Some(bytes))
     }
-    fn table(&self)->Result<Vec<u8>>{
-        let data=self.value(VALUE,REG_BINARY)?;
-        guard(valid(&data),BAD_LIST)?;
-        Ok(data)
+}
+// The list in the registry. Tests replace only these three calls.
+trait List{
+    fn table(&self)->Result<Vec<u8>>;
+    fn write(&self,data:&[u8])->bool;
+    fn flush(&self)->bool;
+}
+impl List for Key{
+    fn table(&self)->Result<Vec<u8>>{checked(self.value(VALUE,REG_BINARY)?)}
+    fn write(&self,data:&[u8])->bool{
+        unsafe{RegSetValueExW(self.0,wide(VALUE).as_ptr(),0,REG_BINARY,data.as_ptr(),data.len() as u32)==0}
     }
-    fn replace(&self,old:&[u8],after:&[u8])->Result<()>{
-        guard(self.table()?==old,CHANGED)?;
-        unsafe{
-            guard(RegSetValueExW(self.0,wide(VALUE).as_ptr(),0,REG_BINARY,after.as_ptr(),after.len() as u32)==0,
-                "Could not write the AMD resolution list")?;
-            guard(RegFlushKey(self.0)==0,VERIFY)?;
-        }
-        guard(self.table().is_ok_and(|v|v==after),VERIFY)
+    fn flush(&self)->bool{unsafe{RegFlushKey(self.0)==0}}
+}
+fn checked(data:Option<Vec<u8>>)->Result<Vec<u8>>{
+    let data=data.ok_or(NO_LIST)?;
+    guard(valid(&data),BAD_LIST)?;
+    Ok(data)
+}
+fn replace(list:&impl List,old:&[u8],after:&[u8])->Result<()>{
+    guard(list.table()?==old,CHANGED)?;
+    let stored=list.write(after) && list.flush();
+    // Only the list itself tells what a failed step has left behind.
+    match list.table(){
+        Ok(now) if now==after=>guard(stored,UNCONFIRMED),
+        Ok(now) if now==old=>Err(UNCHANGED.into()),
+        _=>Err(VERIFY.into())
     }
 }
 fn driver_name(bytes:&[u8])->Result<String>{
     let len=CLASS.len()+4;
-    guard(bytes.len()==(len+1)*2 && bytes[len*2..]==[0,0] && bytes.chunks_exact(2).all(|b|b[1]==0 && b[0].is_ascii()),GPU)?;
+    guard(bytes.len()==(len+1)*2 && bytes[len*2..]==[0,0] && bytes.chunks_exact(2).all(|b|b[1]==0 && b[0].is_ascii()),UNKNOWN)?;
     let name:String=bytes[..len*2].iter().step_by(2).map(|v|*v as char).collect();
-    guard(name[..CLASS.len()].eq_ignore_ascii_case(CLASS) && name[CLASS.len()..].bytes().all(|b|b.is_ascii_digit()),GPU)?;
+    guard(name[..CLASS.len()].eq_ignore_ascii_case(CLASS) && name[CLASS.len()..].bytes().all(|b|b.is_ascii_digit()),UNKNOWN)?;
     Ok(name)
 }
 
@@ -160,13 +190,26 @@ fn adapter_matches(path:&str,id:&str)->bool{
         parts.iter().all(|s|!s.is_empty() && s.bytes().all(|b|b.is_ascii_alphanumeric() || b"_&-".contains(&b))) &&
         path.to_ascii_uppercase().starts_with(&format!(r"\\?\{}#{{",id.replace('\\',"#")))
 }
+// The route of the screen decides which adapter counts. Windows lists an idle NVIDIA card of a
+// hybrid laptop without a resolution, so it is not among the active ones.
+fn choose(path:&str,panel:&str,monitors:&[Panel],mut active:Vec<Adapter>)->Result<Adapter>{
+    guard(path.to_ascii_uppercase().starts_with(r"\\?\PCI#VEN_1002&"),NOT_AMD)?;
+    guard(monitors.len()<2,SECOND)?;
+    guard(monitors.len()==1 && monitors[0].id.eq_ignore_ascii_case(panel) && monitors[0].status=="OK",
+        "Windows reports a problem with the laptop screen. Restart Windows and try again")?;
+    guard(active.len()<2,SEVERAL)?;
+    let gpu=active.pop().ok_or(UNKNOWN)?;
+    guard(adapter_matches(path,&gpu.id) && !gpu.version.is_empty() &&
+        gpu.version.bytes().all(|b|b.is_ascii_digit() || b==b'.') && !gpu.name.trim().is_empty(),UNKNOWN)?;
+    Ok(gpu)
+}
+// Runs on a thread of its own, because WMI has no time limit and the window waits for the answer.
+fn within<T:Send+'static>(limit:Duration,ask:impl FnOnce()->Result<T>+Send+'static)->Result<T>{
+    let (tx,rx)=mpsc::channel();
+    std::thread::spawn(move||{let _=tx.send(ask());});
+    rx.recv_timeout(limit).map_err(|_|SLOW)?
+}
 fn adapter(route:&win::Path,panel:&str)->Result<Adapter>{
-    let connection=wmi::WMIConnection::new().map_err(|_|GPU)?;
-    let monitors:Vec<Panel>=connection.raw_query("SELECT DeviceID, Status FROM Win32_PnPEntity WHERE PNPClass = 'Monitor' AND Present = TRUE").map_err(|_|GPU)?;
-    guard(monitors.len()==1 && monitors[0].id.eq_ignore_ascii_case(panel) && monitors[0].status=="OK","Use one healthy laptop screen")?;
-    let mut active:Vec<Adapter>=connection.raw_query("SELECT PNPDeviceID, DriverVersion, Name FROM Win32_VideoController WHERE CurrentHorizontalResolution > 0").map_err(|_|GPU)?;
-    guard(active.len()==1,GPU)?;
-    let gpu=active.remove(0);
     let [low,high]=route.adapter_luid();
     let mut request=DISPLAYCONFIG_ADAPTER_NAME{
         header:DISPLAYCONFIG_DEVICE_INFO_HEADER{r#type:DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
@@ -174,12 +217,16 @@ fn adapter(route:&win::Path,panel:&str)->Result<Adapter>{
             adapterId:LUID{LowPart:low,HighPart:high as i32},id:0},
         adapterDevicePath:[0;128],
     };
-    guard(unsafe{DisplayConfigGetDeviceInfo(&mut request.header)}==0,GPU)?;
-    let n=request.adapterDevicePath.iter().position(|b|*b==0).ok_or(GPU)?;
-    let path=String::from_utf16(&request.adapterDevicePath[..n]).map_err(|_|GPU)?;
-    guard(adapter_matches(&path,&gpu.id) && !gpu.version.is_empty() &&
-        gpu.version.bytes().all(|b|b.is_ascii_digit() || b==b'.') && !gpu.name.trim().is_empty(),GPU)?;
-    Ok(gpu)
+    guard(unsafe{DisplayConfigGetDeviceInfo(&mut request.header)}==0,UNKNOWN)?;
+    let n=request.adapterDevicePath.iter().position(|b|*b==0).ok_or(UNKNOWN)?;
+    let path=String::from_utf16(&request.adapterDevicePath[..n]).map_err(|_|UNKNOWN)?;
+    let (monitors,active)=within(Duration::from_secs(10),||{
+        let connection=wmi::WMIConnection::new().map_err(|_|UNKNOWN)?;
+        let monitors:Vec<Panel>=connection.raw_query("SELECT DeviceID, Status FROM Win32_PnPEntity WHERE PNPClass = 'Monitor' AND Present = TRUE").map_err(|_|UNKNOWN)?;
+        let active:Vec<Adapter>=connection.raw_query("SELECT PNPDeviceID, DriverVersion, Name FROM Win32_VideoController WHERE CurrentHorizontalResolution > 0").map_err(|_|UNKNOWN)?;
+        Ok((monitors,active))
+    })?;
+    choose(&path,panel,&monitors,active)
 }
 
 struct State{
@@ -187,8 +234,8 @@ struct State{
 }
 impl State{
     fn ready()->Result<()>{
-        guard(matches!(journal().try_exists(),Ok(false)) && !win::game()?.0,
-            "Close VALORANT and finish recovery before editing resolutions")
+        guard(matches!(journal().try_exists(),Ok(false)),"Open Recovery and restore the desktop before editing resolutions")?;
+        guard(!win::game()?.0,"Close VALORANT before editing resolutions")
     }
     fn verify(&self)->Result<()>{
         Self::ready()?;
@@ -204,7 +251,7 @@ impl State{
         let desktop=win::current()?;
         let gpu=adapter(&path,&panel)?;
         let device=Key::open(&format!(r"SYSTEM\CurrentControlSet\Enum\{}",gpu.id),KEY_QUERY_VALUE)?;
-        let driver=driver_name(&device.value("Driver",REG_SZ)?)?;
+        let driver=driver_name(&device.value("Driver",REG_SZ).ok().flatten().ok_or(UNKNOWN)?)?;
         let key=format!(r"SYSTEM\CurrentControlSet\Control\Class\{driver}");
         let data=Key::open(&key,KEY_QUERY_VALUE)?.table()?;
         let identity=format!("{}|{driver}|{}",gpu.id,gpu.version);
@@ -226,7 +273,7 @@ pub fn edit(request:Option<[u32;2]>,confirm:impl FnOnce(&str)->bool)->Result<boo
         |next,after|{
             let key=Key::open(&next.key,KEY_QUERY_VALUE|KEY_SET_VALUE)?;
             next.verify()?;
-            key.replace(&next.data,after)
+            replace(&key,&next.data,after)
         })
 }
 
@@ -341,7 +388,9 @@ mod tests{
         assert_eq!(undo(&dir,"CARD|driver|1",&data).unwrap(),ROW);
         assert!(undo(&dir,"card|driver|2",&data).is_err());
         assert!(undo(&dir,"card|driver|1",&[ADD,ROW].concat()).is_err());
-        for malformed in [json.replace("1740","1741"),json.replace("1920","1280"),json.replace("identity","other"),"x".repeat(8193)]{
+        assert_eq!(undo(&dir,"card|driver|2",&data),Err(NEW_DRIVER.into()));
+        for malformed in [String::new(),"{".into(),"[]".into(),"[\"card|driver|1\",\"1920120000000165\",\"1740120000000165\"]".into(),
+            json.replace("}",",\"path\":\"x\"}"),json.replace("1740","1741"),json.replace("1920","1280"),json.replace("identity","other"),"x".repeat(8193)]{
             fs::write(&file,malformed).unwrap();
             assert!(undo(&dir,"card|driver|1",&data).is_err());
         }
@@ -383,5 +432,131 @@ mod tests{
         assert_eq!(transact(&dir,None,|_|true,added,propose,|_,after|{assert_eq!(after,ROW);Ok(())}),Ok(true));
         assert_eq!(fs::read_dir(&dir).unwrap().count(),1);
         assert!(transact(&dir,None,|_|{fs::remove_dir_all(&dir).unwrap();true},added,propose,|_,_|panic!()).is_err());
+    }
+    fn card(id:&str)->Adapter{Adapter{id:id.into(),version:"31.0.1.2".into(),name:"Example".into()}}
+    fn screen(id:&str,status:&str)->Panel{Panel{id:id.into(),status:status.into()}}
+    #[test]
+    fn only_the_amd_adapter_of_the_screen_is_chosen(){
+        const AMD:&str=r"PCI\VEN_1002&DEV_1234&SUBSYS_0&REV_C1\4&1&0&0041";
+        const NVIDIA:&str=r"PCI\VEN_10DE&DEV_1234&SUBSYS_0&REV_A1\4&2&0&0008";
+        const OTHER:&str=r"PCI\VEN_1002&DEV_1234&SUBSYS_0&REV_C1\4&1&0&0042";
+        let path=|id:&str|format!(r"\\?\{}#{{5b45201d-f2f2-4f3b-85bb-30ff1f953599}}",id.replace('\\',"#"));
+        let one=||vec![screen("panel","OK")];
+        let ask=|on:&str,screens:Vec<Panel>,cards:Vec<Adapter>|choose(&path(on),"PANEL",&screens,cards).map(|a|a.id);
+        assert_eq!(ask(AMD,one(),vec![card(AMD)]),Ok(AMD.into()));
+        for (on,screens,cards,reason) in [
+            (NVIDIA,one(),vec![card(NVIDIA)],NOT_AMD),
+            (r"PCI\VEN_8086&DEV_1\3",one(),vec![card(AMD)],NOT_AMD),
+            // The screen runs on NVIDIA although an AMD adapter is active, and the other way round.
+            (NVIDIA,one(),vec![card(AMD)],NOT_AMD),
+            (AMD,one(),vec![card(NVIDIA)],UNKNOWN),
+            (AMD,one(),vec![card(OTHER)],UNKNOWN),
+            (AMD,one(),vec![card(AMD),card(NVIDIA)],SEVERAL),
+            (AMD,one(),vec![],UNKNOWN),
+            (AMD,vec![screen("panel","OK"),screen("second","OK")],vec![card(AMD)],SECOND),
+        ]{assert_eq!(ask(on,screens,cards),Err(reason.into()),"{on}");}
+        for screens in [vec![],vec![screen("second","OK")],vec![screen("panel","Error")]]{assert!(ask(AMD,screens,vec![card(AMD)]).is_err());}
+        for version in ["","31.0|x"]{assert!(ask(AMD,one(),vec![Adapter{version:version.into(),..card(AMD)}]).is_err());}
+    }
+    #[test]
+    fn a_silent_windows_does_not_hold_the_window(){
+        let (release,wait)=mpsc::channel::<()>();
+        assert_eq!(within(Duration::from_millis(20),move||{let _=wait.recv();Ok(1)}),Err(SLOW.into()));
+        drop(release);
+        assert_eq!(within(Duration::from_secs(10),||Ok(1)),Ok(1));
+        assert_eq!(within(Duration::from_secs(10),||Err::<(),_>(UNKNOWN.into())),Err(UNKNOWN.into()));
+    }
+    #[test]
+    fn table_sizes_and_reasons(){
+        for n in 0..=2100{
+            assert_eq!(valid(&vec![0x11;n]),n>=8 && n<=2048 && n%8==0,"{n}");
+        }
+        for b in 0..=255u8{assert_eq!(valid(&[b;8]),b>>4<10 && b&15<10,"{b}");}
+        assert_eq!(checked(None),Err(NO_LIST.into()));
+        assert_eq!(checked(Some(vec![0xaa;8])),Err(BAD_LIST.into()));
+        assert_eq!(checked(Some(ROW.to_vec())),Ok(ROW.to_vec()));
+        // 255 entries leave room for exactly one more, as in 1.3.0.
+        let mut rows=ROW.to_vec();
+        for n in 1..255{rows.extend([0x11,decimal(n)[1],0x10,decimal(n)[0],0,0,0,0]);}
+        let ask=|data:&[u8]|candidate(data,DESKTOP,SIZE,&[WORKING],|m|m==WORKING);
+        assert_eq!(ask(&rows),Ok(ADD));
+        rows.extend([0x12,0,0x10,0,0,0,0,0]);
+        assert_eq!(ask(&rows),Err(FULL.into()));
+        // A full list can still be undone.
+        let dir=folder();
+        rows.truncate(2040);
+        Backup{identity:"a".into(),before:hex(&rows),record:hex(&ADD)}.save(&dir).unwrap();
+        assert_eq!(undo(&dir,"a",&[&rows[..],&ADD].concat()),Ok(rows));
+        fs::remove_dir_all(dir).unwrap();
+        // The size counts as present whatever its rate or depth, and such rows are never copied.
+        for rest in [[0,0,0,0x60],[0,0x32,0x01,0x65]]{
+            let mut same=ADD;
+            same[4..].copy_from_slice(&rest);
+            assert!(ask(&[ROW,same].concat()).unwrap_err().starts_with("Already in"));
+            let mut other=ROW;
+            other[4..].copy_from_slice(&rest);
+            assert!(ask(&other).unwrap_err().contains("165 Hz"));
+            assert_eq!(ask(&[ROW,other].concat()),Ok(ADD));
+        }
+    }
+    // What the driver's list does on each step: refuse, or hold something else afterwards.
+    struct Fake{now:std::cell::RefCell<Vec<u8>>,accepts:bool,stores:bool,then:Option<Vec<u8>>,writes:std::cell::Cell<u32>}
+    impl List for Fake{
+        fn table(&self)->Result<Vec<u8>>{checked(Some(self.now.borrow().clone()))}
+        fn write(&self,data:&[u8])->bool{
+            self.writes.set(self.writes.get()+1);
+            if self.accepts{*self.now.borrow_mut()=self.then.clone().unwrap_or(data.to_vec());}
+            self.accepts
+        }
+        fn flush(&self)->bool{self.stores}
+    }
+    #[test]
+    fn a_failed_write_says_what_it_left_behind(){
+        let after=[ROW,ADD].concat();
+        for (accepts,stores,then,answer) in [
+            (true,true,None,Ok(())),
+            (true,false,None,Err(UNCONFIRMED.to_string())),
+            (false,true,None,Err(UNCHANGED.into())),
+            (true,true,Some(ROW.to_vec()),Err(UNCHANGED.into())),
+            (true,true,Some(ADD.to_vec()),Err(VERIFY.into())),
+            (true,false,Some(vec![]),Err(VERIFY.into())),
+        ]{
+            let dir=folder();
+            let list=Fake{now:ROW.to_vec().into(),accepts,stores,then,writes:0.into()};
+            assert_eq!(transact(&dir,Some(SIZE),|_|true,current,propose,|s,after|replace(&list,&s.data,after)).map(|_|()),answer);
+            // Undo works exactly when the addition is in the list, whatever was reported.
+            let now=list.now.borrow().clone();
+            assert_eq!(undo(&dir,"card|driver|1",&now).is_ok(),now==after);
+            fs::remove_dir_all(dir).unwrap();
+        }
+        // Another program was faster. Its list stays.
+        let list=Fake{now:ADD.to_vec().into(),accepts:true,stores:true,then:None,writes:0.into()};
+        assert_eq!(replace(&list,&ROW,&after),Err(CHANGED.into()));
+        assert_eq!((list.writes.get(),list.now.into_inner()),(0,ADD.to_vec()));
+    }
+    #[test]
+    fn additions_are_undone_in_reverse_order_among_other_files(){
+        let dir=folder();
+        let second:Row=[0x16,0x80,0x10,0x50,0,0,0x01,0x65];
+        let (one,two)=([ROW,ADD].concat(),[ROW,ADD,second].concat());
+        // As Windows PowerShell 5.1 writes it: byte order mark, aligned lines and escaped characters.
+        let id=r"PCI\VEN_1002&DEV_1234\4&1|{4d36e968-e325-11ce-bfc1-08002be10318}\0001|31.0.1.2";
+        let text=format!("\u{FEFF}{{\r\n    \"before\":  \"{}\",\r\n    \"identity\":  \"{}\",\r\n    \"record\":  \"{}\"\r\n}}\r\n",
+            hex(&ROW),id.replace('\\',r"\\").replace('&',r"\u0026"),hex(&ADD));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("20261231-120000-0000000.JSON"),&text).unwrap();
+        assert_eq!(undo(&dir,id,&one),Ok(ROW.to_vec()));
+        fs::write(dir.join("copy.json"),&text).unwrap();
+        fs::write(dir.join("damaged.json"),[0xff,0xfe,0]).unwrap();
+        fs::create_dir(dir.join("folder.json")).unwrap();
+        Backup{identity:id.to_ascii_lowercase(),before:hex(&one),record:hex(&second)}.save(&dir).unwrap();
+        assert_eq!(undo(&dir,id,&two),Ok(one.clone()));
+        assert_eq!(undo(&dir,id,&one),Ok(ROW.to_vec()));
+        assert!(undo(&dir,id,&ROW).is_err());
+        // Any edit by another program ends it: a new last entry, one in front, or a changed one.
+        for edited in [[ROW,ADD,ROW].concat(),[second,ROW,ADD].concat(),[second,ADD].concat()]{
+            assert_eq!(undo(&dir,id,&edited),Err(NO_BACKUP.into()));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }
