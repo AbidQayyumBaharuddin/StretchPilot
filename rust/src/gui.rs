@@ -1230,6 +1230,15 @@ mod tests{
         DestroyWindow(h);
         assert_eq!(std::iter::from_fn(deferred).collect::<Vec<_>>(),[80,83,86,90,91,74,71]);
     }}
+    // Losing one of these leaves the app open while a setup waits for it, or hides a finished session.
+    #[test] fn nothing_the_app_or_windows_reports_is_lost_behind_a_dialog(){
+        let reports=[71,73,74].into_iter().chain(80..=91);
+        for code in 0..=300{
+            while deferred().is_some(){}
+            defer(code);
+            assert_eq!(deferred(),reports.clone().find(|&r|r==code),"{code}");
+        }
+    }
     #[test] fn end_of_session_waits_for_restoration_but_not_forever(){
         let mut left=3;
         let mut turns=0;

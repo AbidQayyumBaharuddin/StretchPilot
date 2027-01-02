@@ -20,6 +20,8 @@ struct Machine {
     route_changed: bool,
     route_error: Option<&'static str>,
     panel_error: Option<&'static str>,
+    // Another monitor on the same route.
+    replaced: bool,
     // Route queries that fail while Windows re-enumerates after a change.
     settling: u32,
     unready: u32,
@@ -79,7 +81,7 @@ impl Machine {
             mode: BASE, disabled: false, brightness: 60, saved: None,
             armed: false, game: false, launches: vec![], fail: vec![],
             stop_after: None, events: vec![], mismatch: false, route_changed: false,
-            route_error: None, panel_error: None, settling: 0, unready: 0, blocked: 0, lock_in_game: 0,
+            route_error: None, panel_error: None, replaced: false, settling: 0, unready: 0, blocked: 0, lock_in_game: 0,
             desktop: BASE, unplugged: false, unplugged_late: false, refuse_late: false, plug_after: None, screen: 0, alone: false, route_after_screen: false, asked: 0,
             at_launch: None, at_exit: None, meanwhile: None, base: BASE, usual: BASE, rates: vec![], follow: false, before: vec![], on_read: None, unreadable: None, told: vec![], leave: None, dark: 0, before_read: None, unlisted_after: None, refused: None, found: (BASE, BASE, 60, false), skipped: vec![],
         }
@@ -191,7 +193,7 @@ mod win {
     impl Path {
         pub fn same(&self, other: &Self) -> bool { self.0 == other.0 }
         pub fn panel(&self) -> Result<String> {
-            pc(|m| m.panel_error.map_or(Ok("fake".into()), |e| Err(e.into())))
+            pc(|m| m.panel_error.map_or(Ok(if m.replaced { "other" } else { "fake" }.into()), |e| Err(e.into())))
         }
     }
     pub use crate::win::{RouteError, ONLY_LAPTOP};
@@ -1615,4 +1617,72 @@ fn a_correction_during_restoration_does_not_undo_a_later_rate() {
     pc(|m| { *m = Machine::new(); m.launches = vec![75]; (m.mismatch, m.unplugged) = (true, true); m.meanwhile = Some(("exit", |m| m.charger(60))); });
     assert_eq!(execute(true).unwrap_err(), "end of script");
     pc(|m| { assert!(m.events.contains(&"keep")); assert_eq!((m.mode[2], m.desktop[2]), (60, 60)); assert!(m.saved.is_none()); });
+}
+
+#[test]
+fn preparation_ends_at_the_first_step_after_a_change() {
+    type Change = (&'static str, fn(&mut Machine));
+    let other: [Change; 2] = [("panel", |m| m.replaced = true), ("route", |m| m.route_changed = true)];
+    for (step, next) in [("arm", "brighten"), ("brighten", "disable")] {
+        for (name, change) in other {
+            pc(|m| { *m = Machine::new(); m.launches = vec![60]; m.meanwhile = Some((step, change)); });
+            // Nothing can be put back on another panel or route, so the record stays.
+            assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"), "{name} after {step}");
+            pc(|m| {
+                assert!(!m.events.contains(&next), "{name} after {step}: {next}");
+                assert!(!m.disabled && m.saved == Some(60), "{name} after {step}");
+            });
+        }
+    }
+    // A game that closes now does not get the stretch any more.
+    pc(|m| { *m = Machine::new(); m.launches = vec![60]; m.meanwhile = Some(("disable", |m| m.game = false)); });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| { m.restored(60); assert!(!m.events.contains(&"stretch")); });
+}
+
+#[test]
+fn neither_saved_mode_nor_record_is_touched_on_another_route() {
+    // The route changes after the saved mode was read and just before it would be replaced.
+    pc(|m| {
+        *m = Machine::new();
+        (m.launches, m.mismatch, m.unplugged_late) = (vec![60], true, true);
+        m.before_read = Some((0, |m| m.route_changed = true));
+    });
+    assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"));
+    pc(|m| assert!(m.before_read.is_none() && !m.events.contains(&"keep") && m.saved == Some(60)));
+    // The helper cannot start, and meanwhile nobody knows which display this is.
+    pc(|m| {
+        *m = Machine::new();
+        (m.launches, m.fail) = (vec![60], vec!["arm"]);
+        m.meanwhile = Some(("arm", |m| m.route_changed = true));
+    });
+    assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"));
+    pc(|m| assert!(!m.events.contains(&"clear") && m.saved == Some(60)));
+}
+
+#[test]
+fn a_mode_changed_while_brightness_returns_is_put_right_beside_the_game() {
+    pc(|m| {
+        (m.launches, m.mismatch) = (vec![60], true);
+        m.meanwhile = Some(("restore", |m| m.mode = [1280, 720, 60, 32]));
+    });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| {
+        m.restored(60);
+        // Before the wait for the game, which can take hours.
+        let wait = m.events.iter().position(|&e| e == "wait").unwrap();
+        assert_eq!(m.events[..wait].iter().filter(|&&e| e == "native").count(), 2);
+    });
+}
+
+#[test]
+fn waiting_uses_up_no_attempts_even_after_a_failed_one() {
+    for (name, obstacle) in [("another screen", (|m| m.screen = 100_000) as fn(&mut Machine)), ("locked", |m| m.blocked = 100_000)] {
+        pc(|m| {
+            *m = Machine::new();
+            (m.launches, m.fail, m.meanwhile) = (vec![60], vec!["native"], Some(("restore", obstacle)));
+        });
+        assert_eq!(execute(true).unwrap_err(), "end of script", "{name}");
+        pc(|m| { m.restored(60); assert!(m.fail.is_empty() && m.meanwhile.is_none(), "{name}"); });
+    }
 }
