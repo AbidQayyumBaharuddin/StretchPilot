@@ -12,7 +12,7 @@ fn bounded(input:impl Read)->Result<Vec<u8>>{
     Ok(data)
 }
 
-#[derive(serde::Serialize,serde::Deserialize,PartialEq,Debug)]
+#[derive(serde::Serialize,serde::Deserialize,Clone,PartialEq,Debug)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Snapshot {
     monitor_id:String,
@@ -63,7 +63,9 @@ impl Snapshot{
     fn supported(&self)->Result<()>{
         let path=format!(r"\\?\{}#{{GUID}}",self.monitor_id.replace('\\',"#"));
         guard(win::panel_id(&path)?==self.monitor_id && match (self.version,self.session){
-            (51,None)=>self.mode==BASE,
+            // Only a record from 1.3.0 has no process ID. That version ran on every laptop, and
+            // the builds of ours that wrote version 51 only on this one.
+            (51,None)=>if self.pid==0{crate::modes::desktop(self.mode)}else{self.mode==BASE},
             (52,Some([stretch,saved]))=>crate::modes::record(self.mode,stretch,saved),
             _=>false,
         } && self.brightness.is_none_or(|b|b<=100) &&
@@ -81,13 +83,12 @@ impl Snapshot{
             snapshot.validate()?;
             return Ok(snapshot)
         }
-        let old:Stable=serde_json::from_slice(body).map_err(|_|"Unknown journal")?;
+        let old:Stable=serde_json::from_slice(body).map_err(|_|if other_game(body){OTHER_GAME}else{"Unknown journal"})?;
         let snapshot=Self{monitor_id:old.monitor_id.to_ascii_uppercase(),mode:old.mode,session:None,
             disable_monitor:old.disable_monitor,brightness:old.brightness,version:old.version,pid:0};
         snapshot.supported()?;
         Ok(snapshot)
     }
-    pub fn save(&self)->Result<()>{self.save_to(&root(),||pause(50))}
     fn save_to(&self,folder:&std::path::Path,wait:impl FnMut())->Result<()>{
         self.validate()?;
         let (file,tmp)=(folder.join("recovery.json"),folder.join(format!("alpha2-{}.tmp",self.pid)));
@@ -105,6 +106,13 @@ impl Snapshot{
         if result.is_err(){let _=fs::remove_file(&tmp);}
         result.map_err(|e|e.to_string())
     }
+}
+pub fn save(record:&Snapshot)->Result<()>{record.save_to(&root(),||pause(50))}
+// Up to 1.2.0 a session could also be for another game. It changed only the resolution and
+// never saved it, so a restart of Windows undoes it. Nothing here can tell that the game is closed.
+const OTHER_GAME:&str="This record is from an earlier version and another game. Restart Windows, then open Recovery again";
+fn other_game(body:&[u8])->bool{
+    serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v|v["version"]==60 && v["game"].is_string())
 }
 // A scanner holding the record for a moment must not end recovery after a crash.
 fn open_journal()->Result<fs::File>{
@@ -126,11 +134,34 @@ pub struct Leftover{data:Vec<u8>,pub brightness:Option<u8>}
 // A macro only so that the crash tests below can run this exact code against
 // fake I/O, as simulation.rs does with session.rs. Names resolve where it is used.
 macro_rules! recovery_flow{()=>{
-fn load()->Result<Snapshot>{
+pub fn load()->Result<Snapshot>{
     Snapshot::decode(open_journal()?)
+}
+// An old record does not name the stretch. If 1.3.0 was started on a desktop that was still
+// stretched, its record holds the stretch. It never saved a mode, so a larger one that Windows
+// has saved is the real desktop then.
+fn doubtful(record:&Snapshot)->Result<bool>{
+    if record.session.is_some(){return Ok(false)}
+    let saved=win::saved()?;
+    Ok(saved[0]>record.mode[0] || saved[1]>record.mode[1])
+}
+fn describe(record:&Snapshot,path:win::Path)->Result<Display>{
+    crate::select_desktop(record.mode)?;
+    Ok(Display{path,id:record.monitor_id.clone(),brightness:record.brightness,record:Some(record.clone()),
+        stretch:record.session.map(|s|s[0]),saved:record.session.map_or(record.mode,|s|s[1])})
+}
+// The game may still be open after a crash of the app, or after Quit. The record stays until
+// it has closed and both modes were checked after that.
+fn outlast(display:&Display)->Result<()>{
+    log("Desktop restored. Waiting for VALORANT to exit.");
+    monitor::wait_for_exit(None,||Ok(()))?;
+    display.finish()?;
+    log("Recovery guard finished");
+    Ok(())
 }
 fn recover(record:&Snapshot,expected:Option<win::Path>)->Result<()>{
     guard(*record==load()?,"Recovery record changed")?;
+    let by_hand=expected.is_none();
     let path=if let Some(original)=expected{
         // Windows gives no route, or none with a screen, while it re-enumerates. Try those
         // again for a moment, never a known mismatch. On a locked PC or beside another
@@ -162,17 +193,28 @@ fn recover(record:&Snapshot,expected:Option<win::Path>)->Result<()>{
     };
     // Only the saved monitor devnode can be re-enabled. Verify its active
     // internal route before touching resolution or brightness.
-    crate::select_desktop(record.mode)?;
-    let display=Display{path,id:record.monitor_id.clone(),brightness:record.brightness,
-        stretch:record.session.map(|s|s[0]),saved:record.session.map_or(record.mode,|s|s[1])};
-    let mut recovery=Recovery(&display,true);
-    recovery.finish()
+    guard(!doubtful(record)?,"The saved session may hold the game resolution. Restart Windows, choose your resolution in display settings, then open Recovery again")?;
+    let display=describe(record,path)?;
+    // By hand only once the game is closed. The helper does not ask, it waits below.
+    if Recovery(&display,true).restore(||by_hand && win::game().is_ok_and(|g|!g.0))?{return Ok(())}
+    guard(!by_hand,CLOSE_FIRST)?;
+    outlast(&display)
 }
+const CLOSE_FIRST:&str="Close VALORANT before manual recovery";
 // Only reads. Passes when a session has left nothing changed except brightness.
 fn already_normal(record:Option<&Snapshot>)->Result<()>{
-    if let Some(r)=record{crate::select_desktop(r.mode)?}
+    match record{
+        Some(r) if !doubtful(r)?=>crate::select_desktop(r.mode)?,
+        // Nothing reliable says which desktop is the usual one. The size that the screen itself
+        // prefers cannot be a stretch.
+        _=>{
+            let now=win::current()?;
+            guard(win::route()?.native()?==now[..2],"Set Windows to its recommended resolution first")?;
+            crate::select_desktop(now)?;
+        }
+    }
     Display::healthy()?;
-    guard(normal(win::saved()?),"Windows has another desktop resolution saved. Choose yours again in display settings")?;
+    guard(normal(win::saved()?),OTHER_DESKTOP)?;
     guard(record.is_none_or(|r|win::problem(&r.monitor_id)!=Ok(22)),"The saved monitor is still disabled. Restart Windows and try again")
 }
 // Some means the record is of no use, but the display needs nothing from it.
@@ -180,8 +222,10 @@ fn already_normal(record:Option<&Snapshot>)->Result<()>{
 pub fn manual()->Result<Option<Leftover>>{
     // The guard of that session waits for this as well, and holds the lock meanwhile.
     guard(!win::other_screen(),win::ONLY_LAPTOP)?;
+    // So does one that restored the display and waits for the game to close.
+    guard(!win::game()?.0,CLOSE_FIRST)?;
     let _lock=win::arm()?;
-    guard(!win::game()?.0,"Close VALORANT before manual recovery")?;
+    guard(!win::game()?.0,CLOSE_FIRST)?;
     let data=bounded(open_journal()?)?;
     let (reason,record)=match Snapshot::decode(&data[..]){
         Ok(record)=>match recover(&record,None){
@@ -191,16 +235,18 @@ pub fn manual()->Result<Option<Leftover>>{
         Err(e)=>(e,None),
     };
     log(format!("Saved session not restored: {reason}"));
+    // It may have been opened meanwhile.
+    guard(!win::game()?.0,CLOSE_FIRST)?;
     match already_normal(record.as_ref()){
         Ok(())=>Ok(Some(Leftover{data,brightness:record.and_then(|r|r.brightness)})),
-        Err(_) if record.is_some()=>Err(reason),
+        Err(_) if record.is_some() || reason==OTHER_GAME=>Err(reason),
         Err(why)=>Err(format!("Saved session unreadable. {why}")),
     }
 }
 // Only after the user agreed. Everything is checked again, as time has passed.
 pub fn set_aside(left:&Leftover)->Result<()>{
     let _lock=win::arm()?;
-    guard(!win::game()?.0,"Close VALORANT before manual recovery")?;
+    guard(!win::game()?.0,CLOSE_FIRST)?;
     guard(bounded(open_journal()?)?==left.data,"Recovery record changed")?;
     already_normal(Snapshot::decode(&left.data[..]).ok().as_ref())?;
     put_away()
@@ -210,10 +256,16 @@ pub fn child()->Result<()>{
     let display=win::route()?;
     guard(display.panel()?==record.monitor_id && win::problem(&record.monitor_id)?==0 &&
           win::current()?==record.mode && record.session.is_none_or(|s|win::saved()==Ok(s[1])),"Panel changed before guard startup")?;
-    if disarmed()? {return Ok(())}
+    let order=orders()?;
+    if order==Order::Done{return Ok(())}
     if !journal().exists(){return Ok(())}
     // Do not race the parent, a new watcher, or a recovery already in progress.
     win::recovery_lock()?;
+    if order==Order::Wait{
+        // The app has restored and verified the display and is closing.
+        guard(record==load()?,"Recovery record changed")?;
+        return outlast(&describe(&record,display)?)
+    }
     log("Recovery guard detected unexpected shutdown");
     recover(&record,Some(display))
 }
@@ -221,7 +273,10 @@ pub fn child()->Result<()>{
 recovery_flow!();
 
 // A private pipe closes on parent exit. An explicit DONE disarms the
-// helper after successful recovery. The child has no console of its own.
+// helper after successful recovery. WAIT means that the display is restored, the
+// app is closing and the game is still open. The child has no console of its own.
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Order{Done,Wait,Lost}
 pub struct Watchdog(Child);
 impl Watchdog{
     pub fn start()->Result<Self>{Self::spawn("--recovery-guard")}
@@ -248,27 +303,35 @@ impl Watchdog{
         if let Some(mut pipe)=self.0.stdin.take(){let _=writeln!(pipe,"DONE");}
         let _=self.0.wait();
     }
+    // The helper goes on without the app. If it is gone, the record still protects the display.
+    pub fn hand_over(mut self){
+        if let Some(mut pipe)=self.0.stdin.take(){let _=writeln!(pipe,"WAIT");}
+    }
 }
-fn disarmed()->Result<bool>{
+fn orders()->Result<Order>{
     println!("ARMED");
     io::stdout().flush().map_err(|e|e.to_string())?;
     let mut line=String::new();
-    Ok(io::stdin().read_line(&mut line).is_ok() && line.trim()=="DONE")
+    Ok(match (io::stdin().read_line(&mut line),line.trim()){
+        (Ok(_),"DONE")=>Order::Done,
+        (Ok(_),"WAIT")=>Order::Wait,
+        _=>Order::Lost
+    })
 }
 pub fn probe()->Result<()>{
     // Exercise the real console-less IPC path, with no access to device operations.
-    for clean in [true,false]{
+    for (word,expected) in [("DONE",0),("WAIT",43),("",42)]{
         let mut helper=Watchdog::spawn("--probe-pipe")?;
         let mut pipe=helper.0.stdin.take().unwrap();
-        if clean{writeln!(pipe,"DONE").map_err(|e|e.to_string())?}
+        if !word.is_empty(){writeln!(pipe,"{word}").map_err(|e|e.to_string())?}
         drop(pipe);
         let code=helper.0.wait().map_err(|e|e.to_string())?.code();
-        guard(code==Some(if clean{0}else{42}),"Recovery pipe test failed")?;
+        guard(code==Some(expected),"Recovery pipe test failed")?;
     }
     Ok(())
 }
 pub fn probe_child()->!{
-    std::process::exit(match disarmed(){Ok(true)=>0,Ok(false)=>42,Err(_)=>1})
+    std::process::exit(match orders(){Ok(Order::Done)=>0,Ok(Order::Wait)=>43,Ok(Order::Lost)=>42,Err(_)=>1})
 }
 #[cfg(test)]
 mod tests{
@@ -396,7 +459,7 @@ mod tests{
         assert!(record.validate().is_err());
     }
     #[test] fn a_record_from_1_3_0_is_checked_as_strictly(){
-        for (from,to) in [("  60,","  101,"),("51","50"),("2560","1920"),("165","60"),("true","false"),("DISPLAY","PCI")]{
+        for (from,to) in [("  60,","  101,"),("51","50"),("2560","1500"),("165","22"),("true","false"),("DISPLAY","PCI")]{
             assert!(Snapshot::decode(&edited(from,to)[..]).is_err(),"{to}");
         }
         for (from,to) in [
@@ -405,6 +468,25 @@ mod tests{
             ("\"version\"","\"game\":\"cs2\",\"version\""),("\"version\"","\"version\":51,\"version\""),("\u{feff}","\u{feff}\u{feff}"),
         ]{rejected(&edited(from,to),"Unknown journal");}
         for end in [1,40,200]{rejected(&stable().as_bytes()[..end],"Unknown journal");}
+    }
+    #[test] fn a_record_from_1_3_0_may_be_for_any_laptop_desktop(){
+        let mode=|[w,h,hz,bits]:Mode|{
+            let text=stable().replace("2560",&w.to_string()).replace("1600",&h.to_string()).replace("165",&hz.to_string()).replace(" 32"," BITS");
+            Snapshot::decode(text.replace("BITS",&bits.to_string()).as_bytes())
+        };
+        for good in [BASE,[1920,1080,144,32],[1366,768,60,32],[2880,1800,120,32],[3840,2160,360,32],[2256,1504,59,32]]{
+            assert_eq!(mode(good).unwrap().mode,good);
+        }
+        for bad in [[1920,1080,144,24],[1920,1080,144,16],[640,480,60,32],[1080,1920,60,32],[8194,4320,60,32],[1920,1080,22,32]]{
+            assert_eq!(mode(bad),Err("Unsupported recovery record".into()),"{bad:?}");
+        }
+        // Our own version 51 builds only ran on one desktop.
+        rejected(&with("mode",serde_json::json!([1920,1080,144,32])),"Unsupported");
+    }
+    #[test] fn a_record_for_another_game_says_what_helps(){
+        let old=|version:u32|format!("\u{feff}{{\"version\":{version},\"monitorId\":\"DISPLAY\\\\ABC\\\\1\",\"game\":\"cs2\",\"brightness\":null,\"mode\":[1920,1080,144,32],\"disableMonitor\":false}}");
+        rejected(old(60).as_bytes(),OTHER_GAME);
+        rejected(old(61).as_bytes(),"Unknown journal");
     }
     #[test] fn a_record_put_away_is_kept_and_never_replaces_another(){
         let dir=Folder::new("keep");
@@ -517,7 +599,7 @@ mod tests{
 // Explicit imports only, so a missing fake cannot fall back to real Windows I/O.
 #[cfg(test)]
 mod crash{
-    use super::{bounded,Leftover,Snapshot};
+    use super::{bounded,Leftover,Order,Snapshot,OTHER_GAME};
     use crate::{desktop,guard,level,target,Mode,Result,BASE,OTHER_SCREEN,SKIPPED};
     use std::{cell::RefCell,sync::{atomic::Ordering,mpsc,Arc,Mutex},thread::JoinHandle,time::Instant};
     include!("session.rs");
@@ -529,9 +611,11 @@ mod crash{
     const GUARD:usize=1;
     const RESTARTED:usize=2;
     const RESTORE:[&str;4]=["enable","native","brightness","clear"];
+    // The helper also outlasts the game.
+    const RESCUE:[&str;5]=["enable","native","brightness","exit","clear"];
 
     #[derive(Clone,Copy,Debug,PartialEq)]
-    enum Play{Preview,Game,Mismatch}
+    enum Play{Preview,Game,Mismatch,Quit,SignOut}
     // Operation number, and whether the operation took effect first.
     type Death=(usize,bool);
     #[derive(Default)]
@@ -542,16 +626,21 @@ mod crash{
         process:[Process;3],at_death:Option<fn(&mut Pc)>,
         // Questions answered with another screen, or none, before this happens.
         gone:Option<(u32,fn(&mut Pc))>,locked:bool,
-        // The mode that Windows had saved before the session.
-        usual:Mode,
+        // The desktop to return to, and the mode that Windows had saved before the session.
+        base:Mode,usual:Mode,light:u8,
+        // Why the app is ending, and whether the helper has taken over.
+        leaving:u8,handed:bool,
+        // What happens right after the named step, and when the game closes.
+        meanwhile:Option<(&'static str,fn(&mut Pc))>,at_exit:Option<fn(&mut Pc)>,
+        native:[u32;2],refused:Option<Mode>,
         writes:Vec<(usize,usize,&'static str)>,guard:Option<JoinHandle<Result<()>>>,
     }
     impl Pc{
         fn new(play:Play)->Self{
             Self{mode:BASE,desktop:BASE,unplugged:false,disabled:false,brightness:DESKTOP,route:1,route_errors:0,blocked:0,mode_errors:0,game:play!=Play::Preview,play,
-                draft:None,journal:None,armed:false,other_route_once:false,panel:PANEL,dark:false,stuck:false,kept:None,process:Default::default(),at_death:None,gone:None,locked:false,usual:BASE,writes:vec![],guard:None}
+                draft:None,journal:None,armed:false,other_route_once:false,panel:PANEL,dark:false,stuck:false,kept:None,process:Default::default(),at_death:None,gone:None,locked:false,base:BASE,usual:BASE,light:DESKTOP,leaving:0,handed:false,meanwhile:None,at_exit:None,native:[BASE[0],BASE[1]],refused:None,writes:vec![],guard:None}
         }
-        fn restored(&self)->bool{self.mode==BASE && self.desktop==self.usual && !self.disabled && self.brightness==DESKTOP}
+        fn restored(&self)->bool{self.mode==self.base && self.desktop==self.usual && !self.disabled && self.brightness==self.light}
         fn written(&self,who:usize)->Vec<&'static str>{
             self.writes.iter().filter(|w|w.0==who).map(|w|w.2).collect()
         }
@@ -565,7 +654,7 @@ mod crash{
         }
     }
     type Shared=Arc<Mutex<Pc>>;
-    type Pipe=(mpsc::Sender<()>,mpsc::Receiver<()>);
+    type Pipe=(mpsc::Sender<()>,mpsc::Receiver<Order>);
     thread_local!{
         static CONTEXT:RefCell<Option<(Shared,usize)>>=const{RefCell::new(None)};
         static PIPE:RefCell<Option<Pipe>>=const{RefCell::new(None)};
@@ -588,11 +677,14 @@ mod crash{
     }
     fn write(name:&'static str,f:impl FnOnce(&mut Pc)->Result<()>)->Result<()>{
         op(|m,who|{
-            assert!(who==APP || m.process[APP].dead,"{name}: raced the running app");
+            assert!(who==APP || m.process[APP].dead || m.handed,"{name}: raced the running app");
+            assert!(who!=APP || !m.handed,"{name}: the app went on after the helper took over");
             assert!(m.route==1 || ["draft","publish","clear","put away"].contains(&name),"{name}: on another route");
             let step=m.process[who].steps-1;
             m.writes.push((who,step,name));
-            f(m)
+            f(m)?;
+            if let Some((_,change))=m.meanwhile.take_if(|(step,_)|*step==name){change(m)}
+            Ok(())
         })
     }
 
@@ -611,7 +703,7 @@ mod crash{
     }
     fn put_away()->Result<()>{
         write("put away",|m|{
-            assert!(m.mode==BASE && !m.disabled && !m.game,"record put away on a changed display");
+            assert!(m.mode==m.base && !m.disabled && !m.game,"record put away on a changed display");
             m.kept=Some(m.journal.take().ok_or("not found")?);
             Ok(())
         })
@@ -621,6 +713,7 @@ mod crash{
         pub fn remove_file(_:Journal)->Result<()>{
             write("clear",|m|{
                 assert!(m.restored() && m.journal.is_some(),"journal removed too early");
+                assert!(!m.game || m.leaving==win::SIGN_OUT || !m.writes.iter().any(|w|w.2=="brightness"),"journal removed beside an open game");
                 m.journal=None;
                 Ok(())
             })
@@ -629,15 +722,18 @@ mod crash{
     mod win{
         use super::*;
         pub static ACTIVE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+        pub use crate::win::{QUIT,SIGN_OUT};
+        pub fn leaving()->u8{op(|m,_|Ok(m.leaving)).unwrap_or(0)}
         pub struct Lock;
         pub fn arm()->Result<Lock>{op(|m,_|{guard(!m.locked,"Another StretchPilot is using the display")?;Ok(Lock)})}
         pub fn recovery_lock()->Result<()>{
-            op(|m,_|{assert!(m.process[APP].dead,"guard raced the running app");Ok(())})
+            op(|m,_|{assert!(m.process[APP].dead || m.handed,"guard raced the running app");Ok(())})
         }
         pub struct Path(u8);
         impl Path{
             pub fn same(&self,other:&Self)->bool{self.0==other.0}
             pub fn internal(&self)->bool{self.0!=3}
+            pub fn native(&self)->Result<[u32;2]>{op(|m,_|Ok(m.native))}
             pub fn panel(&self)->Result<String>{op(|m,_|{
                 guard(self.internal(),"No internal panel")?;
                 guard(!m.disabled,"Built-in monitor unavailable")?;
@@ -708,11 +804,13 @@ mod crash{
                 Ok(())
             })
         }
-        pub fn change(mode:Mode,test:bool)->Result<()>{
-            if test{return op(|_,_|Ok(()))}
-            write(if mode==BASE{"native"}else{"stretch"},|m|{
+        pub fn change(mode:Mode,on:Option<&Path>)->Result<()>{
+            let Some(path)=on else{return op(|_,_|Ok(()))};
+            let base=op(|m,_|{assert_eq!(path.0,m.route);Ok(m.base)})?;
+            write(if mode==base{"native"}else{"stretch"},|m|{
                 assert!(m.journal.is_some() && m.armed,"mode changed without protection");
-                if mode==BASE && m.mode_errors>0{m.mode_errors-=1;return Err("Change mode failed".into())}
+                guard(m.refused!=Some(mode),"Windows does not offer this mode")?;
+                if mode==base && m.mode_errors>0{m.mode_errors-=1;return Err("Change mode failed".into())}
                 m.mode=mode;
                 Ok(())
             })
@@ -723,6 +821,7 @@ mod crash{
         pub fn brightness(_:&str)->Result<u8>{
             op(|m,_|{guard(!m.disabled && !m.dark,"No active brightness interface for this panel")?;Ok(m.brightness)})
         }
+        pub fn ready(id:&str)->bool{brightness(id).is_ok()}
         pub fn set(id:&str,value:u8)->Result<()>{
             if brightness(id)?==value{return Ok(())}
             write("brightness",|m|{
@@ -747,37 +846,46 @@ mod crash{
                 assert!(m.armed && m.disabled && m.mode==target() && m.brightness==level());
                 // Another tool saved the stretched mode, as when the charger is unplugged.
                 if m.unplugged{m.desktop=[target()[0],target()[1],60,32];m.mode=m.desktop;}
-                if m.play==Play::Mismatch{return Ok(End::Mismatch)}
+                match m.play{
+                    Play::Mismatch=>return Ok(End::Mismatch),
+                    Play::Quit=>m.leaving=win::QUIT,
+                    Play::SignOut=>m.leaving=win::SIGN_OUT,
+                    _=>()
+                }
+                guard(m.leaving==0,"Stop requested")?;
                 m.game=false;
                 Ok(End::Complete)
             })
         }
-        pub fn wait_for_exit(_:Option<&service::Listener>,_:impl FnMut()->Result<()>)->Result<()>{
-            op(|m,_|{
+        // Like the real one, an error only ever comes from stop.
+        pub fn wait_for_exit(_:Option<&service::Listener>,mut stop:impl FnMut()->Result<()>)->Result<()>{
+            stop()?;
+            op(|m,who|{
                 // Restored and still protected, or left alone because no guard could start.
-                let changed=m.written(APP).contains(&"disable");
-                assert!(m.restored() && m.journal.is_some()==changed && (m.armed || !changed));
+                let touched=m.written(APP).contains(&"brightness");
+                assert!(m.restored() && (m.armed || !touched) && (m.journal.is_some() || !touched));
                 m.game=false;
+                let step=m.process[who].steps-1;
+                m.writes.push((who,step,"exit"));
+                if let Some(change)=m.at_exit.take(){change(m)}
                 Ok(())
             })
         }
     }
     mod recovery{
         use super::*;
-        pub struct Snapshot(super::Snapshot);
-        impl Snapshot{
-            pub fn capture(id:String,brightness:Option<u8>,saved:Mode)->Self{Self(super::Snapshot::capture(id,brightness,saved))}
-            // Same order as the real save: temporary file, then an atomic rename.
-            pub fn save(&self)->Result<()>{
-                self.0.validate()?;
-                let data=serde_json::to_vec(&self.0).unwrap();
-                write("draft",|m|{m.draft=Some(data[..data.len()/2].to_vec());Ok(())})?;
-                write("draft",|m|{m.draft=Some(data);Ok(())})?;
-                write("publish",|m|{m.journal=m.draft.take();Ok(())})
-            }
+        pub use super::load;
+        pub use crate::recovery::Snapshot;
+        // Same order as the real save: temporary file, then an atomic rename.
+        pub fn save(record:&Snapshot)->Result<()>{
+            record.validate()?;
+            let data=serde_json::to_vec(record).unwrap();
+            write("draft",|m|{m.draft=Some(data[..data.len()/2].to_vec());Ok(())})?;
+            write("draft",|m|{m.draft=Some(data);Ok(())})?;
+            write("publish",|m|{m.journal=m.draft.take();Ok(())})
         }
         // The guard runs on its own thread. Dropping the sender closes its pipe.
-        pub struct Watchdog(mpsc::Sender<()>);
+        pub struct Watchdog(mpsc::Sender<Order>);
         impl Watchdog{
             pub fn start()->Result<Self>{
                 let mut spawned=false;
@@ -798,10 +906,15 @@ mod crash{
                 op(|_,_|Ok(()))?;
                 Ok(Self(pipe))
             }
-            pub fn done(self){if op(|_,_|Ok(())).is_ok(){let _=self.0.send(());}}
+            pub fn done(self){if op(|_,_|Ok(())).is_ok(){let _=self.0.send(Order::Done);}}
+            pub fn hand_over(self){if op(|m,_|{
+                m.handed=true;
+                if let Some((_,change))=m.meanwhile.take_if(|(step,_)|*step=="hand over"){change(m)}
+                Ok(())
+            }).is_ok(){let _=self.0.send(Order::Wait);}}
         }
     }
-    fn disarmed()->Result<bool>{
+    fn orders()->Result<Order>{
         let (ready,input)=PIPE.with(|p|p.borrow_mut().take()).unwrap();
         op(|m,_|{
             guard(!m.process[APP].dead,"broken pipe")?;
@@ -810,7 +923,7 @@ mod crash{
         })?;
         let _=ready.send(());
         drop(ready);
-        Ok(input.recv().is_ok())
+        Ok(input.recv().unwrap_or(Order::Lost))
     }
 
     struct Outcome{pc:Shared,app:Result<()>,guard:Option<Result<()>>}
@@ -848,11 +961,15 @@ mod crash{
             assert_clean(&end.pc,"normal");
             let m=end.pc.lock().unwrap();
             assert!(m.written(GUARD).is_empty());
-            assert_eq!(m.written(APP),["draft","draft","publish","brightness","disable","stretch","enable","native","brightness","clear"]);
+            let mut steps=m.written(APP);
+            // Only a mismatch leaves the game open. The record then goes last.
+            if play==Play::Mismatch{assert_eq!(steps.remove(9),"exit");}
+            assert_eq!(steps,["draft","draft","publish","brightness","disable","stretch","enable","native","brightness","clear"]);
         }
     }
     #[test] fn app_death_at_every_step_restores_the_display(){
-        for (play,unplugged) in [(Play::Preview,false),(Play::Game,false),(Play::Mismatch,false),(Play::Game,true),(Play::Mismatch,true)]{
+        for (play,unplugged) in [(Play::Preview,false),(Play::Game,false),(Play::Mismatch,false),(Play::Quit,false),(Play::SignOut,false),
+            (Play::Game,true),(Play::Mismatch,true),(Play::Quit,true),(Play::SignOut,true)]{
             let steps=run(play,|m|m.unplugged=unplugged).pc.lock().unwrap().process[APP].steps;
             let (mut full,mut pending)=(0,0);
             for death in deaths(steps){
@@ -863,7 +980,7 @@ mod crash{
                     assert!(m.process[APP].dead,"{case}");
                     // No user action is needed for the display itself.
                     assert!(m.restored(),"{case}: display left changed");
-                    if m.written(GUARD)==RESTORE{full+=1}
+                    if m.written(GUARD)==RESCUE{full+=1}
                     (m.journal.is_some(),m.armed)
                 };
                 if retained{
@@ -878,6 +995,64 @@ mod crash{
             }
             assert!(full>=5 && pending>=2,"{play:?}: {full} full restores, {pending} pending");
         }
+    }
+    #[test] fn after_quit_the_helper_outlasts_the_game(){
+        let stretch:fn(&mut Pc)=|m|{m.desktop=[target()[0],target()[1],60,32];m.mode=m.desktop;};
+        for (late,steps) in [(None,vec!["exit","clear"]),(Some(stretch),vec!["exit","keep","clear"])]{
+            let end=run(Play::Quit,|m|m.at_exit=late);
+            assert_eq!((end.app,end.guard),(Err(HANDED.into()),Some(Ok(()))));
+            assert_clean(&end.pc,"quit");
+            // It does not restore again, and it touches nothing before the game has closed.
+            assert_eq!(end.pc.lock().unwrap().written(GUARD),steps);
+        }
+        // What the user sets after quitting stays.
+        let end=run(Play::Quit,|m|m.meanwhile=Some(("hand over",|m|(m.brightness,m.light)=(30,30))));
+        assert_eq!(end.guard,Some(Ok(())));
+        assert_eq!(end.pc.lock().unwrap().written(GUARD),["exit","clear"]);
+        // The helper can end as well, and the record is still there or no longer needed.
+        let count=run(Play::Quit,|m|m.at_exit=Some(stretch)).pc.lock().unwrap().process[GUARD].steps;
+        for death in deaths(count){
+            let end=run(Play::Quit,|m|{m.at_exit=Some(stretch);m.process[GUARD].dies=Some(death);});
+            // Without a helper the launch is left alone, and the stretch saved later is not ours.
+            if !end.pc.lock().unwrap().written(APP).contains(&"disable"){continue}
+            if end.pc.lock().unwrap().journal.is_some(){recover_after_restart(&end.pc).unwrap();}
+            assert_clean(&end.pc,&format!("{death:?}"));
+        }
+    }
+    #[test] fn after_a_crash_the_helper_outlasts_the_game(){
+        let step=death_after("stretch");
+        let end=run(Play::Game,|m|{
+            m.process[APP].dies=Some(step);
+            m.at_exit=Some(|m|{m.desktop=[target()[0],target()[1],60,32];m.mode=m.desktop;});
+        });
+        assert_eq!(end.guard,Some(Ok(())));
+        assert_clean(&end.pc,"crash");
+        assert_eq!(end.pc.lock().unwrap().written(GUARD),["enable","native","brightness","exit","keep","clear"]);
+    }
+    #[test] fn signing_out_disarms_the_helper_beside_the_open_game(){
+        let end=run(Play::SignOut,|_|());
+        assert_eq!((end.app,end.guard),(Err("Stop requested".into()),Some(Ok(()))));
+        assert_clean(&end.pc,"sign out");
+        let m=end.pc.lock().unwrap();
+        assert!(m.game && m.written(GUARD).is_empty());
+    }
+    fn of_another_session(m:&mut Pc){m.journal=Some(serde_json::to_vec(&Snapshot::new(PANEL.into(),35)).unwrap());}
+    #[test] fn the_record_of_another_session_is_never_removed(){
+        // While the helper waits, and while the app waits or has just restored.
+        for (play,step) in [(Play::Quit,None),(Play::Mismatch,None),(Play::Game,Some("native"))]{
+            let end=run(play,|m|match step{
+                None=>m.at_exit=Some(of_another_session),
+                Some(step)=>m.meanwhile=Some((step,of_another_session)),
+            });
+            let result=if play==Play::Quit{end.guard.unwrap()}else{end.app};
+            assert!(result.unwrap_err().starts_with("RECOVERY PENDING: Recovery record changed"),"{play:?}");
+            let m=end.pc.lock().unwrap();
+            assert!(m.restored() && Snapshot::decode(&m.journal.as_ref().unwrap()[..]).unwrap().brightness==Some(35),"{play:?}");
+        }
+        // Replaced between the restoration by the app and the message to the helper.
+        let end=run(Play::Quit,|m|m.meanwhile=Some(("brightness",|m|m.meanwhile=Some(("brightness",of_another_session)))));
+        assert_eq!(end.guard,Some(Err("Recovery record changed".into())));
+        assert!(end.pc.lock().unwrap().written(GUARD).is_empty());
     }
     #[test] fn guard_death_leaves_a_recoverable_journal(){
         let clean=run(Play::Game,|_|());
@@ -917,7 +1092,8 @@ mod crash{
                 let m=end.pc.lock().unwrap();
                 if m.written(APP).contains(&"disable"){assert!(m.armed && end.app.is_ok());continue}
                 // Without an armed guard the display must not be touched at all.
-                assert_eq!(m.written(APP),["draft","draft","publish","clear"]);
+                assert_eq!(m.written(APP)[..4],["draft","draft","publish","clear"]);
+                assert!(m.written(APP)[4..].iter().all(|step|*step=="exit"));
                 assert_eq!(end.app.is_err(),play==Play::Preview);
             }
         }
@@ -969,8 +1145,20 @@ mod crash{
         let pc=stranded();
         enter(&pc,RESTARTED);
         assert!(manual().err().unwrap().starts_with("Close VALORANT"));
+        // Also while the helper that waits for the same thing holds the lock.
+        pc.lock().unwrap().locked=true;
+        assert!(manual().err().unwrap().starts_with("Close VALORANT"));
         let m=pc.lock().unwrap();
         assert!(m.journal.is_some() && m.written(RESTARTED).is_empty());
+    }
+    #[test] fn manual_recovery_keeps_the_record_if_the_game_opens_meanwhile(){
+        let pc=stranded();
+        {let mut m=pc.lock().unwrap();m.game=false;m.meanwhile=Some(("native",|m|m.game=true));}
+        enter(&pc,RESTARTED);
+        assert!(manual().err().unwrap().starts_with("Close VALORANT"));
+        assert!(pc.lock().unwrap().journal.is_some() && pc.lock().unwrap().restored());
+        recover_after_restart(&pc).unwrap();
+        assert_clean(&pc,"closed again");
     }
     fn death_after(name:&str)->Death{
         (run(Play::Game,|_|()).pc.lock().unwrap().step_of(APP,name),true)
@@ -1166,6 +1354,99 @@ mod crash{
         {let mut m=pc.lock().unwrap();from_stable(&mut m,"null");m.brightness=DESKTOP;m.dark=true;}
         recover_after_restart(&pc).unwrap();
         assert_clean(&pc,"brightness off");
+    }
+    // Another laptop with a record of 1.3.0. The size that its screen prefers is that of the saved mode.
+    fn other_laptop(mode:Mode,brightness:&str,saved:Mode,change:fn(&mut Pc))->Shared{
+        crate::select_desktop(BASE).unwrap();
+        let pc=restarted(|m|{
+            from_stable(m,brightness);
+            let text=String::from_utf8(m.journal.take().unwrap()).unwrap();
+            m.journal=Some(text.replace("[2560,1600,165,32]",&format!("{mode:?}")).into_bytes());
+            (m.base,m.usual,m.desktop,m.light)=(mode,saved,saved,brightness.parse().unwrap());
+            m.native=[saved[0],saved[1]];
+            // As 1.3.0 left it: stretched, with the monitor entry disabled and another brightness.
+            (m.mode,m.disabled,m.brightness)=([1280,960,mode[2],32],true,90);
+            change(m);
+        });
+        // The dashboard does not read the desktop while a record is pending.
+        crate::select_desktop(BASE).unwrap();
+        pc
+    }
+    const FULL_HD:Mode=[1920,1080,144,32];
+    #[test] fn a_record_of_1_3_0_is_recovered_on_any_laptop(){
+        for (mode,brightness,saved) in [
+            (FULL_HD,45,FULL_HD),([1920,1080,60,32],45,FULL_HD),([1366,768,60,32],0,[1366,768,60,32]),
+            ([2880,1800,120,32],100,[2880,1800,120,32]),([2256,1504,59,32],30,[2256,1504,59,32]),
+        ]{
+            let pc=other_laptop(mode,&brightness.to_string(),saved,|_|());
+            assert!(manual().unwrap().is_none(),"{mode:?}");
+            let m=pc.lock().unwrap();
+            assert_eq!((m.mode,m.desktop,m.disabled,m.brightness),(mode,saved,false,brightness));
+            assert!(m.journal.is_none() && !m.written(RESTARTED).contains(&"keep"));
+        }
+    }
+    #[test] fn a_record_that_may_hold_a_stretch_changes_nothing(){
+        let small=[1440,1080,144,32];
+        // Only the width, only the height.
+        for (mode,saved) in [(small,FULL_HD),([1920,1080,144,32],[1920,1200,144,32])]{
+            let pc=other_laptop(mode,"45",saved,|_|());
+            assert!(manual().err().unwrap().starts_with("The saved session may hold the game resolution"));
+            let m=pc.lock().unwrap();
+            assert!(m.journal.is_some() && m.written(RESTARTED).is_empty());
+        }
+        // Back at the real desktop it does not block the app for good.
+        let pc=other_laptop(small,"45",FULL_HD,|m|(m.mode,m.base,m.disabled)=(FULL_HD,FULL_HD,false));
+        set_aside(&manual().unwrap().unwrap()).unwrap();
+        assert!(pc.lock().unwrap().kept.is_some());
+    }
+    #[test] fn a_record_of_1_3_0_stays_while_windows_has_another_size_saved(){
+        // Another tool saved the stretch during that game.
+        for (mode,saved) in [(BASE,[2320,1600,60,32]),(FULL_HD,[1440,1080,60,32])]{
+            let pc=other_laptop(mode,"60",saved,|_|());
+            assert!(manual().err().unwrap().contains("another desktop resolution saved"),"{mode:?}");
+            {
+                let mut m=pc.lock().unwrap();
+                assert!(m.mode==mode && !m.disabled && m.journal.is_some() && m.kept.is_none());
+                // The user does what the message says.
+                (m.desktop,m.usual)=(mode,mode);
+            }
+            recover_after_restart(&pc).unwrap();
+            assert!(pc.lock().unwrap().journal.is_none());
+        }
+    }
+    #[test] fn a_record_of_1_3_0_for_another_panel_or_mode_is_kept(){
+        let pc=other_laptop(FULL_HD,"45",FULL_HD,|m|(m.panel,m.disabled)=(OTHER,false));
+        assert!(manual().is_err());
+        {let m=pc.lock().unwrap();assert!(m.journal.is_some() && m.written(RESTARTED).is_empty());}
+        // Windows lists its modes only once the monitor entry is enabled.
+        let pc=other_laptop(FULL_HD,"45",FULL_HD,|m|m.refused=Some(FULL_HD));
+        assert!(manual().err().unwrap().contains("does not offer"));
+        let m=pc.lock().unwrap();
+        assert!(!m.disabled && m.journal.is_some() && m.brightness==90);
+    }
+    fn for_another_game(m:&mut Pc){
+        m.journal=Some(br#"{"version":60,"monitorId":"DISPLAY\\ABC\\123&UID1","game":"cs2","brightness":null,"mode":[1920,1080,144,32],"disableMonitor":false}"#.to_vec());
+    }
+    #[test] fn an_unreadable_record_does_not_block_another_laptop_for_good(){
+        for (record,reason) in [(damage as fn(&mut Pc),"Saved session unreadable. Set Windows to its recommended resolution first"),(for_another_game,OTHER_GAME)]{
+            let low=[1920,1080,60,32];
+            // On battery the rate may differ from the one that the screen prefers.
+            for mode in [FULL_HD,low]{
+                let pc=other_laptop(FULL_HD,"45",FULL_HD,|m|m.disabled=false);
+                {let mut m=pc.lock().unwrap();record(&mut m);(m.mode,m.base)=(mode,mode);}
+                set_aside(&manual().unwrap().expect("normal display")).unwrap();
+                let m=pc.lock().unwrap();
+                assert!(m.kept.is_some() && m.written(RESTARTED)==["put away"]);
+            }
+            // Still stretched, or stretched and saved, where only the screen itself tells.
+            for saved in [FULL_HD,[1440,1080,144,32]]{
+                let pc=other_laptop(FULL_HD,"45",saved,|m|m.disabled=false);
+                {let mut m=pc.lock().unwrap();record(&mut m);(m.mode,m.native)=([1440,1080,144,32],[1920,1080]);}
+                assert_eq!(manual().err().unwrap(),reason);
+                let m=pc.lock().unwrap();
+                assert!(m.journal.is_some() && m.kept.is_none() && m.written(RESTARTED).is_empty());
+            }
+        }
     }
     #[test] fn an_unusable_record_does_not_block_a_normal_display_for_good(){
         for (name,change,brightness) in [

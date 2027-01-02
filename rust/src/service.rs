@@ -36,6 +36,8 @@ fn read(db:&WMIConnection,name:&str)->Result<u8>{
 pub fn brightness(id:&str)->Result<u8>{
     read(&connection()?,&format!("{id}_0"))
 }
+// Whether brightness can be read, and so written, at this moment.
+pub fn ready(id:&str)->bool{brightness(id).is_ok()}
 pub fn set(id:&str,value:u8)->Result<()>{
     guard(value<=100,"Invalid brightness target")?;
     let name=format!("{id}_0");

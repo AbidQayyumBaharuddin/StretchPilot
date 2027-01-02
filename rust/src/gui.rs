@@ -20,6 +20,7 @@ static CHECKING:AtomicBool=AtomicBool::new(false);
 static STATUS:Mutex<String>=Mutex::new(String::new());
 static UPDATE:Mutex<String>=Mutex::new(String::new());
 static AVAILABLE:Mutex<Option<String>>=Mutex::new(None);
+static HANDED_OVER:AtomicBool=AtomicBool::new(false);
 static INSTALLING:AtomicBool=AtomicBool::new(false);
 
 // A size from the menu, as one code above all others.
@@ -227,12 +228,14 @@ fn work(id:usize,p:Settings){
             p.apply();
             match id{31=>benchmark(),32=>execute(false),33=>execute(true),34=>recover(),36=>set_aside(),_=>Err("Invalid action".into())}
         }).unwrap_or_else(|_|Err("Engine interrupted. Check Recovery.".into()));
-        *TROUBLE.lock().unwrap()=match &outcome{Err(e) if e!="Stop requested"=>e.clone(),_=>String::new()};
+        *TROUBLE.lock().unwrap()=match &outcome{Err(e) if e!="Stop requested" && e!=HANDED=>e.clone(),_=>String::new()};
         match outcome{
             Ok(()) if id==31=>(),
             Ok(()) if id==36=>{log("Saved session put away. The display was already normal.");status("Standby. The saved session was put away")}
             Ok(())=>status("Standby. Desktop restored"),
             Err(e) if e=="Stop requested"=>{log("Stop requested");status("Standby. Detection stopped");}
+            // Only after Quit. The record stays for the helper, so closing is fine.
+            Err(e) if e==HANDED=>{log(&e);HANDED_OVER.store(true,Ordering::SeqCst);}
             Err(e)=>{log(format!("Stopped: {e}"));status(&short(&e));post(85);}
         }
         BUSY.store(false,Ordering::SeqCst);
@@ -332,7 +335,7 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
         WM_TIMER=>{KillTimer(h,w);post(if w==2{91}else{90});}
         WM_QUERYENDSESSION=>{win::stop();return 1}
         WM_ENDSESSION=>if w!=0{
-            win::stop();
+            win::leave(win::SIGN_OUT);
             settle(busy,||{
                 // Answer messages sent by the display change while waiting.
                 let mut msg:MSG=zeroed();
@@ -710,7 +713,7 @@ impl App{
             guard(self.offered(),self.unusable.unwrap_or("Choose an available resolution before saving."))?;
             guard(!win::game()?.0,"Close VALORANT before saving a profile")?;
             Display::healthy()?;
-            win::change(next.mode(),true)?;
+            win::change(next.mode(),None)?;
         }
         next.approval=if next.detect{Some(startup::approval(next)?)}else{None};
         if startup::save(next,id==50,self.saved,|question|confirm(self.window,question))?{
@@ -864,7 +867,7 @@ impl App{
                 return true
             }
             74=>{
-                if busy(){self.quit=true;win::stop();progress("Restoring before exit…");}
+                if busy(){self.quit=true;win::leave(win::QUIT);progress("Restoring before exit…");}
                 else{return false}
             }
             80=>{
@@ -885,7 +888,7 @@ impl App{
             83=>{
                 self.fresh=false;
                 self.refresh_modes();
-                if self.quit && !pending(){return false}
+                if self.quit && (!pending() || HANDED_OVER.load(Ordering::SeqCst)){return false}
                 self.quit=false;
                 if journal().exists(){self.page=3;self.open();}
             }
@@ -1140,7 +1143,7 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
         }
         if !open{break}
     }
-    win::stop();
+    win::leave(win::QUIT);
     while busy(){pause(50);}
     app.notify(NIM_DELETE);
     app.smoke=true;app.hide();DestroyWindow(host);

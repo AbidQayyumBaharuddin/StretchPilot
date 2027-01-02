@@ -1,6 +1,6 @@
 // Windows x64 ABI. The only mutable device operations take a verified DISPLAY ID.
 use super::{Mode, Result};
-use std::{mem::{size_of, zeroed}, ptr::{null, null_mut}, sync::atomic::{AtomicBool, Ordering}};
+use std::{mem::{size_of, zeroed}, ptr::{null, null_mut}, sync::atomic::{AtomicBool, AtomicU8, Ordering}};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -109,7 +109,20 @@ fn query_error(code:i32,op:&str)->std::result::Result<(),RouteError>{
     if code==5{return Err(RouteError::Blocked)}
     check(code as i64,op).map_err(RouteError::Query)
 }
-pub fn query_route()->std::result::Result<Path,RouteError>{
+pub fn query_route()->std::result::Result<Path,RouteError>{settled(ask_route)}
+// The topology can change between the two calls of a query. Windows then says that the
+// buffer is too small, and its documentation tells the caller to ask again.
+fn settled<T>(ask:impl Fn()->std::result::Result<T,RouteError>)->std::result::Result<T,RouteError>{
+    for _ in 0..4{
+        match ask(){
+            Err(RouteError::Query(e)) if e==RESIZED=>continue,
+            answer=>return answer
+        }
+    }
+    ask()
+}
+const RESIZED:&str="Display route failed (122)";
+fn ask_route()->std::result::Result<Path,RouteError>{
     let (mut n,mut m)=(0,0);
     unsafe {
         query_error(GetDisplayConfigBufferSizes(2,&mut n,&mut m),"Display count")?;
@@ -134,6 +147,15 @@ impl Path {
         check(unsafe{DisplayConfigGetDeviceInfo(&mut name)} as i64,"Panel identity")?;
         // Windows gives no usable name while the monitor is disabled.
         panel_id(&read(&name.path)).map_err(|_|"Built-in monitor unavailable. Restart Windows and try again".into())
+    }
+    // The resolution that the active screen itself prefers.
+    pub fn native(&self)->Result<[u32;2]>{
+        use windows_sys::Win32::Devices::Display::DISPLAYCONFIG_TARGET_PREFERRED_MODE as Preferred;
+        let mut answer:Preferred=unsafe{zeroed()};
+        let header=(&mut answer as *mut Preferred).cast::<[u32;5]>();
+        unsafe{*header=[3,size_of::<Preferred>() as u32,self.target[0],self.target[1],self.target[2]];}
+        check(unsafe{DisplayConfigGetDeviceInfo((&mut answer as *mut Preferred).cast())} as i64,"Recommended resolution")?;
+        Ok([answer.width,answer.height])
     }
 }
 pub fn panel_id(path:&str)->Result<String>{
@@ -179,24 +201,29 @@ pub fn current()->Result<Mode>{
 pub fn saved()->Result<Mode>{
     mode(u32::MAX-1).map(|dm| dm.value()).ok_or_else(||"Cannot read the saved desktop".into())
 }
-pub fn change(wanted:Mode,test:bool)->Result<()>{commit(wanted,if test{None}else{Some(0)},None)}
+// Without a route the mode is only tested. With one it is applied, not saved, and only
+// while that route is still the active one.
+pub fn change(wanted:Mode,on:Option<&Path>)->Result<()>{
+    commit(wanted,on.map(|path|(path,None)))
+}
 // Applies the mode and saves it as the desktop: CDS_UPDATEREGISTRY. Saving alone, with
 // CDS_NORESET, reported success in a live test but was not kept during a full-screen game.
 pub fn keep(wanted:Mode,path:&Path,id:&str,previous:Mode)->Result<()>{
-    commit(wanted,Some(1),Some((path,id,previous)))
+    commit(wanted,Some((path,Some((id,previous)))))
 }
-fn commit(wanted:Mode,flags:Option<u32>,persistent:Option<(&Path,&str,Mode)>)->Result<()>{
+type Saving<'a>=Option<(&'a str,Mode)>;
+fn commit(wanted:Mode,on:Option<(&Path,Saving)>)->Result<()>{
     for i in 0..4096 {
         let Some(mut dm)=mode(i) else {break};
         if dm.value()!=wanted {continue}
         dm.fields=0x5c0000;
         if unsafe{ChangeDisplaySettingsExW(null(),&mut dm,0,2,0)}!=0 {continue}
-        let Some(flags)=flags else{return Ok(())};
+        let Some((path,persistent))=on else{return Ok(())};
         // Pin persistent writes to the original GDI source, even if the primary changes.
         #[repr(C)]
         struct Source{header:[u32;5],name:[u16;32]}
         let mut source:Source=unsafe{zeroed()};
-        let device=if let Some((path,id,previous))=persistent{
+        let device=if let Some((id,previous))=persistent{
             source.header=[1,size_of::<Source>() as u32,path.source[0],path.source[1],path.source[2]];
             check(unsafe{DisplayConfigGetDeviceInfo((&mut source as *mut Source).cast())} as i64,"Desktop source")?;
             let now=route()?;
@@ -204,7 +231,12 @@ fn commit(wanted:Mode,flags:Option<u32>,persistent:Option<(&Path,&str,Mode)>)->R
                 return Err("Display changed before saving desktop".into())
             }
             source.name.as_ptr()
-        }else{null()};
+        }else{
+            // The monitor entry may be disabled here, which hides the name of the panel.
+            if !route()?.same(path){return Err("Display changed before the mode was applied".into())}
+            null()
+        };
+        let flags=persistent.is_some() as u32;
         return check(unsafe{ChangeDisplaySettingsExW(device,&mut dm,0,flags,0)} as i64,"Change mode")
     }
     Err(format!("Windows does not offer {} x {} at {} Hz on this screen. Choose another resolution",wanted[0],wanted[1],wanted[2]))
@@ -249,8 +281,15 @@ pub fn game_ids()->Result<Vec<u32>>{
 }
 static STOP:AtomicBool=AtomicBool::new(false);
 pub static ACTIVE:AtomicBool=AtomicBool::new(false);
+// Why the app itself is ending. A stop alone only ends detection.
+pub const QUIT:u8=1;
+pub const SIGN_OUT:u8=2;
+static LEAVING:AtomicU8=AtomicU8::new(0);
 pub fn stop(){STOP.store(true,Ordering::SeqCst)}
-pub fn reset(){STOP.store(false,Ordering::SeqCst)}
+// Windows can end the session after the user has chosen Quit, never the other way round.
+pub fn leave(why:u8){LEAVING.fetch_max(why,Ordering::SeqCst);stop()}
+pub fn leaving()->u8{LEAVING.load(Ordering::SeqCst)}
+pub fn reset(){LEAVING.store(0,Ordering::SeqCst);STOP.store(false,Ordering::SeqCst)}
 pub struct Lock(isize);
 impl Drop for Lock{
     fn drop(&mut self){
@@ -263,7 +302,9 @@ impl Drop for Lock{
 }
 pub fn stopped()->bool{
     let mut msg=[0u64;6];
-    STOP.load(Ordering::SeqCst) || unsafe{PeekMessageW(&mut msg,0,0x312,0x312,1)}!=0
+    // Reading the message removes it, so remember the hotkey for everyone who asks later.
+    if unsafe{PeekMessageW(&mut msg,0,0x312,0x312,1)}!=0{stop()}
+    STOP.load(Ordering::SeqCst)
 }
 pub fn arm()->Result<Lock>{
     unsafe{
@@ -304,6 +345,42 @@ mod tests{
         for other in [RouteError::Blocked,RouteError::Query("x".into()),RouteError::Topology("Unexpected topology")]{
             assert!(!crowded(&Err(other)));
         }
+    }
+    #[test] fn a_query_is_repeated_when_the_topology_changes_during_it(){
+        let asked=std::cell::Cell::new(0);
+        let changing=|times:u32,then:fn()->std::result::Result<u8,RouteError>|{
+            asked.set(0);
+            settled(||{asked.set(asked.get()+1);if asked.get()<=times{query_error(122,"Display route")?}then()})
+        };
+        for times in 0..5{assert!(matches!(changing(times,||Ok(7)),Ok(7)) && asked.get()==times+1);}
+        // Not for ever, and no other answer is asked for twice.
+        assert!(matches!(changing(1000,||Ok(7)),Err(RouteError::Query(_))) && asked.get()==5);
+        assert!(matches!(changing(0,||Err(RouteError::Blocked)),Err(RouteError::Blocked)) && asked.get()==1);
+        assert!(matches!(changing(0,||Err(RouteError::Query("Display route failed (31)".into()))),Err(RouteError::Query(_))) && asked.get()==1);
+    }
+    #[test] fn the_reason_for_leaving_is_kept_and_includes_a_stop(){
+        reset();
+        assert!(leaving()==0 && !stopped());
+        stop();
+        assert!(leaving()==0 && stopped());
+        // Leaving stops without a stop before it.
+        reset();
+        for why in [QUIT,SIGN_OUT,QUIT]{leave(why);}
+        assert!(leaving()==SIGN_OUT && stopped());
+        reset();
+        assert!(leaving()==0 && !stopped());
+    }
+    #[test] fn the_hotkey_is_remembered(){
+        use windows_sys::Win32::{System::Threading::GetCurrentThreadId,UI::WindowsAndMessaging::PostThreadMessageW};
+        reset();
+        unsafe{
+            let mut msg=[0u64;6];
+            PeekMessageW(&mut msg,0,0x312,0x312,0);
+            assert!(PostThreadMessageW(GetCurrentThreadId(),0x312,41,0)!=0);
+        }
+        assert!(stopped() && stopped());
+        reset();
+        assert!(!stopped());
     }
     #[test] fn only_access_denied_counts_as_blocked(){
         assert!(query_error(0,"x").is_ok());

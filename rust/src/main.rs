@@ -100,7 +100,9 @@ mod simulation;
 fn benchmark()->Result<()>{
     let display=Display::preflight()?;
     let [w,h,hz,_]=desktop();
-    let light=if level()==0{"Brightness unchanged".into()}else{format!("Brightness {}%",service::brightness(&display.id)?)};
+    let light=if level()==0{"Brightness unchanged".into()}else{
+        service::brightness(&display.id).map_or("Brightness is unavailable and would stay unchanged".into(),|now|format!("Brightness {now}%"))
+    };
     log(format!("Check passed. Desktop {w}x{h}, {hz} Hz. {light}."));
     Ok(())
 }
@@ -161,7 +163,7 @@ mod tests{
         }
     }
     #[test] fn invalid_modes_are_rejected(){
-        assert!(win::change([0,0,0,0],true).is_err());
+        assert!(win::change([0,0,0,0],None).is_err());
     }
     #[test] fn only_a_desktop_that_can_be_restored_is_selected(){
         select_desktop([1920,1080,60,32]).unwrap();

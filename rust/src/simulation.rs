@@ -43,6 +43,16 @@ struct Machine {
     // What is wrong when the next game starts, and what is put right when it closes.
     at_launch: Option<fn(&mut Machine)>,
     at_exit: Option<fn(&mut Machine)>,
+    // The desktop that the sessions return to.
+    base: Mode,
+    // The app is closing, or Windows is, from the named step on.
+    leave: Option<(&'static str, u8)>,
+    // Questions about brightness that fail after the monitor entry was enabled again.
+    dark: u32,
+    // The process list cannot be read after this step.
+    unlisted_after: Option<&'static str>,
+    // What another program does after so many readings of the saved mode, once the game closed.
+    before_read: Option<(u32, fn(&mut Machine))>,
     // What another program does right after the named step.
     meanwhile: Option<(&'static str, fn(&mut Machine))>,
     // A mode that Windows lists but does not accept.
@@ -60,7 +70,7 @@ impl Machine {
             stop_after: None, events: vec![], mismatch: false, route_changed: false,
             route_error: None, panel_error: None, settling: 0, unready: 0, blocked: 0, lock_in_game: 0,
             desktop: BASE, unplugged: false, unplugged_late: false, refuse_late: false, plug_after: None, screen: 0, alone: false, route_after_screen: false, asked: 0,
-            at_launch: None, at_exit: None, meanwhile: None, refused: None, found: (BASE, BASE, 60, false), skipped: vec![],
+            at_launch: None, at_exit: None, meanwhile: None, base: BASE, leave: None, dark: 0, before_read: None, unlisted_after: None, refused: None, found: (BASE, BASE, 60, false), skipped: vec![],
         }
     }
     fn save_stretch(&mut self) { self.desktop = [target()[0], target()[1], 60, 32]; self.mode = self.desktop; }
@@ -74,13 +84,16 @@ impl Machine {
         }
         Ok(())
     }
+    fn stopping(&self) -> bool { self.stop_after.is_some_and(|s| self.events.contains(&s)) || self.leaving() != 0 }
+    fn leaving(&self) -> u8 { self.leave.map_or(0, |(step, why)| if self.events.contains(&step) { why } else { 0 }) }
+    fn latest_or_all(&self) -> &[&'static str] { &self.events[self.events.iter().rposition(|&e| e == "ready").unwrap_or(0)..] }
     fn display(&self) -> (Mode, Mode, u8, bool) { (self.mode, self.desktop, self.brightness, self.disabled) }
     // Everything since the last launch was detected.
     fn latest(&self) -> &[&'static str] {
         &self.events[self.events.iter().rposition(|&e| e == "ready").unwrap()..]
     }
     fn restored(&self, brightness: u8) {
-        assert_eq!((self.mode, self.desktop), (BASE, BASE));
+        assert_eq!((self.mode, self.desktop), (self.base, self.base));
         assert_eq!(self.brightness, brightness);
         assert!(!self.disabled && !self.armed && self.saved.is_none());
     }
@@ -96,7 +109,7 @@ fn log(message: impl AsRef<str>) {
 }
 fn pause(_: u64) {}
 fn check_stop() -> Result<()> {
-    pc(|m| guard(!m.stop_after.is_some_and(|s| m.events.contains(&s)), "Stop requested"))
+    pc(|m| guard(!m.stopping(), "Stop requested"))
 }
 // One poll for each real 60 ms interval.
 fn wait_for(mut test: impl FnMut() -> bool, ms: u64, interruptible: bool) -> Result<()> {
@@ -119,8 +132,11 @@ mod fs {
             assert!(!m.disabled && !m.route_changed);
             // The refresh rate can change after a restoration, and a game that is still
             // open can use its own mode. What Windows goes back to is never the stretch.
-            assert!(m.game || m.mode[..2] == BASE[..2]);
-            assert!(m.desktop[..2] != target()[..2] || target()[..2] == BASE[..2]);
+            assert!(m.game || m.mode[..2] == m.base[..2]);
+            assert!(m.desktop[..2] != target()[..2] || target()[..2] == m.base[..2]);
+            // Beside an open game only if nothing was changed, or if Windows is signing out.
+            let untouched = !m.latest_or_all().iter().any(|e| CHANGES[3..].contains(e));
+            assert!(!m.game || untouched || m.leaving() == win::SIGN_OUT, "record removed beside an open game");
             assert_eq!(m.saved, Some(m.brightness));
             m.step("clear")?;
             m.saved = None;
@@ -132,6 +148,8 @@ mod win {
     use super::*;
     use std::sync::atomic::AtomicBool;
     pub static ACTIVE: AtomicBool = AtomicBool::new(false);
+    pub use crate::win::{QUIT, SIGN_OUT};
+    pub fn leaving() -> u8 { pc(|m| m.leaving()) }
     pub struct Lock;
     pub fn arm() -> Result<Lock> { Ok(Lock) }
     pub struct Path(bool);
@@ -169,10 +187,12 @@ mod win {
         })
     }
     pub fn problem(_: &str) -> Result<u32> { pc(|m| Ok(if m.disabled {22} else {0})) }
-    pub fn game() -> Result<(bool,bool)> { pc(|m| Ok((m.game,m.game))) }
+    pub fn game() -> Result<(bool,bool)> {
+        pc(|m| { guard(!m.unlisted_after.is_some_and(|s| m.events.contains(&s)), "Cannot list processes")?; Ok((m.game,m.game)) })
+    }
     pub fn current() -> Result<Mode> {
         pc(|m| {
-            if m.mode != BASE && m.fail.first() == Some(&"read mode") {
+            if m.mode != m.base && m.fail.first() == Some(&"read mode") {
                 m.step("read mode")?;
             }
             Ok(m.mode)
@@ -187,9 +207,18 @@ mod win {
             Ok(())
         })
     }
-    pub fn saved() -> Result<Mode> { pc(|m| Ok(m.desktop)) }
+    pub fn saved() -> Result<Mode> {
+        pc(|m| {
+            if m.events.contains(&"exit") {
+                if let Some((left, change)) = m.before_read {
+                    m.before_read = if left == 0 { change(m); None } else { Some((left - 1, change)) };
+                }
+            }
+            Ok(m.desktop)
+        })
+    }
     pub fn keep(mode: Mode,_:&Path,_:&str,_:Mode) -> Result<()> {
-        pc(|m| { assert_eq!(mode, BASE);
+        pc(|m| { assert_eq!(mode, m.base);
             m.step("keep")?;
             // Windows can report success without keeping the mode.
             if m.fail.first() == Some(&"keep ignored") { m.fail.remove(0); } else { m.desktop = mode; }
@@ -200,12 +229,12 @@ mod win {
             Ok(())
         })
     }
-    pub fn change(mode: Mode, test: bool) -> Result<()> {
+    pub fn change(mode: Mode, on: Option<&Path>) -> Result<()> {
         pc(|m| {
-            if test { guard(m.refused != Some(mode), "not offered")?; return m.step("validate"); }
+            if on.is_none() { guard(m.refused != Some(mode), "not offered")?; return m.step("validate"); }
             // After the game has closed, a healthy desktop may be put back once more.
-            assert!((m.disabled == (mode != BASE) || target() == BASE) && (m.armed && m.saved.is_some() || mode == BASE && !m.game));
-            m.step(if mode == BASE {"native"} else {"stretch"})?;
+            assert!((m.disabled == (mode != m.base) || target() == m.base) && (m.armed && m.saved.is_some() || mode == m.base && !m.game));
+            m.step(if mode == m.base {"native"} else {"stretch"})?;
             m.mode = mode;
             m.unready = m.settling;
             Ok(())
@@ -217,8 +246,10 @@ mod service {
     pub fn brightness(_: &str) -> Result<u8> {
         pc(|m| { m.step("capture")?; Ok(m.brightness) })
     }
+    pub fn ready(_: &str) -> bool { pc(|m| { m.dark = m.dark.saturating_sub(1); m.dark == 0 }) }
     pub fn set(_: &str, value: u8) -> Result<()> {
         pc(|m| {
+            if m.dark > 0 && m.events.contains(&"enable") { return Err("No active brightness interface for this panel".into()); }
             assert!(!m.disabled && !m.route_changed && m.saved.is_some());
             let applying = value != m.saved.unwrap();
             if applying { assert!(m.armed); }
@@ -256,18 +287,20 @@ mod service {
 }
 mod recovery {
     use super::*;
+    #[derive(Clone, PartialEq)]
     pub struct Snapshot(u8);
+    pub fn load() -> Result<Snapshot> { pc(|m| m.saved.map(Snapshot).ok_or("not found".into())) }
+    pub fn save(record: &Snapshot) -> Result<()> {
+        pc(|m| {
+            assert!(m.saved.is_none());
+            assert_eq!(record.0, m.brightness);
+            m.step("save")?;
+            m.saved = Some(record.0);
+            Ok(())
+        })
+    }
     impl Snapshot {
         pub fn capture(_: String, value: Option<u8>, _:Mode) -> Self { Self(value.unwrap_or_else(||pc(|m|m.brightness))) }
-        pub fn save(&self) -> Result<()> {
-            pc(|m| {
-                assert!(m.saved.is_none());
-                assert_eq!(self.0, m.brightness);
-                m.step("save")?;
-                m.saved = Some(self.0);
-                Ok(())
-            })
-        }
     }
     pub struct Watchdog;
     impl Watchdog {
@@ -280,12 +313,17 @@ mod recovery {
             })
         }
         pub fn done(self) { pc(|m| { m.events.push("done"); m.armed = false; }); }
+        pub fn hand_over(self) { pc(|m| { assert!(m.saved.is_some()); m.events.push("handed"); }); }
     }
 }
 mod monitor {
     use super::*;
     pub use crate::monitor::End;
     pub fn run(_: &Display, listener: Option<&service::Listener>) -> Result<End> {
+        if pc(|m| m.fail.first() == Some(&"panic")) {
+            pc(|m| m.fail.remove(0));
+            std::panic::resume_unwind(Box::new(()));
+        }
         pc(|m| {
             assert!(m.armed && m.disabled && m.mode == target());
             m.blocked = m.lock_in_game;
@@ -301,12 +339,23 @@ mod monitor {
                 m.step("route")?;
             }
             if m.fail.first() == Some(&"played") { m.fail.remove(0); }
+            guard(!m.stopping(), "Stop requested")?;
             if m.mismatch { m.mismatch = false; return Ok(End::Mismatch); }
             m.game = false;
             Ok(End::Complete)
         })
     }
-    pub fn wait_for_exit(_: Option<&service::Listener>, _: impl FnMut() -> Result<()>) -> Result<()> {
+    // Ok only when the game has closed, and an error only from stop, like the real one.
+    pub fn wait_for_exit(_: Option<&service::Listener>, mut stop: impl FnMut() -> Result<()>) -> Result<()> {
+        stop()?;
+        if pc(|m| m.armed) {
+            pc(|m| {
+                assert!(m.mode == m.base && !m.disabled && m.saved.is_some());
+                let _ = m.step("wait");
+                if m.fail.first() == Some(&"own mode") { m.fail.remove(0); m.mode = [1920,1080,165,32]; }
+            });
+            stop()?;
+        }
         pc(|m| {
             if !m.armed {
                 // This launch was left alone, so the display is as the game found it.
@@ -317,20 +366,11 @@ mod monitor {
                 if let Some(change) = m.at_exit.take() { change(m); }
                 return Ok(());
             }
-            assert!(m.mode == BASE && !m.disabled && m.saved.is_some());
-            // Stopped while the game is open and uses a mode of its own.
-            if m.fail.first() == Some(&"own mode") {
-                m.fail.remove(0);
-                m.mode = [1920,1080,165,32];
-                return Err("Stop requested".into());
-            }
-            if m.fail.first()==Some(&"lost route"){
-                m.route_changed=true;
-                m.save_stretch();
-                return Err("exit".into())
-            }
-            m.step("exit")?;
             m.game = false;
+            // From a mode of its own, Windows goes back to the one that it has saved.
+            if m.mode != m.base { m.mode = m.desktop; }
+            let _ = m.step("exit");
+            if m.fail.first()==Some(&"lost route"){ m.route_changed=true; m.save_stretch(); }
             if m.unplugged_late { m.save_stretch(); }
             // On battery another tool lowers the refresh rate of the restored desktop.
             if m.fail.first() == Some(&"rate") { m.fail.remove(0); (m.mode[2], m.desktop[2]) = (60, 60); }
@@ -369,7 +409,7 @@ fn cancellation_at_each_mutation_restores() {
 
 #[test]
 fn apply_failures_restore_without_entering_gameplay() {
-    for event in ["validate","capture","save","arm","brighten","disable","stretch","monitor"] {
+    for event in ["validate","save","arm","brighten","disable","stretch","monitor"] {
         pc(|m| { *m = Machine::new(); m.fail = vec![event]; });
         assert_eq!(execute(false).unwrap_err(), event);
         pc(|m| {
@@ -426,6 +466,21 @@ fn the_next_launch_is_served_after_an_interruption_or_a_lost_subscription() {
             assert_eq!(m.events.windows(4).any(|w| w == ["exit","clear","done","ready"]), waited, "{fault}");
         });
     }
+}
+
+#[test]
+fn detection_can_start_again_after_a_panic_in_a_session() {
+    pc(|m| { m.launches = vec![60]; m.fail = vec!["panic"]; });
+    assert!(std::panic::catch_unwind(|| execute(true)).is_err());
+    // The display is back. The record stays for the helper, which clears it after the game.
+    assert!(journal().exists());
+    pc(|m| {
+        assert!(m.mode == BASE && !m.disabled && m.brightness == 60);
+        *m = Machine::new();
+        m.launches = vec![40];
+    });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| { m.restored(40); assert!(m.launches.is_empty()); });
 }
 
 #[test]
@@ -557,16 +612,226 @@ fn game_exit_during_brightness_prevents_panel_disable() {
     });
 }
 
+// How a session can end while the game is still open.
+const EARLY: [(&str, fn(&mut Machine)); 4] = [
+    ("mismatch", |m| m.mismatch = true),
+    ("failure", |m| m.fail = vec!["monitor"]),
+    ("stop", |m| m.stop_after = Some("monitor")),
+    ("stop while waiting", |m| (m.mismatch, m.stop_after) = (true, Some("wait"))),
+];
+
 #[test]
-fn failed_exit_observation_never_reapplies() {
-    pc(|m| { m.launches = vec![40,60]; m.mismatch = true; m.fail = vec!["exit"]; });
-    assert_eq!(execute(true).unwrap_err(), "exit");
+fn the_record_outlives_the_game_however_the_session_ends() {
+    // The player goes back to the game, and a tool saves the stretch that it shows.
+    for late in [false, true] {
+        for (name, end) in EARLY {
+            pc(|m| { *m = Machine::new(); m.launches = vec![75,40]; end(m); m.unplugged_late = late; });
+            let error = execute(true).unwrap_err();
+            let stopped = name.starts_with("stop");
+            assert_eq!(error, if stopped { "Stop requested" } else { "end of script" }, "{name}");
+            pc(|m| {
+                m.restored(if stopped { 40 } else { 75 });
+                assert_eq!(m.launches.len(), stopped as usize, "{name}: a stop serves no further launch");
+                let at = |step| m.events.iter().position(|&e| e == step).unwrap();
+                // Restored at once. Record and helper go last.
+                assert!(at("restore") < at("wait") && at("exit") < at("clear") && at("clear") < at("done"), "{name}");
+                assert_eq!(m.events.contains(&"keep"), late, "{name}");
+            });
+        }
+    }
+}
+
+#[test]
+fn a_stop_during_the_wait_comes_before_the_reason_of_the_interruption() {
+    // Otherwise a third interruption would be reported instead of the stop.
+    pc(|m| { m.game = true; m.fail = vec!["monitor"]; m.stop_after = Some("wait"); });
+    assert_eq!(session(Some(&service::Listener(std::cell::Cell::new(true)))), Err("Stop requested".into()));
+    pc(|m| m.restored(60));
+}
+
+#[test]
+fn quitting_beside_an_open_game_leaves_the_rest_to_the_helper() {
+    for (name, end) in EARLY {
+        for step in ["monitor", "native", "wait"] {
+            pc(|m| { *m = Machine::new(); m.launches = vec![75,40]; end(m); m.leave = Some((step, win::QUIT)); });
+            assert_eq!(execute(true).unwrap_err(), HANDED, "{name} {step}");
+            pc(|m| {
+                assert_eq!((m.display(), m.saved, m.armed, m.game), ((BASE, BASE, 40, false), Some(40), true, true), "{name} {step}");
+                assert!(m.events.last() == Some(&"handed") && !m.events.contains(&"clear"), "{name} {step}");
+            });
+        }
+    }
+    // Nothing is left to do once the game has closed.
+    for why in [win::QUIT, win::SIGN_OUT] {
+        pc(|m| { *m = Machine::new(); m.launches = vec![75,40]; m.leave = Some(("enable", why)); });
+        assert_eq!(execute(true).unwrap_err(), "Stop requested");
+        pc(|m| { m.restored(40); assert!(!m.events.contains(&"wait")); });
+    }
+}
+
+#[test]
+fn signing_out_beside_an_open_game_leaves_no_false_record() {
+    for (name, end) in EARLY {
+        for step in ["monitor", "native", "wait"] {
+            pc(|m| { *m = Machine::new(); m.launches = vec![75,40]; end(m); m.leave = Some((step, win::SIGN_OUT)); });
+            assert_eq!(execute(true).unwrap_err(), "Stop requested", "{name} {step}");
+            pc(|m| { m.restored(40); assert!(m.game && m.events.ends_with(&["clear","done"]), "{name} {step}"); });
+        }
+    }
+    // A stretch that is saved by then would be the desktop after the next sign-in.
     pc(|m| {
-        m.restored(60);
-        assert!(m.game);
-        assert_eq!(m.launches, vec![40]);
-        assert_eq!(m.events.last(), Some(&"done"));
+        *m = Machine::new();
+        (m.launches, m.mismatch, m.leave) = (vec![60], true, Some(("wait", win::SIGN_OUT)));
+        m.meanwhile = Some(("wait", |m| m.save_stretch()));
     });
+    assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING"));
+    pc(|m| assert!(m.saved == Some(60) && !m.events.contains(&"keep")));
+}
+
+#[test]
+fn a_preview_only_ends_at_once_if_the_game_is_certainly_closed() {
+    for unsure in [(|m| m.meanwhile = Some(("enable", |m| m.game = true))) as fn(&mut Machine), |m| m.unlisted_after = Some("monitor")] {
+        pc(|m| { *m = Machine::new(); unsure(m); });
+        execute(false).unwrap();
+        pc(|m| { m.restored(60); assert!(m.events.ends_with(&["restore","wait","exit","clear","done"]), "{:?}", m.events); });
+    }
+    pc(|m| *m = Machine::new());
+    execute(false).unwrap();
+    pc(|m| assert!(m.events.ends_with(&["restore","clear","done"])));
+}
+
+#[test]
+fn a_display_that_is_busy_when_the_game_closes_is_waited_for() {
+    // About two seconds without a route, a locked PC and another screen.
+    for busy in [(|m| m.unready = 35) as fn(&mut Machine), |m| m.blocked = 5000, |m| m.screen = 5000] {
+        for (name, end) in EARLY {
+            pc(|m| { *m = Machine::new(); m.launches = vec![75,40]; end(m); m.meanwhile = Some(("exit", busy)); });
+            let error = execute(true).unwrap_err();
+            assert!(!error.starts_with("RECOVERY"), "{name}: {error}");
+            pc(|m| assert!(m.saved.is_none() && !m.armed && m.display().1 == BASE, "{name}"));
+        }
+    }
+}
+
+#[test]
+fn a_mode_saved_during_the_last_checks_is_still_corrected() {
+    // The last of these comes after the desktop was settled and before the record goes.
+    for reads in 0..=2 {
+        pc(|m| { *m = Machine::new(); m.launches = vec![75]; m.mismatch = true; m.before_read = Some((reads, |m| m.save_stretch())); });
+        assert_eq!(execute(true).unwrap_err(), "end of script", "{reads}");
+        pc(|m| m.restored(75));
+    }
+}
+
+#[test]
+fn a_record_written_by_another_session_is_never_removed() {
+    for step in ["monitor", "restore", "exit"] {
+        for mismatch in [false, true] {
+            if step == "exit" && !mismatch { continue; }
+            pc(|m| {
+                *m = Machine::new();
+                (m.launches, m.mismatch) = (vec![60], mismatch);
+                m.meanwhile = Some((step, |m| m.saved = Some(99)));
+            });
+            // The brightness written back is compared with the record by the fake.
+            let error = execute(true).unwrap_err();
+            assert!(error.starts_with("RECOVERY PENDING: Recovery record changed"), "{step}: {error}");
+            pc(|m| assert!(m.saved == Some(99) && m.display() == (BASE, BASE, 60, false), "{step}"));
+        }
+    }
+}
+
+#[test]
+fn brightness_may_come_back_late() {
+    for dark in [1, 20, 60] {
+        pc(|m| { *m = Machine::new(); m.launches = vec![75]; m.dark = dark; });
+        assert_eq!(execute(true).unwrap_err(), "end of script", "{dark}");
+        pc(|m| m.restored(75));
+    }
+    // If it never does, everything else is normal and the record keeps the value.
+    pc(|m| { *m = Machine::new(); m.launches = vec![75]; m.dark = 100_000; });
+    assert!(execute(true).unwrap_err().starts_with("RECOVERY PENDING: No active brightness interface"));
+    pc(|m| assert_eq!((m.mode, m.desktop, m.disabled, m.saved), (BASE, BASE, false, Some(75))));
+}
+
+#[test]
+fn a_session_goes_on_without_a_brightness_that_cannot_be_read() {
+    for watch in [false, true] {
+        pc(|m| { *m = Machine::new(); m.launches = vec![60]; m.fail = vec!["capture"]; });
+        assert_eq!(execute(watch), if watch { Err("end of script".into()) } else { Ok(()) });
+        pc(|m| {
+            m.restored(60);
+            assert!(m.skipped.is_empty() && m.events.contains(&"monitor"));
+            assert!(!m.events.iter().any(|e| matches!(*e, "brighten"|"restore")), "{:?}", m.events);
+        });
+    }
+    // Only that session. The next one reads it again.
+    pc(|m| { *m = Machine::new(); m.launches = vec![75,40]; m.fail = vec!["capture"]; });
+    assert_eq!(execute(true).unwrap_err(), "end of script");
+    pc(|m| { m.restored(75); assert_eq!(m.events.iter().filter(|e| **e == "brighten").count(), 1); });
+    // A stop still stops, and nothing has been written by then.
+    pc(|m| { *m = Machine::new(); m.launches = vec![60]; m.fail = vec!["capture"]; m.stop_after = Some("capture"); });
+    assert_eq!(execute(true).unwrap_err(), "Stop requested");
+    pc(|m| { m.restored(60); assert!(!m.events.iter().any(|e| CHANGES.contains(e))); });
+}
+
+#[test]
+fn a_helper_that_cannot_start_forces_no_mode() {
+    // Nothing was changed, so what somebody else has chosen meanwhile stays.
+    let chosen: [fn(&mut Machine); 2] = [
+        |m| { (m.mode, m.desktop) = ([2560,1600,60,32], [2560,1600,60,32]); m.found = m.display(); },
+        |m| { (m.mode, m.desktop) = ([1920,1080,165,32], [1920,1080,165,32]); m.found = m.display(); },
+    ];
+    for change in chosen {
+        pc(|m| {
+            *m = Machine::new();
+            (m.launches, m.fail) = (vec![60], vec!["arm"]);
+            m.meanwhile = Some(("save", change));
+        });
+        assert_eq!(execute(true).unwrap_err(), "end of script");
+        pc(|m| {
+            assert!(m.mode != BASE && m.mode == m.desktop && m.saved.is_none() && !m.armed && m.skipped[0].starts_with("arm."));
+            assert!(!m.events.iter().any(|e| matches!(*e, "native"|"keep"|"restore"|"enable")), "{:?}", m.events);
+        });
+        assert!(!win::ACTIVE.load(Ordering::SeqCst));
+    }
+}
+
+#[test]
+fn sessions_follow_the_desktop_they_were_started_with() {
+    std::thread::spawn(|| {
+        let base = [1920,1080,60,32];
+        crate::select_desktop(base).unwrap();
+        crate::PROFILE.with(|p| p.set(([1440,1080,165,32], 80)));
+        for (name, end) in EARLY {
+            pc(|m| {
+                *m = Machine::new();
+                (m.base, m.mode, m.desktop, m.launches) = (base, base, base, vec![75,40]);
+                end(m);
+                m.unplugged_late = true;
+            });
+            assert!(!execute(true).unwrap_err().starts_with("RECOVERY"), "{name}");
+            pc(|m| m.restored(m.brightness));
+        }
+    }).join().unwrap();
+}
+
+#[test]
+fn sizes_that_do_not_fit_are_refused_by_the_session_itself() {
+    std::thread::spawn(|| {
+        // Windows would offer all of these.
+        for wide in [[3000,1600,165,32], [2560,2000,165,32], [320,200,165,32]] {
+            crate::PROFILE.with(|p| p.set((wide, 80)));
+            pc(|m| *m = Machine::new());
+            assert!(execute(false).unwrap_err().starts_with("Choose a mode"), "{wide:?}");
+            pc(|m| assert!(!m.events.iter().any(|e| CHANGES.contains(e))));
+        }
+    }).join().unwrap();
+    for saved in [[1600,2560,165,32], [2560,1600,165,16], [640,480,60,32]] {
+        pc(|m| { *m = Machine::new(); m.desktop = saved; });
+        assert!(execute(false).unwrap_err().starts_with("Windows saved the game resolution"), "{saved:?}");
+        pc(|m| assert!(!m.events.iter().any(|e| CHANGES.contains(e)) && m.desktop == saved));
+    }
 }
 
 #[test]
@@ -658,7 +923,7 @@ fn the_record_outlives_a_desktop_that_is_not_normal() {
     ];
     for (i, (playing, change, cleared)) in cases.into_iter().enumerate() {
         pc(|m| { *m = Machine::new(); (m.saved, m.armed, m.game) = (Some(60), true, playing); change(m); });
-        let display = Display { path: win::route().unwrap(), id: "fake".into(), brightness: Some(60), saved: BASE, stretch: Some(target()) };
+        let display = Display { path: win::route().unwrap(), id: "fake".into(), brightness: Some(60), saved: BASE, stretch: Some(target()), record: recovery::load().ok() };
         assert_eq!(display.clear(playing).is_ok(), cleared, "{i}");
         pc(|m| assert_eq!(m.saved.is_none(), cleared, "{i}"));
     }
@@ -761,9 +1026,9 @@ fn long_mixed_sequences_always_end_restored_or_recoverable() {
         (seed % n) as usize
     };
     let faults = ["subscribe","ready","validate","capture","save","arm","brighten","disable","read mode","stretch",
-        "monitor","disconnect","route","game exits","enable","native","restore","clear","exit","keep"];
+        "monitor","disconnect","route","game exits","enable","native","restore","clear","ready","keep"];
     let stops = ["ready","capture","arm","brighten","disable","stretch","monitor","native","clear","done"];
-    let (mut sessions, mut pending, mut skipped) = (0, 0, 0);
+    let (mut sessions, mut pending, mut skipped, mut handed) = (0, 0, 0, 0);
     for round in 0..3000 {
         let last = pc(|m| {
             *m = Machine::new();
@@ -776,14 +1041,18 @@ fn long_mixed_sequences_always_end_restored_or_recoverable() {
             m.settling = pick(8) as u32;
             if pick(2) == 0 { m.fail = vec![faults[pick(20)]; 1 + pick(6)]; }
             if pick(4) == 0 { m.stop_after = Some(stops[pick(10)]); }
+            if pick(6) == 0 { m.leave = Some((stops[pick(10)], 1 + pick(2) as u8)); }
             (m.launches.clone(), m.fail.clone(), m.stop_after)
         });
         let error = execute(true).unwrap_err();
         pc(|m| {
             sessions += m.events.iter().filter(|&&e| e == "monitor").count();
             skipped += m.events.iter().filter(|&&e| e == "skip").count();
-            assert!(!m.armed, "{round} {last:?}: guard left running");
-            if m.saved.is_some() {
+            assert_eq!(m.armed, error == HANDED, "{round} {last:?}: guard left running");
+            if m.armed {
+                handed += 1;
+                assert!(m.saved.is_some() && m.mode == BASE && m.desktop == BASE && !m.disabled, "{round} {last:?}");
+            } else if m.saved.is_some() {
                 pending += 1;
                 assert!(error.starts_with("RECOVERY PENDING"), "{round} {last:?}: {error}");
             } else {
@@ -792,7 +1061,7 @@ fn long_mixed_sequences_always_end_restored_or_recoverable() {
             }
         });
     }
-    assert!(sessions > 2000 && pending > 50 && skipped > 100, "{sessions} {pending} {skipped}");
+    assert!(sessions > 2000 && pending > 50 && skipped > 100 && handed > 20, "{sessions} {pending} {skipped} {handed}");
 }
 
 #[test]
@@ -813,7 +1082,7 @@ fn optional_brightness_skips_wmi(){
 
 // Every reason for which a detected launch cannot be served, before anything changed.
 // The fake listener and wait_for_exit check that the display is left as it was.
-const UNFIT: [(&str, fn(&mut Machine)); 12] = [
+const UNFIT: [(&str, fn(&mut Machine)); 11] = [
     ("Set Windows to 2560 x 1600 at 165 Hz first. It is now 2560 x 1600 at 60 Hz", |m| m.mode[2] = 60),
     ("Set Windows to 2560 x 1600 at 165 Hz first. It is now 1920 x 1080", |m| m.mode = [1920,1080,165,32]),
     ("Windows saved the game resolution", |m| m.desktop = target()),
@@ -823,7 +1092,6 @@ const UNFIT: [(&str, fn(&mut Machine)); 12] = [
     ("Original panel is unavailable", |m| m.disabled = true),
     ("blocked", |m| m.blocked = 5),
     ("validate", |m| m.fail = vec!["validate"]),
-    ("capture", |m| m.fail = vec!["capture"]),
     ("save", |m| m.fail = vec!["save"]),
     ("arm", |m| m.fail = vec!["arm"]),
 ];
@@ -905,14 +1173,14 @@ fn a_manual_start_is_as_strict_as_before() {
 }
 
 #[test]
-fn stopping_beside_an_open_game_finishes_although_it_uses_its_own_mode() {
-    pc(|m| { m.launches = vec![40,60]; m.mismatch = true; m.fail = vec!["own mode"]; });
-    assert_eq!(execute(true).unwrap_err(), "Stop requested");
-    pc(|m| {
-        // The mode belongs to the game. Windows leaves it for the saved one later.
-        assert_eq!((m.mode, m.desktop, m.saved, m.armed), ([1920,1080,165,32], BASE, None, false));
-        assert!(m.events.ends_with(&["monitor","enable","native","restore","clear","done"]), "{:?}", m.events);
-    });
+fn a_game_with_a_mode_of_its_own_does_not_hold_up_the_end() {
+    for leave in [None, Some(("wait", win::SIGN_OUT))] {
+        pc(|m| { *m = Machine::new(); m.launches = vec![40,60]; (m.mismatch, m.fail) = (true, vec!["own mode"]); m.stop_after = Some("wait"); m.leave = leave; });
+        assert_eq!(execute(true).unwrap_err(), "Stop requested");
+        // The mode belongs to the game. Windows leaves it for the saved one when it closes.
+        let mode = if leave.is_some() { [1920,1080,165,32] } else { BASE };
+        pc(|m| assert_eq!((m.mode, m.desktop, m.saved, m.armed), (mode, BASE, None, false)));
+    }
 }
 
 #[test]

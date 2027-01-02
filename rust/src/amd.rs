@@ -269,7 +269,7 @@ pub fn edit(request:Option<[u32;2]>,confirm:impl FnOnce(&str)->bool)->Result<boo
     guard(!cfg!(test),"Driver editing disabled during tests")?;
     let _lock=win::arm()?;
     transact(&root().join("ModeBackups"),request,confirm,State::read,
-        |state,size|candidate(&state.data,state.desktop,size,&win::modes(),|m|win::change(m,true).is_ok()),
+        |state,size|candidate(&state.data,state.desktop,size,&win::modes(),|m|win::change(m,None).is_ok()),
         |next,after|{
             let key=Key::open(&next.key,KEY_QUERY_VALUE|KEY_SET_VALUE)?;
             next.verify()?;
