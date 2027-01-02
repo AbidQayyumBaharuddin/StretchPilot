@@ -144,6 +144,9 @@ fn installed()->bool{
 }
 fn pending()->bool{!matches!(journal().try_exists(),Ok(false))}
 fn busy()->bool{BUSY.load(Ordering::SeqCst)}
+fn consume_handoff(flag:&AtomicBool)->bool{
+    flag.swap(false,Ordering::SeqCst)
+}
 fn close_after_work(quit:bool,running:bool,pending:bool,handed:bool)->bool{
     quit && !running && (!pending || handed)
 }
@@ -897,7 +900,7 @@ impl App{
                 if busy(){return true}
                 self.fresh=false;
                 self.refresh_modes();
-                if close_after_work(self.quit,busy(),pending(),HANDED_OVER.swap(false,Ordering::SeqCst)){return false}
+                if close_after_work(self.quit,busy(),pending(),consume_handoff(&HANDED_OVER)){return false}
                 self.quit=false;
                 if journal().exists(){self.page=3;self.open();}
             }
@@ -1342,6 +1345,11 @@ mod tests{
         let only=|free:i32|move |id:i32|id==free;
         assert_eq!((refuge(33,0,only(35)),refuge(35,0,only(33))),(35,33));
         assert_eq!((refuge(33,3,only(0)),refuge(35,3,only(0)),refuge(24,4,|_|true)),(13,13,14));
+    }
+    #[test] fn a_handoff_only_authorizes_one_completion(){
+        let handed=AtomicBool::new(true);
+        assert!(close_after_work(true,false,true,consume_handoff(&handed)));
+        assert!(!close_after_work(true,false,true,consume_handoff(&handed)));
     }
     #[test] fn quit_with_a_pending_record_requires_a_handoff(){
         for running in [false,true]{
