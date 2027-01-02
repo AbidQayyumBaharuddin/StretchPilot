@@ -157,7 +157,7 @@ impl Watch{
     // True means a persistent mismatch. A refused query is not evidence of any
     // change, so nothing is decided until Windows answers again.
     fn check(&mut self,panel:Panel,mode:impl FnOnce()->Result<Mode>,focused:bool,elapsed:Duration)->Result<bool>{
-        guard(panel!=Panel::Changed,"Display route or device changed")?;
+        guard(!matches!(panel,Panel::Changed|Panel::Unknown),"Display route or device changed")?;
         if (panel==Panel::Blocked)!=self.blocked{
             self.blocked = !self.blocked;
             log(if self.blocked{"Windows paused display queries. Monitoring continues."}else{"Display queries available again."});

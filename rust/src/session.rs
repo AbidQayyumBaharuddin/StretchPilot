@@ -1,7 +1,8 @@
 // Shared verbatim by the Windows app and the in-memory simulation tests.
 struct Display {path:win::Path,id:String,brightness:Option<u8>,saved:Mode,stretch:Option<Mode>}
+// Unknown means that Windows gave no answer. That is neither a match nor a change.
 #[derive(Clone,Copy,Debug,PartialEq)]
-enum Panel{Disabled,Changed,Blocked}
+enum Panel{Disabled,Changed,Blocked,Unknown}
 // The refresh rate may differ. Tools such as G-Helper lower it on battery, and the
 // picture is still stretched. Applying and restoring check the exact mode.
 fn showing_target(mode:Mode)->bool{mode[..2]==target()[..2] && mode[3]==target()[3]}
@@ -38,7 +39,12 @@ impl Display {
     fn panel(&self)->Panel{
         match win::query_route(){
             Err(win::RouteError::Blocked)=>Panel::Blocked,
-            Ok(route) if route.same(&self.path) && win::problem(&self.id)==Ok(22)=>Panel::Disabled,
+            Err(win::RouteError::Query(_))=>Panel::Unknown,
+            Ok(route) if route.same(&self.path)=>match win::problem(&self.id){
+                Ok(22)=>Panel::Disabled,
+                Ok(_)=>Panel::Changed,
+                Err(_)=>Panel::Unknown,
+            },
             _=>Panel::Changed,
         }
     }
