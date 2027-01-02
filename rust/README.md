@@ -22,9 +22,9 @@ Neither file is signed, so Windows may warn you. Compare the output of `Get-File
 
 ## Profiles
 
-Use a ratio button or the resolution menu. The menu lists the common resolutions that Windows offers on your screen at your refresh rate, with the most stretched ratio first and the largest resolution first in each ratio. VALORANT stretches up to 1.45 : 1, so 4 : 3 and 5 : 4 show a warning and usually get black bars. Windows support does not guarantee a stretched image in the game.
+Use a ratio button or the resolution menu. The menu lists the common resolutions that Windows offers on your screen at your refresh rate, with the most stretched ratio first and the largest resolution first in each ratio. VALORANT stretches up to 1.45 : 1, so 4 : 3 and 5 : 4 show a warning and usually get black bars. Windows support does not guarantee a stretched image in the game. On Intel or NVIDIA, use a size Windows already offers and check scaling on the adapter driving the panel.
 
-Turn off **Set brightness** if StretchPilot should leave your brightness alone. Otherwise it applies the chosen level for the game and returns to the original one afterwards. If the original brightness cannot be read, the game starts with brightness unchanged.
+Turn off **Set brightness** if StretchPilot should leave your brightness alone. Otherwise it applies the chosen level for the game and returns to the original one afterwards. If the original brightness cannot be read, the game starts with brightness unchanged. If writing or verifying a requested level fails, StretchPilot stops the session and restores the display.
 
 **+ Mode** opens the editor for another size. **Check Hz** shows the refresh rates that Windows offers for it, and **Use mode** selects it. If Windows does not offer the size at all, **Add to AMD** can add it to the resolution list of the AMD driver, if that one drives the built-in screen. This is experimental, changes a driver setting for everyone on the PC and needs a restart. StretchPilot saves a backup first, and **Undo last addition** takes the newest addition back, also one made by 1.3.0.
 
@@ -53,7 +53,7 @@ If another screen is connected during a session, StretchPilot asks you to discon
 
 ## Recovery
 
-Use **Ctrl + Alt + F10** to request a stop. A second process watches StretchPilot during a session and restores the display if the app ends unexpectedly. It cannot cover a system hang, a power loss or the end of both processes. If recovery remains pending, close VALORANT, open **Recovery** and select **Recover saved session**. If the screen is unusable, restart Windows first. Recovery also accepts supported 1.3.0 records for other laptop screens when the panel and mode checks pass. This broader support has been simulated. Earlier betas cannot read the recovery record of this one, so finish a recovery before you go back.
+Use **Ctrl + Alt + F10** to request a stop. The old PowerShell stop and restore commands have been replaced by dashboard controls. A second process watches StretchPilot during a session and restores the display if the app ends unexpectedly. It cannot cover a system hang, a power loss or the end of both processes. If recovery remains pending, close VALORANT, open **Recovery** and select **Recover saved session**. If the screen is unusable, restart Windows first. Recovery also accepts supported 1.3.0 records for other laptop screens when the panel and mode checks pass. This broader support has been simulated. Earlier betas cannot read the recovery record of this one, so finish a recovery before you go back.
 
 A saved session can be unusable, for example when the file is damaged, the monitor was replaced or brightness controls do not answer. StretchPilot then checks that the built-in monitor is enabled and the desktop is at its normal mode. Only if both are verified, it asks whether the screen looks right and offers to put the record away. The file is renamed to recovery-kept-*.json, not deleted. Set your brightness yourself in that case. Do not delete recovery.json by hand.
 

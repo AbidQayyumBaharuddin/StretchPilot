@@ -2,6 +2,8 @@
 
 StretchPilot 2.0 is a rewrite as a small native Windows app. It detects VALORANT, switches a laptop to a stretched resolution and restores the desktop when the game closes.
 
+Coming from 1.3.0? Automatic update checks are off by default. Turn on **Check GitHub for updates at launch** in Settings if you want them.
+
 ## Changes since Beta 2
 
 New
@@ -36,10 +38,11 @@ Interface
 
 - Automated tests, including simulated failures at every step of a session.
 - Live tests of the earlier Beta 5 build on one laptop, with a stand-in program in place of the game. They covered previews, repeated launches, stopping, quitting, a lower refresh rate before and during the game, another program changing the resolution, and recovery after a crash, also when the recovery helper had ended too.
-- The setup, on that laptop: installation and the sign-in task. On a GitHub machine also the update from 1.3.0, every refusal, kept settings and removal.
+- The earlier Beta 5 setup, on that laptop: installation and the sign-in task. On a GitHub machine also the update from 1.3.0, every refusal, kept settings and removal.
 - Beta 3 was used with VALORANT for one evening. The charger problem found there is fixed here.
+- The Windows CI runner rehearsed a complete in-app update using an isolated release and a newer test build.
 - Only simulated for this build: battery launches at 60 Hz, deferred recovery after Stop or Quit, other laptop screens and connecting another screen.
-- Not tested: adding a resolution to an AMD driver, restarting Windows or signing out while stretched, and an update from inside the app, as there is no stable 2.0 to update to.
+- Not tested: adding a resolution to an AMD driver, restarting Windows or signing out while stretched, and an in-app update to a public stable 2.0 release.
 
 ## Requirements
 
