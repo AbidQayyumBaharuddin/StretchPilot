@@ -148,8 +148,17 @@ fn mismatch_count(previous:u8,focused:bool,elapsed:Duration,mode:Mode)->u8{
 pub enum End{Complete,Mismatch}
 
 #[derive(Default)]
-struct Watch{mismatch:u8,last:Option<(Mode,bool)>,rate:Option<u32>,blocked:bool}
+struct Watch{mismatch:u8,last:Option<(Mode,bool)>,rate:Option<u32>,blocked:bool,unanswered:u8}
+// Checks in a row without an answer before the stretch ends. That is about two seconds.
+const PATIENCE:u8=8;
 impl Watch{
+    // A query that fails says nothing about the display, unlike one that shows a change.
+    fn no_answer(&mut self,reason:&str)->Result<bool>{
+        if self.unanswered==0{log(format!("{reason}. Checking again."));}
+        self.unanswered+=1;
+        guard(self.unanswered<PATIENCE,reason)?;
+        Ok(false)
+    }
     // Only while stretched, so a change made on the desktop is noticed on returning.
     fn new_rate(&mut self,mode:Mode)->bool{
         showing_target(mode) && self.rate.replace(mode[2]).unwrap_or(target()[2])!=mode[2]
@@ -157,13 +166,15 @@ impl Watch{
     // True means a persistent mismatch. A refused query is not evidence of any
     // change, so nothing is decided until Windows answers again.
     fn check(&mut self,panel:Panel,mode:impl FnOnce()->Result<Mode>,focused:bool,elapsed:Duration)->Result<bool>{
-        guard(!matches!(panel,Panel::Changed|Panel::Unknown),"Display route or device changed")?;
+        guard(panel!=Panel::Changed,"Display route or device changed")?;
+        if panel==Panel::Unknown{return self.no_answer("Display status unavailable")}
         if (panel==Panel::Blocked)!=self.blocked{
             self.blocked = !self.blocked;
             log(if self.blocked{"Windows paused display queries. Monitoring continues."}else{"Display queries available again."});
         }
-        if self.blocked{self.mismatch=0;return Ok(false)}
-        let current=mode()?;
+        if self.blocked{(self.mismatch,self.unanswered)=(0,0);return Ok(false)}
+        let current=match mode(){Ok(mode)=>mode,Err(e)=>return self.no_answer(&e)};
+        self.unanswered=0;
         if self.last!=Some((current,focused)){
             if self.new_rate(current){log(format!("{RATE}{} Hz. The stretch stays on.",current[2]));}
             log(format!("+{:.1}s mode {current:?} | VALORANT focused: {focused}",elapsed.as_secs_f32()));
@@ -185,6 +196,8 @@ fn finished(preview:bool,game:bool,elapsed:Duration,missing:&mut Option<Duration
 
 // The launch listener would immediately accept the still-running game.
 // Observe its exit only. Never force a mode again.
+// Ok only when the game has certainly closed. A process list that cannot be read proves
+// nothing, so it is asked for again. The only error is the one that stop returns.
 pub fn wait_for_exit(listener:Option<&service::Listener>,stop:impl FnMut()->Result<()>)->Result<()>{
     let start=Instant::now();
     let mut processes=Processes::default();
@@ -196,11 +209,22 @@ pub fn wait_for_exit(listener:Option<&service::Listener>,stop:impl FnMut()->Resu
 }
 fn observe_exit(mut stop:impl FnMut()->Result<()>,
     mut sample:impl FnMut()->Result<(bool,Duration)>,mut sleep:impl FnMut(u64))->Result<()>{
-    let mut missing=None;
+    let (mut missing,mut failures)=(None,0u32);
     loop{
         stop()?;
-        let (game,elapsed)=sample()?;
-        if finished(false,game,elapsed,&mut missing){return Ok(())}
+        match sample(){
+            Ok((game,elapsed))=>{
+                failures=0;
+                if finished(false,game,elapsed,&mut missing){return Ok(())}
+            }
+            Err(e)=>{
+                if failures==0{log(format!("{e}. Checking again until VALORANT has closed."));}
+                missing=None;
+                // Up to five seconds apart, and a stop is still noticed at once.
+                failures=(failures*2).clamp(1,20);
+                for _ in 1..failures{sleep(250);stop()?;}
+            }
+        }
         sleep(250);
     }
 }
@@ -214,12 +238,51 @@ fn launched(news:Result<bool>,lost:&mut bool)->bool{
     })
 }
 
+// Everything the loop asks Windows, so that the tests can run the same loop on a made-up PC.
+trait Pc{
+    type Signal;
+    fn now(&self)->Instant;
+    fn stop(&self)->Result<()>;
+    fn events(&self)->(bool,bool);
+    // Whether Windows announces display changes, and changes of the foreground window.
+    fn announced(&self)->(bool,bool);
+    // None in a preview, which has no subscription.
+    fn launched(&self)->Option<Result<bool>>;
+    fn foreground(&self)->u32;
+    fn ids(&self)->Result<Vec<u32>>;
+    fn open(&self,pid:u32)->Option<Self::Signal>;
+    fn ended(&self,signal:&Self::Signal)->bool;
+    fn panel(&self)->Panel;
+    fn mode(&self)->Result<Mode>;
+    fn sleep(&self,ms:u64);
+}
+struct Windows<'a>{display:&'a Display,listener:Option<&'a service::Listener>,events:Notifications}
+impl Pc for Windows<'_>{
+    type Signal=ExitSignal;
+    fn now(&self)->Instant{Instant::now()}
+    fn stop(&self)->Result<()>{check_stop()}
+    fn events(&self)->(bool,bool){self.events.events()}
+    fn announced(&self)->(bool,bool){(self.events.hwnd!=0,self.events.hook!=0)}
+    fn launched(&self)->Option<Result<bool>>{self.listener.map(|l|l.changed())}
+    fn foreground(&self)->u32{win::foreground_pid()}
+    fn ids(&self)->Result<Vec<u32>>{win::game_ids()}
+    fn open(&self,pid:u32)->Option<ExitSignal>{ExitSignal::open(pid)}
+    fn ended(&self,signal:&ExitSignal)->bool{signal.ended()}
+    fn panel(&self)->Panel{self.display.panel()}
+    fn mode(&self)->Result<Mode>{win::current()}
+    fn sleep(&self,ms:u64){pause(ms)}
+}
+// How long a match goes on without a process list and without proof that the game runs.
+const UNLISTED:Duration=Duration::from_secs(10);
 pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
-    let start=Instant::now();
+    observe(&Windows{display,listener,events:Notifications::new()})
+}
+fn observe<P:Pc>(pc:&P)->Result<End>{
+    let start=pc.now();
+    let elapsed=||pc.now().duration_since(start);
     let mut usage=service::Usage::start();
     let mut profile=Profile::default();
     let mut report=start;
-    let events=Notifications::new();
     let mut processes=Processes::default();
     let mut first=true;
     let mut lost=false;
@@ -228,59 +291,283 @@ pub fn run(display:&Display,listener:Option<&service::Listener>)->Result<End>{
     let mut last_check=None;
     let mut last_fg=0;
     let mut burst_until=start+Duration::from_secs(2);
+    // When the game was last known to run, and the last attempt, while the list fails.
+    let mut unlisted:Option<(Duration,Duration)>=None;
     let end=loop{
-        check_stop()?;
-        let (changed,focus_event)=events.events();
+        pc.stop()?;
+        let (changed,focus_event)=pc.events();
         let t=Instant::now();
-        let fg=win::foreground_pid();
+        let fg=pc.foreground();
         profile.focus.add(t);
         let focus_changed=focus_event || last_fg!=fg;
         last_fg=fg;
-        let new_launch=listener.is_none_or(|l|launched(l.changed(),&mut lost));
+        let news=pc.launched();
+        let preview=news.is_none();
+        let new_launch=news.is_none_or(|news|launched(news,&mut lost));
         let t=Instant::now();
-        let refreshed=processes.refresh(new_launch || (focus_changed && !processes.ids.contains(&fg)))?;
+        let wanted=new_launch || (focus_changed && !processes.ids.contains(&fg));
+        let refreshed=if unlisted.is_some_and(|(_,tried)|elapsed()-tried<Duration::from_secs(1)){false}
+            else{match processes.refresh_with(wanted,||pc.now(),||pc.ids(),|pid|pc.open(pid),|signal|pc.ended(signal)){
+                Ok(refreshed)=>{unlisted=None;refreshed}
+                Err(e)=>{
+                    if unlisted.is_none(){log(format!("{e}. Checking again."));}
+                    // An open handle still proves that the game runs.
+                    let running=processes.signals.iter().any(|signal|!pc.ended(signal));
+                    let known=if running{elapsed()}else{unlisted.map_or(elapsed(),|(known,_)|known)};
+                    unlisted=Some((known,elapsed()));
+                    guard(elapsed()-known<UNLISTED,&e)?;
+                    false
+                }
+            }};
         if refreshed{profile.scans.add(t);}
+        let (shown,focus)=pc.announced();
         if std::mem::take(&mut first){
-            log(format!("Monitor | display notifications {} | foreground notifications {} | exit signals {} of {}",
-                events.hwnd!=0,events.hook!=0,processes.signals.len(),processes.ids.len()));
+            log(format!("Monitor | display notifications {shown} | foreground notifications {focus} | exit signals {} of {}",
+                processes.signals.len(),processes.ids.len()));
         }
         let game=!processes.ids.is_empty();
         let focused=processes.ids.contains(&fg);
-        if finished(listener.is_none(),game,start.elapsed(),&mut missing){break End::Complete}
+        if unlisted.is_none() && finished(preview,game,elapsed(),&mut missing){break End::Complete}
 
-        if changed || focus_changed {burst_until=Instant::now()+Duration::from_secs(1);}
-        let fast=listener.is_none() || events.hwnd==0 || watch.mismatch>0 || Instant::now()<burst_until;
-        let due=last_check.is_none_or(|t:Instant|t.elapsed()>=Duration::from_secs(2));
+        if changed || focus_changed {burst_until=pc.now()+Duration::from_secs(1);}
+        let fast=preview || !shown || watch.mismatch>0 || watch.unanswered>0 || pc.now()<burst_until;
+        let due=last_check.is_none_or(|t:Instant|pc.now().duration_since(t)>=Duration::from_secs(2));
         if fast || due || refreshed {
             let t=Instant::now();
-            let panel=display.panel();
+            let panel=pc.panel();
             profile.panel.add(t);
             let persistent=watch.check(panel,||{
                 let t=Instant::now();
-                let mode=win::current();
+                let mode=pc.mode();
                 profile.mode.add(t);
                 mode
-            },focused,start.elapsed())?;
-            last_check=Some(Instant::now());
+            },focused,elapsed())?;
+            last_check=Some(pc.now());
             if persistent{
                 log("Persistent foreground mismatch. Restoring without forcing another mode.");
                 break End::Mismatch
             }
         }
-        if report.elapsed()>=Duration::from_secs(30){
+        if pc.now().duration_since(report)>=Duration::from_secs(30){
             usage.report("Active",true);
             profile.report();
-            report=Instant::now();
+            report=pc.now();
         }
-        pause(250);
+        pc.sleep(250);
     };
     usage.report("Active",true);
     profile.report();
     Ok(end)
 }
 #[cfg(test)]
+fn log(message:impl AsRef<str>){
+    tests::LOG.with(|lines|lines.borrow_mut().push(message.as_ref().into()));
+    super::log(message);
+}
+#[cfg(test)]
 mod tests{
     use super::*;
+    use std::cell::{Cell,RefCell};
+    thread_local!{pub static LOG:RefCell<Vec<String>> =const{RefCell::new(vec![])};}
+    fn logged(part:&str)->usize{LOG.with(|lines|lines.borrow().iter().filter(|l|l.contains(part)).count())}
+    // A made-up PC with a clock of its own. The script changes it before every pass.
+    // A process is a number and a generation, because Windows reuses the numbers.
+    #[derive(Clone)]
+    struct World{games:Vec<(u32,u32)>,refused:bool,list:bool,fg:u32,panel:Panel,mode:Result<Mode>,
+        news:Option<Result<bool>>,events:(bool,bool),announced:(bool,bool),stop:bool}
+    impl World{
+        fn playing()->Self{Self{games:vec![(1,0)],refused:false,list:true,fg:1,panel:Panel::Disabled,mode:Ok(target()),
+            news:Some(Ok(false)),events:(false,false),announced:(true,true),stop:false}}
+    }
+    #[derive(Clone,Copy,Debug,Default,PartialEq)]
+    struct Calls{passes:u32,foreground:u32,ids:u32,ended:u32,panel:u32,mode:u32}
+    struct Fake<F>{base:Instant,ms:Cell<u64>,world:RefCell<World>,calls:Cell<Calls>,script:RefCell<F>}
+    impl<F:FnMut(&mut World,u64)> Fake<F>{
+        fn new(world:World,script:F)->Self{
+            LOG.with(|lines|lines.borrow_mut().clear());
+            let fake=Self{base:Instant::now(),ms:Cell::new(0),world:RefCell::new(world),calls:Cell::default(),script:RefCell::new(script)};
+            fake.sleep(0);
+            fake
+        }
+        fn count(&self,add:impl FnOnce(&mut Calls)){let mut calls=self.calls.get();add(&mut calls);self.calls.set(calls);}
+    }
+    impl<F:FnMut(&mut World,u64)> Pc for Fake<F>{
+        type Signal=(u32,u32);
+        fn now(&self)->Instant{self.base+Duration::from_millis(self.ms.get())}
+        fn stop(&self)->Result<()>{self.count(|c|c.passes+=1);guard(!self.world.borrow().stop,"Stop requested")}
+        fn events(&self)->(bool,bool){std::mem::take(&mut self.world.borrow_mut().events)}
+        fn announced(&self)->(bool,bool){self.world.borrow().announced}
+        fn launched(&self)->Option<Result<bool>>{
+            let mut world=self.world.borrow_mut();
+            let news=world.news.clone();
+            if news==Some(Ok(true)){world.news=Some(Ok(false));}
+            news
+        }
+        fn foreground(&self)->u32{self.count(|c|c.foreground+=1);self.world.borrow().fg}
+        fn ids(&self)->Result<Vec<u32>>{
+            self.count(|c|c.ids+=1);
+            let world=self.world.borrow();
+            guard(world.list,"Cannot list processes")?;
+            Ok(world.games.iter().map(|g|g.0).collect())
+        }
+        fn open(&self,pid:u32)->Option<(u32,u32)>{
+            let world=self.world.borrow();
+            world.games.iter().copied().find(|g|g.0==pid && !world.refused)
+        }
+        fn ended(&self,signal:&(u32,u32))->bool{self.count(|c|c.ended+=1);!self.world.borrow().games.contains(signal)}
+        fn panel(&self)->Panel{self.count(|c|c.panel+=1);self.world.borrow().panel}
+        fn mode(&self)->Result<Mode>{self.count(|c|c.mode+=1);self.world.borrow().mode.clone()}
+        fn sleep(&self,ms:u64){
+            self.ms.set(self.ms.get()+ms);
+            (self.script.borrow_mut())(&mut self.world.borrow_mut(),self.ms.get());
+        }
+    }
+    fn minutes(n:u64)->u64{n*60_000}
+    fn outcome(world:World,script:impl FnMut(&mut World,u64))->(Result<End>,u64,Calls){
+        let fake=Fake::new(world,script);
+        let end=observe(&fake);
+        (end,fake.ms.get(),fake.calls.get())
+    }
+    #[test] fn a_steady_match_stays_cheap(){
+        // Ten minutes. Scans are by far the most expensive call.
+        let (end,_,calls)=outcome(World::playing(),|w,ms|w.stop=ms==minutes(10));
+        assert_eq!(end,Err("Stop requested".into()));
+        assert_eq!((calls.passes,calls.foreground,calls.ids),(2401,2400,20));
+        assert!((300..320).contains(&calls.panel) && calls.mode==calls.panel,"{calls:?}");
+        assert!(calls.ended<=2*2400,"{calls:?}");
+    }
+    #[test] fn a_failing_process_list_does_not_end_a_match(){
+        // With a handle on the game it may fail for as long as it likes.
+        let (end,_,calls)=outcome(World::playing(),|w,ms|{
+            w.list = !(minutes(1)..minutes(9)).contains(&ms);
+            if ms==minutes(10){w.games.clear();}
+        });
+        assert_eq!(end,Ok(End::Complete));
+        assert_eq!((logged("Cannot list processes"),logged("Persistent")),(1,0));
+        assert!(calls.ids<550,"once a second at most: {calls:?}");
+        // Without one a few seconds are bridged, and not more.
+        for (gap,survives) in [(1_000,true),(9_000,true),(60_000,false)]{
+            let mut world=World::playing();
+            world.refused=true;
+            let (end,ms,_)=outcome(world,|w,ms|{
+                w.list = !(60_000..60_000+gap).contains(&ms);
+                if ms==120_000{w.games.clear();}
+            });
+            assert_eq!(end==Ok(End::Complete),survives,"{gap}");
+            assert!(survives || (70_000..72_000).contains(&ms),"{ms}");
+        }
+    }
+    #[test] fn an_unreadable_list_never_counts_as_a_closed_game(){
+        // The game ends while nothing can be listed, so its end is only seen afterwards.
+        let (end,ms,_)=outcome(World::playing(),|w,ms|{
+            if ms==60_000{w.games.clear();}
+            w.list = !(60_000..65_000).contains(&ms);
+        });
+        assert_eq!(end,Ok(End::Complete));
+        assert!((66_000..67_500).contains(&ms),"{ms}");
+        // Also at the very beginning.
+        let (end,ms,_)=outcome(World::playing(),|w,ms|{w.list=ms>=8_000;if ms==60_000{w.games.clear();}});
+        assert!(end==Ok(End::Complete) && ms>=61_000,"{ms}");
+    }
+    #[test] fn a_display_query_may_fail_for_a_moment(){
+        for (gap,survives) in [(250,true),(1_500,true),(5_000,false)]{
+            for panel in [true,false]{
+                let (end,ms,_)=outcome(World::playing(),|w,ms|{
+                    let failing=(60_000..60_000+gap).contains(&ms);
+                    if panel{w.panel=if failing{Panel::Unknown}else{Panel::Disabled};}
+                    else{w.mode=if failing{Err("Cannot read desktop".into())}else{Ok(target())};}
+                    w.stop=ms==120_000;
+                });
+                let reason=if panel{"Display status unavailable"}else{"Cannot read desktop"};
+                assert_eq!(end,Err(if survives{"Stop requested"}else{reason}.into()),"{gap} {panel}");
+                assert!(survives || ms<=64_000,"{ms}");
+            }
+        }
+        // Answers in between start the count again.
+        let (end,..)=outcome(World::playing(),|w,ms|{
+            w.panel=if ms%1_500<1_000{Panel::Unknown}else{Panel::Disabled};
+            w.stop=ms==120_000;
+        });
+        assert_eq!(end,Err("Stop requested".into()));
+    }
+    #[test] fn a_confirmed_change_ends_the_stretch_at_once(){
+        for before in [Panel::Disabled,Panel::Unknown,Panel::Blocked]{
+            let (end,ms,_)=outcome(World::playing(),|w,ms|{
+                w.events=(ms==60_000,false);
+                w.panel=if ms>=60_000{Panel::Changed}else if ms>=59_500{before}else{Panel::Disabled};
+            });
+            assert_eq!(end,Err("Display route or device changed".into()));
+            assert_eq!(ms,60_000,"{before:?}");
+        }
+    }
+    #[test] fn a_handover_or_a_reused_number_keeps_the_match(){
+        // The launcher hands over to the game, and later the number is given out again.
+        let (end,ms,_)=outcome(World::playing(),|w,ms|match ms{
+            5_000=>w.games.clear(),
+            8_000=>{w.games=vec![(2,0)];w.fg=2;}
+            60_000=>w.games=vec![(2,1)],
+            90_000=>w.games=vec![(2,1),(3,0)],
+            100_000=>w.games=vec![(3,0)],
+            120_000=>w.games.clear(),
+            _=>()
+        });
+        assert_eq!(end,Ok(End::Complete));
+        assert!((121_000..122_000).contains(&ms),"{ms}");
+    }
+    #[test] fn mixed_trouble_never_confuses_the_loop(){
+        // A fixed seed, so a failure repeats exactly.
+        let mut seed=0x1b87_3593_u32;
+        let mut pick=move |n:u32|{seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;seed%n};
+        let mut ends=[0;4];
+        for round in 0..4000{
+            let close=u64::from(40+pick(200))*250;
+            let change=(pick(4)==0).then(||u64::from(pick(200))*250);
+            let stop=(pick(4)==0).then(||u64::from(pick(200))*250);
+            let mut world=World::playing();
+            world.refused=pick(3)==0;
+            world.announced=(pick(4)!=0,pick(4)!=0);
+            // Each kind of trouble ends by itself within its limit.
+            let gaps:Vec<(u32,u64,u64)>=(0..3).map(|kind|(kind,u64::from(pick(200))*250,[1_250,1_250,7_000][kind as usize])).collect();
+            let (end,ms,_)=outcome(world,|w,ms|{
+                let failing=|kind:u32|gaps.iter().any(|g|g.0==kind && (g.1..g.1+g.2).contains(&ms));
+                w.panel=if failing(0){Panel::Unknown}else{Panel::Disabled};
+                w.mode=if failing(1) && !failing(0) && gaps[0].1.abs_diff(gaps[1].1)>4_000{Err("Cannot read desktop".into())}else{Ok(target())};
+                w.list = !failing(2);
+                if ms>=close{w.games.clear();}
+                if change.is_some_and(|at|ms>=at){w.panel=Panel::Changed;w.events.0=true;}
+                w.stop=stop.is_some_and(|at|ms>=at);
+            });
+            match end{
+                Ok(End::Complete)=>{ends[0]+=1;assert!(ms>=close+1_000 && ms<=close+12_500,"{round}: {close} {ms}");}
+                Ok(End::Mismatch)=>panic!("{round}"),
+                Err(e) if e=="Stop requested"=>{ends[1]+=1;assert_eq!(Some(ms),stop,"{round}");}
+                Err(e) if e.starts_with("Display route")=>{ends[2]+=1;assert!(change.is_some_and(|at|ms==at),"{round}: {change:?} {ms}");}
+                Err(e)=>panic!("{round}: {e}"),
+            }
+            ends[3]+=1;
+        }
+        assert!(ends[..3].iter().all(|&n|n>300),"{ends:?}");
+    }
+    #[test] fn the_exit_wait_outlasts_a_failing_process_list(){
+        let at=Cell::new(0u64);
+        let mut asked=0;
+        // Nothing can be listed for an hour, and the game closes meanwhile.
+        observe_exit(||Ok(()),||{
+            asked+=1;
+            guard(at.get()>=3_600_000,"Cannot list processes")?;
+            Ok((false,Duration::from_millis(at.get())))
+        },|ms|at.set(at.get()+ms)).unwrap();
+        assert!((3_601_000..3_607_000).contains(&at.get()),"{}",at.get());
+        assert!(asked<800,"{asked}");
+        // Absence counts again from the start after such a gap.
+        let mut samples=vec![Ok((true,60_000)),Ok((false,60_250)),Err("x".to_string()),Ok((false,61_500)),Ok((false,62_250)),Ok((false,62_500))].into_iter();
+        observe_exit(||Ok(()),||samples.next().unwrap().map(|(game,ms)|(game,Duration::from_millis(ms))),|_|()).unwrap();
+        assert!(samples.next().is_none());
+        // A stop is noticed within a quarter of a second, however long the pause is.
+        let (at,stop)=(Cell::new(0u64),60_100);
+        assert_eq!(observe_exit(||guard(at.get()<stop,"Stop requested"),||Err("Cannot list processes".into()),|ms|at.set(at.get()+ms)),Err("Stop requested".into()));
+        assert!(at.get()<stop+250);
+    }
     #[test] fn refresh_deadlines_follow_handle_coverage(){
         for (ids,deadline) in [(vec![],250),(vec![1,2],1000),(vec![1],30000)]{
             let base=Instant::now();
@@ -322,14 +609,13 @@ mod tests{
         },|ms|assert_eq!(ms,250)).unwrap();
         assert!(samples.next().is_none());
     }
-    #[test] fn stop_and_listener_failure_interrupt_exit_wait(){
+    #[test] fn a_stop_interrupts_the_exit_wait(){
         let mut checks=0;
         let mut samples=0;
         let result=observe_exit(||{checks+=1;guard(checks<3,"Stop requested")},
             ||{samples+=1;Ok((true,Duration::ZERO))},|_|{});
         assert_eq!(result,Err("Stop requested".into()));
         assert_eq!(samples,2);
-        assert_eq!(observe_exit(||Ok(()),||Err("listener".into()),|_|panic!()),Err("listener".into()));
     }
     #[test] fn preview_timeout_and_unexpected_launch(){
         let mut missing=None;
@@ -408,7 +694,6 @@ mod tests{
             w.check(before,||Ok(target()),true,active).unwrap();
             assert!(w.check(Panel::Changed,||panic!(),true,active).is_err());
         }
-        assert_eq!(Watch::default().check(Panel::Disabled,||Err("mode".into()),true,active),Err("mode".into()));
     }
     #[test] fn a_lower_refresh_rate_does_not_end_the_stretch(){
         let active=Duration::from_secs(60);
