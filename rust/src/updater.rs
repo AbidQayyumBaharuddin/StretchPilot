@@ -225,7 +225,10 @@ fn save(path:&Path,asset:&Asset,setup:&[u8])->Result<File>{
 fn trusted(url:&str)->bool{
     let Some(host)=url.strip_prefix("https://").and_then(|u|u.split(['/','?','#']).next()) else{return false};
     host=="github.com" ||
-        host.strip_suffix(".githubusercontent.com").is_some_and(|n|!n.is_empty() && n.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'-'))
+        host.split_once('.').is_some_and(|(prefix,domain)|{
+            domain=="githubusercontent.com" && !prefix.is_empty() &&
+                prefix.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'-')
+        })
 }
 struct Internet(*mut c_void);
 impl Drop for Internet{fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}}}
@@ -339,7 +342,7 @@ mod tests{
             assert!(newer(version,current).unwrap_err().contains("not newer"),"{version} {current}");
         }
         for bad in ["","v","v2","v2.0","v2.0.0.0","v2.0.0-beta.6","v2.0.0-rc.1","vv2.0.1","V2.0.1","v2.0.01","v02.0.1","v2.0.1 ","v2.0.+1",
-            "v2.0.-1","v2.0.100000","v2..1","v2.0.1/../v1","latest","v２.0.1"]{
+            "v2.0.-1","v2.0.100000","v2..1","v2.0.1/../v1","latest","vï¼’.0.1"]{
             assert!(newer(bad,"1.0.0").unwrap_err().contains("stable"),"{bad}");
         }
         assert!(newer("v2.0.0","nonsense").is_err());
@@ -365,7 +368,7 @@ mod tests{
         for text in ["".into(),"<html>".into(),SETUP.into(),format!("{hash} {SETUP}"),format!("{hash}{SETUP}"),[sums(&setup),format!("{hash}  {SETUP}")].concat()]{
             assert!(asset(text.as_bytes(),"v2.0.0").unwrap_err().contains("no installer"),"{text}");
         }
-        for bad in ["".into(),hash[1..].into(),format!("{hash}0"),format!("+{}",&hash[1..]),format!("{}é",&hash[2..]),format!("g{}",&hash[1..]),format!("sha256:{hash}")]{
+        for bad in ["".into(),hash[1..].into(),format!("{hash}0"),format!("+{}",&hash[1..]),format!("{}Ã©",&hash[2..]),format!("g{}",&hash[1..]),format!("sha256:{hash}")]{
             assert_eq!(asset(format!("{bad}  {SETUP}").as_bytes(),"v2.0.0"),Err(UNVERIFIED.into()),"{bad}");
         }
         // A tab, a lone return at the end, a mark in front of the line, and text in another encoding.
