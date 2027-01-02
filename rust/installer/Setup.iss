@@ -154,7 +154,10 @@ begin
     try
       ExtractTemporaryFile('StretchPilot.exe');
       if not Works(ExpandConstant('{tmp}\StretchPilot.exe')) then
-        Result := 'The new version does not run on this PC.';
+        Result := 'The new version does not run on this PC.'
+      else
+        // Something may have been opened during that check.
+        Result := Problem();
     except
       Result := 'The new version could not be checked.';
     end;

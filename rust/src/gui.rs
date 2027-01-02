@@ -127,6 +127,7 @@ fn install(version:String){
         match std::panic::catch_unwind(||updater::install(&version)).unwrap_or_else(|_|Err("Installer interrupted".into())){
             Ok(())=>post(88),
             Err(e)=>{
+                log(format!("Update stopped. {e}"));
                 *UPDATE.lock().unwrap()=format!("Update stopped. {e}");
                 INSTALLING.store(false,Ordering::SeqCst);
                 post(82);

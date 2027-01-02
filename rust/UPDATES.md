@@ -27,6 +27,8 @@ After you agree, StretchPilot
 6. closes. The setup waits for that, installs, and opens the new version.
 
 If any step fails, the update stops and your version stays as it is. Betas are never offered. Install those by hand.
+The download may take up to two and a half minutes. You can quit StretchPilot meanwhile, which ends the update.
+The used setup is deleted when StretchPilot opens again.
 
 ## What the setup does
 
@@ -49,12 +51,15 @@ added to the AMD driver stay as well. Undo them in StretchPilot before you remov
 ## What the checks cannot do
 
 The checksum comes from GitHub, like the setup itself. It protects against a damaged or exchanged download, but not
-against someone who controls this GitHub account. Only a code signature could do that, and there is none yet.
+against someone who controls this GitHub account. It does not prove who made the setup. That would take a signature with a
+key that this account cannot use, and there is none yet.
 
 ## For developers
 
 The setup is built and tested by `.github/workflows/rust-alpha.yml` on a disposable GitHub runner: update from the published
-1.3.0, every refusal, kept data, sign-in tasks and removal. `installer/test.ps1` refuses to run anywhere else.
+1.3.0, every refusal, kept data, sign-in tasks and removal. `installer/test.ps1` refuses to run anywhere else. The workflow also rehearses a complete update from
+inside the app, with a stand-in for GitHub on the runner, and the refusals that matter most. `installer/rehearse-update.ps1`
+refuses to run anywhere else as well.
 
 Only releases that are neither draft nor pre-release reach the updater. A stable release needs `StretchPilot-Setup.exe` and
 a `SHA256.txt` that lists it in the format of `sha256sum`, both with exactly these names. The app asks the GitHub website for
@@ -63,3 +68,54 @@ the newest release, because the GitHub API allows only 60 requests an hour for e
 To check that GitHub still answers the way the updater expects, which only reads:
 
     cargo test --locked updater::tests::github_still_answers_as_expected -- --ignored --exact
+
+### Names of saved setups
+
+The updater saves a setup as `update-`, 16 characters of `0-9a-f`, `.exe`. Version 1.3.0 used 32 characters. The app deletes
+only regular files with exactly these names, in lower case, and no folders or links. Anything else in the folder is left alone.
+
+### Signed updates, a design for later
+
+Nothing of this is written yet. It needs a code-signing certificate. Until then the app must not claim that it knows
+the publisher.
+
+**Check.** The checksum stays, as it ties the setup to the release. The signature is checked in addition, on the saved and
+locked file, just before it starts:
+
+1. `WinVerifyTrust` with `WINTRUST_ACTION_GENERIC_VERIFY_V2`, without any window, with revocation checked for the whole chain,
+   and with the handle of the locked file. Every answer except success ends the update, also when revocation cannot be checked.
+2. That only proves that somebody with a certificate signed the file. So the app reads the signer from the same
+   result (`WTHelperProvDataFromStateData`, `WTHelperGetProvSignerFromChain`) and compares it with the signers built into it.
+3. An old setup stays correctly signed forever. So the product name and version inside the signed file have to be
+   StretchPilot and the version that the user agreed to. `Setup.iss` has to write both.
+
+**Which signer.** Not the thumbprint of the certificate, because every renewal changes it. Some signing services even use a new
+certificate every few days. Compare the lasting identity: the complete subject together with the issuing authority, or the
+identifier that the service guarantees to keep for one customer. A service that signs many projects under its own name does
+not tell them apart, so its name alone is not enough. Decide this when the certificate is known.
+
+**Release.** Sign the program first, then build the setup, sign the setup and its uninstaller, and write `SHA256.txt` last, because signing
+changes the file. Every signature needs a timestamp, or it ends with the certificate. If the workflow can sign
+without anyone's approval, whoever controls the GitHub account can sign too. The signing step therefore needs an
+approval outside this account.
+
+**First signed release.** Versions without the check accept it by its checksum, as before, so that one update is not proven.
+Only the versions after it are. From then on an unsigned setup is always refused, with no setting and no question to get around it.
+
+**Changed certificate.** A renewal with the same identity needs nothing. For a new identity, first publish a version that is signed by
+the old one and knows both. Drop the old one in a later version. Someone who skipped the version in between, or a lost
+or revoked certificate, needs an installation by hand. The app should say so and open the releases page.
+
+**Alternative: a detached signature.** A small file beside the setup, signed with a key of our own and checked with a public key in the app.
+
+| | Authenticode | Detached signature |
+| --- | --- | --- |
+| Cost | Certificate or signing service | None |
+| First installation by hand | Windows shows and checks the publisher | No help, Windows still warns |
+| Lost or stolen key | The authority can revoke it | Nobody can revoke it. Needs a second key in the app from the start |
+| What is signed | The file. The version has to be checked separately | Can cover name, version and checksum together |
+| Dependence on others | Certificate authorities | Only on keeping the key safe and offline |
+
+For proving an update, both work if the key is out of reach of the GitHub account. Authenticode is the better choice here,
+because it also covers the first installation, can be revoked, and uses checks that Windows maintains. A detached
+signature is worth it only if no certificate can be had, and then only with a key that never reaches GitHub.
