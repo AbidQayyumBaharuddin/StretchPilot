@@ -2,6 +2,7 @@
 mod gui;
 mod updater;
 mod amd;
+mod modes;
 mod extras;
 mod preferences;
 mod win;
@@ -26,11 +27,8 @@ thread_local! {static DESKTOP:std::cell::Cell<Mode>=const{std::cell::Cell::new(B
 thread_local! {static EVENT_ONLY:std::cell::Cell<bool>=const{std::cell::Cell::new(true)};}
 fn set_event_only(value:bool){EVENT_ONLY.with(|v|v.set(value))}
 fn desktop()->Mode{DESKTOP.with(|d|d.get())}
-fn valid_mode([w,h,hz,bits]:Mode)->bool{
-    (800..=8192).contains(&w) && (600..=4320).contains(&h) && w>=h && (23..=600).contains(&hz) && bits==32
-}
 fn select_desktop(mode:Mode)->Result<()>{
-    guard(valid_mode(mode),"Unsupported laptop desktop mode")?;
+    guard(modes::desktop(mode),"Unsupported laptop desktop mode")?;
     DESKTOP.with(|d|d.set(mode));
     Ok(())
 }

@@ -64,9 +64,7 @@ impl Snapshot{
         let path=format!(r"\\?\{}#{{GUID}}",self.monitor_id.replace('\\',"#"));
         guard(win::panel_id(&path)?==self.monitor_id && match (self.version,self.session){
             (51,None)=>self.mode==BASE,
-            (52,Some([stretch,saved]))=>crate::valid_mode(self.mode) && crate::valid_mode(stretch) &&
-                crate::valid_mode(saved) && stretch[0]<=self.mode[0] && stretch[1]<=self.mode[1] &&
-                stretch[2..]==self.mode[2..] && (stretch[..2]==self.mode[..2] || saved[..2]!=stretch[..2]),
+            (52,Some([stretch,saved]))=>crate::modes::record(self.mode,stretch,saved),
             _=>false,
         } && self.brightness.is_none_or(|b|b<=100) &&
             self.disable_monitor,"Unsupported recovery record")

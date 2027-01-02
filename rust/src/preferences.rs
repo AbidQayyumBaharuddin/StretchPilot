@@ -23,19 +23,16 @@ pub fn preset(i:usize)->Mode{
     let [w,h,..]=PRESETS[i].0;
     at_desktop([w,h])
 }
-pub fn fits([w,h,..]:Mode)->bool{
-    let [dw,dh,..]=desktop();
-    valid_mode(at_desktop([w,h])) && w<=dw && h<=dh
-}
+pub fn fits([w,h,..]:Mode)->bool{modes::game(at_desktop([w,h]),desktop())}
 pub fn native(mode:Mode)->bool{mode[..2]==desktop()[..2]}
 pub fn dimensions(text:&str)->Option<[u32;2]>{
     let (w,h)=text.trim().split_once(['x','X','×'])?;
-    let number=|s:&str,min|{
+    let number=|s:&str|{
         let s=s.trim();
         if s.len()>4 || !s.bytes().all(|b|b.is_ascii_digit()) || s.starts_with('0'){return None}
-        s.parse::<u32>().ok().filter(|v|(min..=8192).contains(v))
+        s.parse::<u32>().ok()
     };
-    Some([number(w,640)?,number(h,480)?])
+    Some([number(w)?,number(h)?]).filter(|&size|modes::size(size))
 }
 // Positions in PRESETS that Windows offers, largest first.
 pub fn choices(ratio:&str,offered:&[Mode])->Vec<usize>{
@@ -134,7 +131,7 @@ impl Settings{
         if data.len()>LIMIT || data.iter().find(|b|!b" \t\r\n".contains(b))!=Some(&b'{'){return None}
         serde_json::from_slice::<Self>(data).ok()
             .filter(|s|s.preset<PRESETS.len() && (10..=100).contains(&s.brightness) &&
-                s.custom.is_none_or(|[w,h]|(640..=8192).contains(&w) && (480..=8192).contains(&h)))
+                s.custom.is_none_or(modes::stored))
     }
     pub fn mode(self)->Mode{self.custom.map(at_desktop).unwrap_or_else(||preset(self.preset))}
     pub fn choose(&mut self,size:[u32;2]){

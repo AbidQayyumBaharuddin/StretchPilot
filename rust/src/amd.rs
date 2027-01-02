@@ -1,6 +1,6 @@
 //! Experimental AMD scaled modes. Only an existing binary table on the active
 //! adapter may change. No driver restart, timing calculation or GPU switching.
-use crate::{guard, journal, root, win, Mode, Result};
+use crate::{guard, journal, modes, root, win, Mode, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::{Read, Write}, path::Path, ptr::null, time::{SystemTime, UNIX_EPOCH}};
 use windows_sys::Win32::{Devices::Display::*, Foundation::LUID, System::Registry::*};
@@ -27,15 +27,14 @@ fn valid(data:&[u8])->bool{
     (8..=2048).contains(&data.len()) && data.len()%8==0 &&
         data.iter().all(|b|b>>4<=9 && b&15<=9)
 }
-fn candidate(data:&[u8],desktop:Mode,requested:[u32;2],modes:&[Mode],test:impl Fn(Mode)->bool)->Result<Row>{
+fn candidate(data:&[u8],desktop:Mode,requested:[u32;2],offered:&[Mode],test:impl Fn(Mode)->bool)->Result<Row>{
     guard(valid(data) && data.len()<2048,BAD_LIST)?;
-    let [max_w,max_h,hz,depth]=desktop;
+    let [_,_,hz,depth]=desktop;
     let [w,h]=requested;
-    guard((1..=9999).contains(&hz) && depth==32,"Unsupported desktop format")?;
-    guard((640..=max_w.min(9999)).contains(&w) && (480..=max_h.min(9999)).contains(&h)
-        && w%2==0 && h%2==0,"Use even dimensions from 640 × 480 up to your desktop size")?;
+    guard(modes::desktop(desktop),"Unsupported desktop format")?;
+    guard(modes::amd(requested,desktop),"Use even dimensions from 640 × 480 up to your desktop size, at least as wide as high")?;
     let proposed=[w,h,hz,depth];
-    guard(!modes.contains(&proposed) && !test(proposed),"Already available. Select this mode on Display")?;
+    guard(!offered.contains(&proposed) && !test(proposed),"Already available. Select this mode on Display")?;
     let mut rows:Vec<_>=data.chunks_exact(8).collect();
     guard(!rows.iter().any(|row|dimensions(row)==requested),"Already saved. Restart Windows and check available rates")?;
     // Only unambiguous default-depth rows with automatic or matching refresh.
@@ -45,9 +44,9 @@ fn candidate(data:&[u8],desktop:Mode,requested:[u32;2],modes:&[Mode],test:impl F
     for row in rows.iter().rev(){
         let [x,y]=dimensions(row);
         let reference=[x,y,hz,depth];
-        if !(640..=max_w).contains(&x) || !(480..=max_h).contains(&y) || reference==desktop ||
+        if !modes::game(reference,desktop) || reference==desktop ||
             rows.iter().filter(|other|other[..4]==row[..4]).count()!=1 ||
-            !modes.contains(&reference) || !test(reference){continue}
+            !offered.contains(&reference) || !test(reference){continue}
         let mut entry=Row::default();
         entry[..2].copy_from_slice(&decimal(w));
         entry[2..4].copy_from_slice(&decimal(h));
@@ -88,8 +87,7 @@ impl Backup{
 fn undo(folder:&Path,identity:&str,data:&[u8])->Result<Vec<u8>>{
     guard(valid(data) && data.len()>=16,NO_BACKUP)?;
     let (old,row)=data.split_at(data.len()-8);
-    let [w,h]=dimensions(row);
-    guard(w>=640 && h>=480 && w%2==0 && h%2==0 && row[4..6]==[0;2] &&
+    guard(modes::amd_entry(dimensions(row)) && row[4..6]==[0;2] &&
         !old.chunks_exact(8).any(|r|r[..4]==row[..4]) &&
         old.chunks_exact(8).any(|r|r[4..]==row[4..]),NO_BACKUP)?;
     let (before,record)=(hex(old),hex(row));

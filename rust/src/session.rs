@@ -27,8 +27,8 @@ impl Display {
         let start=Instant::now();
         let display=Self::healthy()?;
         let panel=start.elapsed();
-        guard(crate::valid_mode(target()) && target()[0]<=desktop()[0] && target()[1]<=desktop()[1],"Choose a mode supported by this laptop")?;
-        guard(crate::valid_mode(display.saved) && !leftover(display.saved),
+        guard(crate::modes::game(target(),desktop()),"Choose a mode supported by this laptop")?;
+        guard(crate::modes::desktop(display.saved) && !leftover(display.saved),
             "Windows saved the game resolution as your desktop. Choose yours again in display settings")?;
         win::change(desktop(),true)?;
         win::change(target(),true)?;
