@@ -993,7 +993,7 @@ unsafe fn leaks(app:&mut App)->Result<()>{
     use windows_sys::Win32::System::Threading::{GetCurrentProcess,GetGuiResources};
     let used=||[0,1].map(|kind|GetGuiResources(GetCurrentProcess(),kind));
     let mut before=[0;2];
-    for round in 0..8{
+    for round in 0..30{
         app.open();
         for page in 0..6{
             app.action(10+page);
@@ -1002,12 +1002,13 @@ unsafe fn leaks(app:&mut App)->Result<()>{
             RedrawWindow(app.window,null(),0,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);
         }
         app.hide();
-        // The first rounds fill what Windows keeps.
-        if round==2{before=used();}
+        // Windows sets up a few objects of its own within the first five rounds, and the
+        // moment varies, and frees some later. A leak adds at least one in each of the last twenty.
+        if round==9{before=used();}
     }
     extras::load(true);
     let after=used();
-    guard(before[0]!=0 && after[0]<=before[0] && after[1]<=before[1],&format!("Drawing objects {before:?} became {after:?}"))
+    guard(before[0]!=0 && (0..2).all(|i|after[i]<before[i]+10),&format!("Drawing objects {before:?} became {after:?}"))
 }
 unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     let saved=if smoke{startup::Loaded::Missing}else{startup::load()};
