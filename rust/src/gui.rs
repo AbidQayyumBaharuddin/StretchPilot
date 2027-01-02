@@ -5,7 +5,7 @@ pub(crate) mod startup;
 use std::{mem::{size_of,zeroed},ptr::null,sync::{Mutex,atomic::{AtomicIsize,AtomicBool}}};
 use windows_sys::Win32::{
     Foundation::*, Graphics::Gdi::*, System::{LibraryLoader::GetModuleHandleW,Threading::CreateMutexW},
-    UI::{Input::KeyboardAndMouse::{EnableWindow,IsWindowEnabled},Controls::*,Shell::*,WindowsAndMessaging::*,HiDpi::GetDpiForSystem}
+    UI::{Input::KeyboardAndMouse::{EnableWindow,IsWindowEnabled,GetFocus,SetFocus},Controls::*,Shell::*,WindowsAndMessaging::*,HiDpi::GetDpiForSystem}
 };
 
 const TRAY:u32=WM_APP+1;
@@ -22,6 +22,10 @@ static UPDATE:Mutex<String>=Mutex::new(String::new());
 static AVAILABLE:Mutex<Option<String>>=Mutex::new(None);
 static INSTALLING:AtomicBool=AtomicBool::new(false);
 
+// A size from the menu, as one code above all others.
+const SIZES:usize=640<<16;
+fn size_code([w,h]:[u32;2])->usize{(w<<16|h) as usize}
+fn size_of_code(code:usize)->[u32;2]{[(code>>16) as u32,(code&0xffff) as u32]}
 fn post(code:usize){
     let hwnd=HOST.load(Ordering::Relaxed);
     if hwnd!=0{unsafe{PostMessageW(hwnd,ACTION,code,0);}}
@@ -29,7 +33,30 @@ fn post(code:usize){
 fn status(s:&str){*STATUS.lock().unwrap()=s.into();post(80)}
 // Stopping cannot finish before the user has done this, so keep saying it.
 const DISCONNECT:&str="Disconnect the other screen to finish restoring";
-fn progress(s:&str){if *STATUS.lock().unwrap()!=DISCONNECT{status(s)}}
+const CLOSE_GAME:&str="Desktop restored. Waiting for VALORANT to close";
+fn progress(s:&str){if ![DISCONNECT,CLOSE_GAME].contains(&STATUS.lock().unwrap().as_str()){status(s)}}
+const STANDBY:&str="Standby. Press Start before you press Play";
+// Why nothing can be chosen on this desktop, or None if it can be used. One line on the Display page.
+fn unusable(other:bool,now:&Result<Mode>)->Option<&'static str>{
+    if other{return Some("Use only the built-in laptop screen. Turn off any other screen.")}
+    let Ok(mode)=now else{return Some("Windows gives no answer about the desktop. Unlock the PC first.")};
+    if modes::desktop(*mode){return None}
+    let [w,h,_,bits]=*mode;
+    Some(if bits!=32{"Set Windows to 32-bit colour first."}
+        else if w<h{"Turn the desktop to landscape in the display settings first."}
+        else if w<800 || h<600{"Desktop too small. Choose at least 800 × 600 in Windows."}
+        else{"This desktop resolution or refresh rate is not supported."})
+}
+// The reason why the last action failed, in full for the Recovery page.
+static TROUBLE:Mutex<String>=Mutex::new(String::new());
+// The status has room for two lines at the bottom. A longer reason would lose its end there,
+// which is the part that says what to do.
+fn short(reason:&str)->String{
+    match reason.split_once(". "){
+        Some((first,_)) if reason.chars().count()>90=>format!("{first}. Activity shows the rest"),
+        _=>reason.into()
+    }
+}
 const LEFT_ALONE:&str="Launch skipped. Activity shows the reason";
 // The status for a line of the log, if the line changes it.
 fn headline(s:&str,now:&str)->Option<String>{
@@ -44,7 +71,7 @@ fn headline(s:&str,now:&str)->Option<String>{
         ("VALORANT detected","VALORANT detected. Preparing the display…"),
         (SKIPPED,LEFT_ALONE),
         ("Restoring","Restoring desktop and brightness…"),
-        ("Desktop restored. Waiting","Desktop restored. Waiting for VALORANT to close"),
+        ("Desktop restored. Waiting",CLOSE_GAME),
         ("Launch detection interrupted","Reconnecting launch detection…"),
         ("Windows is not allowing","Unlock the PC to finish restoring"),
         (OTHER_SCREEN,DISCONNECT),
@@ -62,7 +89,7 @@ pub fn event(s:&str){
 static DEFERRED:Mutex<Vec<usize>>=Mutex::new(vec![]);
 fn defer(code:usize){
     let mut waiting=DEFERRED.lock().unwrap();
-    if matches!(code,71|73|74|80..=90) && !waiting.contains(&code){waiting.push(code);}
+    if matches!(code,71|73|74|80..=91) && !waiting.contains(&code){waiting.push(code);}
 }
 fn deferred()->Option<usize>{
     let mut waiting=DEFERRED.lock().unwrap();
@@ -138,7 +165,7 @@ fn activity(raw:&str,details:bool,warnings:bool)->String{
             .iter().any(|pattern|lower.contains(pattern));
         if warnings && !problem{return None}
         if details{return Some(line.into())}
-        let text=if problem || [RATE,OTHER_SCREEN,"VALORANT is already open","Windows is not allowing","Desktop restored. Waiting","Automatic start paused",WAITING,"App CPU "].iter().any(|start|event.starts_with(start)){event}
+        let text=if problem || [RATE,OTHER_SCREEN,"VALORANT is already open","Windows is not allowing","Desktop restored. Waiting","Automatic start paused",WAITING,UNSAVED,"App CPU "].iter().any(|start|event.starts_with(start)){event}
             else{[
                 ("Ready.","Ready. Press Play in Riot Client."),
                 ("VALORANT detected","VALORANT opened."),
@@ -181,12 +208,13 @@ fn work(id:usize,p:Settings){
             p.apply();
             match id{31=>benchmark(),32=>execute(false),33=>execute(true),34=>recover(),36=>set_aside(),_=>Err("Invalid action".into())}
         }).unwrap_or_else(|_|Err("Engine interrupted. Check Recovery.".into()));
+        *TROUBLE.lock().unwrap()=match &outcome{Err(e) if e!="Stop requested"=>e.clone(),_=>String::new()};
         match outcome{
             Ok(()) if id==31=>(),
             Ok(()) if id==36=>{log("Saved session put away. The display was already normal.");status("Standby. The saved session was put away")}
             Ok(())=>status("Standby. Desktop restored"),
             Err(e) if e=="Stop requested"=>{log("Stop requested");status("Standby. Detection stopped");}
-            Err(e)=>{log(format!("Stopped: {e}"));status(&e);post(85);}
+            Err(e)=>{log(format!("Stopped: {e}"));status(&short(&e));post(85);}
         }
         BUSY.store(false,Ordering::SeqCst);
         post(83);
@@ -215,7 +243,7 @@ unsafe fn dwm(window:HWND,attribute:u32,value:i32){
     DwmSetWindowAttribute(window,attribute,&value,4);
 }
 unsafe extern "system" fn slider(h:HWND,msg:u32,w:usize,l:isize)->isize{
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetCapture,ReleaseCapture,GetCapture,SetFocus};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetCapture,ReleaseCapture,GetCapture};
     match msg{
         WM_LBUTTONDOWN|WM_MOUSEMOVE|WM_LBUTTONUP if msg!=WM_MOUSEMOVE || GetCapture()==h=>{
             if msg==WM_LBUTTONDOWN{SetFocus(h);SetCapture(h);}
@@ -227,11 +255,22 @@ unsafe extern "system" fn slider(h:HWND,msg:u32,w:usize,l:isize)->isize{
             return 0
         }
         WM_GETDLGCODE=>return 1,
-        WM_KEYDOWN if w==37 || w==39=>{post(if w==37{22}else{23});return 0}
+        WM_KEYDOWN if matches!(w,37..=40)=>{post(if matches!(w,37|40){22}else{23});return 0}
         _=>()
     }
     CallWindowProcW(std::mem::transmute::<isize,WNDPROC>(SLIDER_PROC.load(Ordering::Relaxed)),h,msg,w,l)
 }
+// Where the keyboard goes when the control in use is hidden or disabled. Start and Stop
+// replace each other. Otherwise the page itself, which is always available.
+fn refuge(lost:i32,page:usize,usable:impl Fn(i32)->bool)->i32{
+    let twin=match lost{33=>35,35=>33,_=>0};
+    if twin!=0 && usable(twin){twin}else{10+page as i32}
+}
+unsafe fn usable(control:HWND)->bool{
+    control!=0 && GetWindowLongW(control,GWL_STYLE) as u32 & WS_VISIBLE!=0 && IsWindowEnabled(control)!=0
+}
+// The control that had the keyboard before another window came to the front.
+static LAST:AtomicIsize=AtomicIsize::new(0);
 unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
     match msg{
         WM_PAINT if h!=HOST.load(Ordering::Relaxed)=>{skin::paint(h);return 0}
@@ -253,12 +292,25 @@ unsafe extern "system" fn proc(h:HWND,msg:u32,w:usize,l:isize)->isize{
             return GetStockObject(DC_BRUSH)
         }
         WM_SETCURSOR if GetDlgCtrlID(w as isize)==75=>{SetCursor(LoadCursorW(0,IDC_HAND));return 1}
+        // Windows reports Enter like this, because no button here is the default one.
+        WM_COMMAND if w==1 && l==0=>{
+            let focus=GetFocus();
+            if IsChild(h,focus)!=0 && GetDlgCtrlID(focus)<900{post(GetDlgCtrlID(focus) as usize);}
+        }
         WM_COMMAND if w>>16==0=>post(w&65535),
+        // Only dialogs give the keyboard back to the control that had it.
+        WM_ACTIVATE if h!=HOST.load(Ordering::Relaxed)=>{
+            if w&65535==0{LAST.store(GetFocus(),Ordering::Relaxed);return 0}
+            let last=LAST.load(Ordering::Relaxed);
+            SetFocus(if IsChild(h,last)!=0 && usable(last){last}else{h});
+            // The recovery helper can have finished meanwhile.
+            post(91);
+        }
         WM_CLOSE=>post(70),
         WM_SIZE if w==1=>post(76),
         WM_SYSCOLORCHANGE|WM_THEMECHANGED if h==HOST.load(Ordering::Relaxed)=>post(89),
         WM_DISPLAYCHANGE if h==HOST.load(Ordering::Relaxed)=>post(87),
-        WM_TIMER=>{KillTimer(h,w);post(90);}
+        WM_TIMER=>{KillTimer(h,w);post(if w==2{91}else{90});}
         WM_QUERYENDSESSION=>{win::stop();return 1}
         WM_ENDSESSION=>if w!=0{
             win::stop();
@@ -290,6 +342,8 @@ struct App{
     warnings:bool,
     // Approved detection that waits for the display it was approved for.
     later:bool,
+    // Why this desktop cannot be used.
+    unusable:Option<&'static str>,
 }
 impl App{
     fn px(&self,v:i32)->i32{(v as f64*self.scale).round() as i32}
@@ -336,13 +390,33 @@ impl App{
     fn offered(&self)->bool{preferences::fits(self.p.mode()) && self.modes.contains(&self.p.mode())}
     fn refresh_modes(&mut self){
         if self.fresh || busy() || pending(){return}
-        self.modes.clear();
         if self.smoke{
-            self.modes.extend(preferences::PRESETS.map(|p|p.0));
-        }else if win::current().and_then(select_desktop).is_ok(){
-            self.modes=win::modes();
+            self.modes=preferences::PRESETS.map(|p|p.0).to_vec();
+        }else{
+            // Before the new desktop is selected, because that alone can change the answer.
+            let before=self.resting();
+            let now=win::current();
+            let reason=unusable(win::other_screen(),&now);
+            // Modes of another screen say nothing about this one.
+            let fine=reason.is_none() && now.as_ref().is_ok_and(|&m|select_desktop(m).is_ok());
+            self.adopt(before,reason,if fine{win::modes()}else{vec![]});
+            // Without an answer, ask again the next time.
+            if now.is_err(){return}
         }
         self.fresh=true;
+    }
+    // A status that only says what to do next follows the display. Any other one stays.
+    fn adopt(&mut self,before:&str,reason:Option<&'static str>,modes:Vec<Mode>){
+        (self.unusable,self.modes)=(reason,modes);
+        let now=self.resting();
+        if now!=before && *STATUS.lock().unwrap()==before{status(now);}
+    }
+    // The status while nothing runs: what to do next.
+    fn resting(&self)->&'static str{
+        if let Some(reason)=self.unusable{reason}
+        else if self.p.disable_stretch{"Laptop stretch is off. Turn it on in Settings."}
+        else if !self.offered(){"Choose an available resolution first."}
+        else{STANDBY}
     }
     unsafe fn hide(&mut self){
         if self.window==0{return}
@@ -369,18 +443,13 @@ impl App{
     }
     unsafe fn build(&mut self){
         for (i,title) in skin::NAV.iter().enumerate(){self.add(10+i as i32,title,14,105+i as i32*50,156,42);}
-        self.add(75,"Abid Qayyum",14,508,156,34);
-        self.add(70,"Hide in tray",18,551,148,38);
-        self.add(74,"Quit",18,593,148,35);
-        self.add(31,"Check profile",544,574,131,47);
-        self.add(35,"Stop and restore",685,574,158,47);
-        self.add(33,"▶   Start",853,574,121,47);
+        // Tab follows this order: the pages, the page itself, the bar below it, then the rest.
+        self.add(29,"Check Hz",375,169,102,32);
         for (i,ratio) in skin::BUTTONS.iter().enumerate(){
             self.add(24+i as i32,ratio,514+i as i32*117,166,108,38);
         }
         self.add(20,"Resolution",514,216,459,43);
         self.add(28,"Set brightness",514,304,210,34);
-        self.add(29,"Check Hz",375,169,102,32);
         self.add(22,"−",514,344,42,36);
         self.add(21,"Brightness",568,344,351,36);
         self.add(23,"+",931,344,42,36);
@@ -399,7 +468,7 @@ impl App{
         self.add(38,"Use mode",510,389,105,40);
         self.add(39,"Add to AMD",625,389,140,40);
         self.add(47,"Undo last addition",775,389,195,40);
-        for (i,title) in ["Start StretchPilot at sign-in","Start detection when the app opens","Open in the notification area","Check GitHub for updates at launch","Enable VALORANT laptop stretch","Event-only detection"].iter().enumerate(){
+        for (i,title) in ["Start StretchPilot at sign-in","Start detection when the app opens","Hide in the tray at sign-in","Check GitHub for updates at launch","Enable VALORANT laptop stretch","Event-only detection"].iter().enumerate(){
             self.add(41+i as i32,title,215+i as i32%2*386,109+i as i32/2*52,372,43);
         }
         self.add(48,"Minimize to tray",215,265,372,43);
@@ -411,6 +480,12 @@ impl App{
         self.add(62,"Check for updates",239,266,200,40);
         self.add(63,"Open releases",453,266,166,40);
         self.add(64,"Install update",633,266,166,40);
+        self.add(31,"Check profile",544,574,131,47);
+        self.add(35,"Stop and restore",685,574,158,47);
+        self.add(33,"▶   Start",853,574,121,47);
+        self.add(75,"Abid Qayyum",14,508,156,34);
+        self.add(70,"Hide in tray",18,551,148,38);
+        self.add(74,"Quit",18,593,148,35);
     }
     fn recent(&self)->String{
         let mut text=String::new();
@@ -437,11 +512,15 @@ impl App{
         if self.window==0{return}
         let running=busy();
         let pending=pending();
+        // Another process can finish the recovery, so look again while it is pending and visible.
+        if pending && !running && IsIconic(self.window)==0{SetTimer(self.host,2,1000,None);}else{KillTimer(self.host,2);}
+        let focus=GetFocus();
         // A disabled monitor entry can change the list, so read it only on the normal desktop.
         self.refresh_modes();
-        let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.icon,active:running,pending,offered:self.offered()}));
+        let old=skin::SCENE.replace(Some(skin::Scene{page:self.page,fonts:self.fonts,scale:self.scale,prefs:self.p,icon:self.icon,active:running,pending,offered:self.offered(),unusable:self.unusable}));
         let previous=old.map(|s|s.page);
         self.resolution_text();
+        self.speak();
         for &c in &self.controls{
             let id=GetDlgCtrlID(c);
             let visible=match id{
@@ -462,6 +541,10 @@ impl App{
                 InvalidateRect(c,null(),0);
             }
         }
+        if self.controls.contains(&focus) && !usable(focus){
+            let next=refuge(GetDlgCtrlID(focus),self.page,|id|usable(GetDlgItem(self.window,id)));
+            SetFocus(GetDlgItem(self.window,next));
+        }
         if self.page==2 && previous!=Some(2){self.refresh_log();}
         InvalidateRect(self.window,null(),0);
     }
@@ -472,8 +555,9 @@ impl App{
             35=>running,
             34=>!running && !installing() && pending,
             21..=23=>idle && !self.p.keep_brightness,
-            24..=27=>idle && preferences::best(skin::BUTTONS[(id-24) as usize],&self.modes).is_some(),
+            24..=27=>idle && preferences::stretch(skin::BUTTONS[(id-24) as usize],&self.modes).is_some(),
             31..=33|40=>idle && self.offered() && !self.p.disable_stretch,
+            20=>idle && self.unusable.is_none(),
             20..=33|37..=50|901=>idle,
             62=>!installing() && !CHECKING.load(Ordering::SeqCst),
             64=>idle && !CHECKING.load(Ordering::SeqCst) && AVAILABLE.lock().unwrap().is_some(),
@@ -491,6 +575,7 @@ impl App{
         scene.offered=self.offered();
         skin::SCENE.set(Some(scene));
         if old.mode()!=self.p.mode(){self.resolution_text();}
+        self.speak();
         // A control that Windows enables or disables is redrawn by Windows.
         for id in [21,22,23,31,32,33,40]{
             let control=GetDlgItem(self.window,id);
@@ -506,7 +591,18 @@ impl App{
     }
     unsafe fn resolution_text(&self){
         let m=self.p.mode();
-        SetWindowTextW(GetDlgItem(self.window,20),wide(&format!("{} × {}",m[0],m[1])).as_ptr());
+        SetWindowTextW(GetDlgItem(self.window,20),wide(&format!("{}{} × {}",skin::SIZE,m[0],m[1])).as_ptr());
+    }
+    // Screen readers read the text of a button, so switches and the slider carry their state in it.
+    unsafe fn speak(&self){
+        for &control in &self.controls{
+            let Some(state)=skin::spoken(GetDlgCtrlID(control) as u32,self.p) else{continue};
+            let mut text=[0u16;96];
+            let len=GetWindowTextW(control,text.as_mut_ptr(),text.len() as i32);
+            let old=String::from_utf16_lossy(&text[..len as usize]);
+            let new=format!("{}{state}",skin::drawn(&old));
+            if new!=old{SetWindowTextW(control,wide(&new).as_ptr());}
+        }
     }
     // The card is only on the Display page, the line at the bottom on every page.
     unsafe fn repaint_status(&self){self.repaint(&skin::STATUS_AREAS[(self.page!=0) as usize..])}
@@ -530,10 +626,11 @@ impl App{
         let mut info:MENUINFO=zeroed();
         (info.cbSize,info.fMask,info.hbrBack)=(size_of::<MENUINFO>() as u32,MIM_BACKGROUND,back);
         SetMenuInfo(menu,&info);
-        for row in &rows{
+        let m=self.p.mode();
+        for (i,row) in rows.iter().enumerate(){
             let (flags,id)=match row.choice{
-                Some(i) if self.p.custom.is_none() && i==self.p.preset=>(MF_CHECKED,100+i),
-                Some(i)=>(MF_STRING,100+i),
+                Some(size) if size[..]==m[..2]=>(MF_CHECKED,i+1),
+                Some(_)=>(MF_STRING,i+1),
                 None=>(MF_DISABLED,0),
             };
             AppendMenuW(menu,MF_OWNERDRAW|flags,id,row as *const skin::Row as *const u16);
@@ -545,7 +642,7 @@ impl App{
         LIST.store(false,Ordering::Relaxed);
         DestroyMenu(menu);
         DeleteObject(back);
-        if selected!=0{post(selected as usize);}
+        if let Some(size)=(selected as usize).checked_sub(1).and_then(|i|rows[i].choice){post(size_code(size));}
     }
     unsafe fn menu(&self){
         let m=CreatePopupMenu();
@@ -567,6 +664,8 @@ impl App{
     unsafe fn editor(&mut self,id:usize)->Result<()>{
         self.fresh=false;
         self.refresh_modes();
+        // The list is empty then, and "No Windows modes" would be misleading.
+        if let Some(reason)=self.unusable.filter(|_|matches!(id,29|37|38)){return Err(reason.into())}
         let [w,h,..]=self.p.mode();
         if id==30{
             self.page=3;
@@ -584,8 +683,13 @@ impl App{
                 status("Profile changed. Check before starting.");
             }
             39|47=>{
-                if amd::edit(size,|question|confirm(self.window,question))?{
-                    status("AMD list saved. Restart Windows, then check Hz.");
+                // This can take some seconds. The question shows an arrow in between.
+                let wait=||SetCursor(LoadCursorW(0,IDC_WAIT));
+                wait();
+                let done=amd::edit(size,|question|{let yes=confirm(self.window,question);wait();yes});
+                SetCursor(LoadCursorW(0,IDC_ARROW));
+                if done?{
+                    status(if id==39{"AMD list saved. Restart Windows, then check Hz."}else{"Addition undone. Restart Windows."});
                 }
             }
             _=>unreachable!(),
@@ -596,7 +700,7 @@ impl App{
         let mut next=self.p;
         if next.detect || id==40{
             guard(!next.disable_stretch,"Turn on laptop stretch in Settings first.")?;
-            guard(self.offered(),"Choose an available resolution before saving.")?;
+            guard(self.offered(),self.unusable.unwrap_or("Choose an available resolution before saving."))?;
             guard(!win::game()?.0,"Close VALORANT before saving a profile")?;
             Display::healthy()?;
             win::change(next.mode(),true)?;
@@ -609,6 +713,18 @@ impl App{
             status("Profile and settings saved");
         }
         Ok(())
+    }
+    // Never in the way of Start.
+    unsafe fn remember(&mut self){
+        let disk=startup::load();
+        if matches!(disk,startup::Loaded::Saved(old) if old.mode()==self.p.mode() && old.brightness==self.p.brightness && old.keep_brightness==self.p.keep_brightness){return}
+        match keepable(disk,self.saved,self.p){
+            Some(next)=>match next.save(){
+                Ok(())=>{self.saved=startup::Loaded::Saved(next);log("Profile saved.")}
+                Err(e)=>log(format!("{UNSAVED}{e}")),
+            },
+            None=>log(format!("{UNSAVED}It is used until you close StretchPilot. Press Save profile to keep it.")),
+        }
     }
     // Approved detection starts without a click. On battery the refresh rate is lower, and
     // beside another screen nothing can be checked. Then it waits for the display to change.
@@ -624,7 +740,7 @@ impl App{
                 return self.render()
             }
             Ok(startup::Approval::Rate(hz))=>(true,false,format!("{WAITING} {hz} Hz")),
-            Ok(_)=>(false,true,"Automatic start paused. Check the profile and approve Settings again.".into()),
+            Ok(_)=>(false,true,"Automatic start paused. The display, driver, profile or app changed. Apply Settings again.".into()),
             Err(e)=>(true,true,format!("Automatic start paused. {e}.")),
         }};
         if again{return}
@@ -635,11 +751,11 @@ impl App{
     unsafe fn action(&mut self,id:usize)->bool{
         // Quit stays possible. Until the setup runs nothing is changed, and then it waits for this process.
         if installing() && !matches!(id,10..=15|70..=74|80..=89){return true}
-        if busy() && matches!(id,20..=34|37..=50|64|100..=139|210..=300){return true}
-        if matches!(id,20..=33|37..=50|64|100..=139|210..=300) && pending(){
+        if busy() && matches!(id,20..=34|37..=50|64|210..=300|SIZES..){return true}
+        if matches!(id,20..=33|37..=50|64|210..=300|SIZES..) && pending(){
             self.page=3;self.open();self.render();return true
         }
-        if matches!(id,22..=27|100..=139|210..=300){
+        if matches!(id,22..=27|210..=300|SIZES..){
             if (210..=300).contains(&id) && self.p.brightness==(id-200) as u8{return true}
             const CHANGED:&str="Profile changed. Check before starting.";
             let mut status=STATUS.lock().unwrap();
@@ -652,12 +768,11 @@ impl App{
             10..=15=>{if self.page==id-10{return true}self.page=id-10;}
             20=>{self.resolutions();return true}
             21=>return true,
-            24..=27|100..=139=>{
-                let Some(i)=(if id<100{preferences::best(skin::BUTTONS[id-24],&self.modes)}else{Some(id-100)}) else{return true};
-                if i>=preferences::PRESETS.len(){return true}
-                let m=preferences::preset(i);
+            24..=27|(SIZES..)=>{
+                let Some(size)=(if id<SIZES{preferences::stretch(skin::BUTTONS[id-24],&self.modes)}else{Some(size_of_code(id))}) else{return true};
+                let m=preferences::at_desktop(size);
                 if !preferences::fits(m) || !self.modes.contains(&m){return true}
-                self.p.preset=i;self.p.custom=None;
+                self.p.choose(size);
             }
             28=>self.p.keep_brightness=!self.p.keep_brightness,
             29|30|37..=39|47=>if let Err(e)=self.editor(id){warn(self.window,&e)},
@@ -665,9 +780,9 @@ impl App{
             22=>self.p.brightness=self.p.brightness.saturating_sub(10).max(10),
             23=>self.p.brightness=(self.p.brightness+10).min(100),
             31..=33=>{
-                if self.p.disable_stretch || !self.offered(){status("Enable laptop stretch and choose an available resolution.");self.open();}
+                if self.p.disable_stretch || !self.offered(){status(self.resting());self.open();}
                 else if id!=32 || confirm(self.window,&format!("Preview {} The built-in monitor entry will be disabled for ten seconds. Continue?",self.p.summary())){
-                    if id==33{self.later=false;}
+                    if id==33{self.later=false;self.remember();}
                     work(id,self.p)
                 }
             }
@@ -783,6 +898,19 @@ impl App{
                 self.start_approved(true);
             }
             88=>if installing(){return false},
+            91=>{
+                let Some(shown)=skin::SCENE.get() else{return true};
+                if busy() || shown.pending==pending(){
+                    // Keeps looking while it is pending.
+                    if shown.pending && !busy() && IsIconic(self.window)==0{SetTimer(self.host,2,1000,None);}
+                    return true
+                }
+                if shown.pending{
+                    TROUBLE.lock().unwrap().clear();
+                    self.fresh=false;
+                    status("Standby. Recovery is no longer pending");
+                }
+            }
             86=>{
                 // Released before the question, which runs its own message loop.
                 let found=LEFTOVER.lock().unwrap().as_ref().map(|left|left.brightness);
@@ -794,9 +922,82 @@ impl App{
             }
             _=>return true
         }
-        if matches!(id,22..=28|41..=46|48|100..=139|210..=300){self.adjust();}else{self.render();}
+        if matches!(id,22..=28|41..=46|48|210..=300|SIZES..){self.adjust();}else{self.render();}
         true
     }
+}
+// Opening the app by hand always shows the window. Only the start at sign-in can be quiet.
+fn shown(at_login:bool,hidden:bool,tray:bool)->bool{!at_login || !hidden || !tray}
+// What a manual Start saves, as 1.3.0 did: the profile and nothing else. Saved automatic detection
+// was approved for one profile, and without a settings file the sign-in choice is not known yet.
+// Then only Save profile may save, which asks.
+fn keepable(disk:startup::Loaded,opened:startup::Loaded,p:Settings)->Option<Settings>{
+    match disk{
+        startup::Loaded::Saved(old) if disk==opened && !old.detect=>
+            Some(Settings{preset:p.preset,custom:p.custom,brightness:p.brightness,keep_brightness:p.keep_brightness,..old}),
+        _=>None
+    }
+}
+const UNSAVED:&str="Profile not saved. ";
+// The interface test: every usable control can be reached with Tab, in the order of the page,
+// Enter presses it, and the keyboard never stays on a control that is hidden or disabled.
+unsafe fn keyboard(app:&mut App)->Result<()>{
+    let named=|app:&App,id:i32|GetDlgItem(app.window,id);
+    for page in 0..6{
+        app.action(10+page);
+        let first=named(app,10);
+        let (mut control,mut order)=(first,vec![]);
+        loop{
+            guard(usable(control),"Tab reaches an unusable control")?;
+            order.push(GetDlgCtrlID(control));
+            control=GetNextDlgTabItem(app.window,control,0);
+            if control==first || order.len()>app.controls.len(){break}
+        }
+        guard(order.len()==app.controls.iter().filter(|&&c|usable(c)).count(),"Tab misses a control")?;
+        guard(order.starts_with(&[10,11,12,13,14,15]) && order.ends_with(&[31,33,75,70,74]),&format!("Tab order {order:?}"))?;
+    }
+    app.action(10);
+    SetFocus(named(app,24));
+    let mut msg:MSG=zeroed();
+    while PeekMessageW(&mut msg,app.host,ACTION,ACTION,PM_REMOVE)!=0{}
+    let enter=MSG{hwnd:named(app,24),message:WM_KEYDOWN,wParam:13,..zeroed()};
+    IsDialogMessageW(app.window,&enter);
+    guard(PeekMessageW(&mut msg,app.host,ACTION,ACTION,PM_REMOVE)!=0 && msg.wParam==24,"Enter does not press a button")?;
+    // Another window comes to the front and goes away again.
+    SendMessageW(app.window,WM_ACTIVATE,0,0);
+    SetFocus(app.window);
+    SendMessageW(app.window,WM_ACTIVATE,1,0);
+    guard(GetFocus()==named(app,24),"The keyboard lost its place")?;
+    app.action(14);
+    guard(GetFocus()==named(app,14),"The keyboard stays on a hidden control")?;
+    SetFocus(named(app,33));
+    BUSY.store(true,Ordering::SeqCst);
+    app.render();
+    let stop=GetFocus();
+    BUSY.store(false,Ordering::SeqCst);
+    app.render();
+    guard(stop==named(app,35) && GetFocus()==named(app,33),"The keyboard does not follow Start and Stop")
+}
+// Opening and hiding the window and changing the colour must not use up anything.
+unsafe fn leaks(app:&mut App)->Result<()>{
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess,GetGuiResources};
+    let used=||[0,1].map(|kind|GetGuiResources(GetCurrentProcess(),kind));
+    let mut before=[0;2];
+    for round in 0..8{
+        app.open();
+        for page in 0..6{
+            app.action(10+page);
+            SetWindowTextW(GetDlgItem(app.window,902),wide(["#FFBD00","#0011FF"][page%2]).as_ptr());
+            app.action(53);
+            RedrawWindow(app.window,null(),0,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);
+        }
+        app.hide();
+        // The first rounds fill what Windows keeps.
+        if round==2{before=used();}
+    }
+    extras::load(true);
+    let after=used();
+    guard(before[0]!=0 && after[0]<=before[0] && after[1]<=before[1],&format!("Drawing objects {before:?} became {after:?}"))
 }
 unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     let saved=if smoke{startup::Loaded::Missing}else{startup::load()};
@@ -842,14 +1043,14 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     ChangeWindowMessageFilterEx(host,SHELL.load(Ordering::Relaxed),MSGFLT_ALLOW,std::ptr::null_mut());
     let scale=(GetDpiForSystem() as f64/96.0).min(GetSystemMetrics(SM_CYSCREEN) as f64/740.0).min(GetSystemMetrics(SM_CXSCREEN) as f64/1040.0);
     extras::load(smoke);
-    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved,modes:vec![],fresh:false,warnings:false,later:false};
+    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved,modes:vec![],fresh:false,warnings:false,later:false,unusable:None};
     app.refresh_modes();
     if !smoke && warning.is_none() && saved==startup::Loaded::Missing && !app.offered(){
-        if let Some(i)=["1.45 : 1","3 : 2","16 : 10","16 : 9","4 : 3","5 : 4"].into_iter().find_map(|r|preferences::best(r,&app.modes)){
-            app.p.preset=i;
+        if let Some(size)=["1.45 : 1","3 : 2","16 : 10","16 : 9","4 : 3","5 : 4"].into_iter().find_map(|r|preferences::stretch(r,&app.modes)){
+            app.p.choose(size);
         }
     }
-    status(warning.unwrap_or("Standby. Press Start before you press Play"));
+    status(warning.unwrap_or(app.resting()));
     if smoke{
         for factor in [1.0,1.75]{
             app.scale=factor;
@@ -877,7 +1078,7 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
             }
             app.p=p;
             app.action(10);
-            status("Standby. Press Start before you press Play");
+            status(STANDBY);
             app.render();
             if factor==1.0 && std::env::var_os("CI").is_some(){skin::sample(app.window)?;}
             BUSY.store(true,Ordering::SeqCst);
@@ -889,8 +1090,10 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
             app.render();
             guard(IsWindowEnabled(GetDlgItem(app.window,20))!=0 &&
                   IsWindowEnabled(GetDlgItem(app.window,35))==0,"Standby controls did not reset")?;
+            if factor==1.0{keyboard(&mut app)?;}
             app.hide();
             guard(app.window==0 && app.controls.is_empty(),"Window not unloaded")?;
+            if factor==1.0{leaks(&mut app)?;}
         }
         DestroyWindow(host);
         return Ok(())
@@ -900,7 +1103,7 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     log(format!("StretchPilot Rust {VERSION}"));
     if let Some(message)=warning{log(message);}
     if let Some(detect)=detect{
-        if !p.hidden || !app.tray{app.open();}
+        if shown(at_login,p.hidden,app.tray){app.open();}
         if detect{app.start_approved(false);}
     }else{
         app.page=3;status("Recovery pending. Close VALORANT first");app.open();
@@ -911,7 +1114,7 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
         let mut open=true;
         if let Some(keys)=by_keyboard(msg.message,msg.wParam){
             if KEYS.swap(keys,Ordering::Relaxed)!=keys{
-                let focus=windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+                let focus=GetFocus();
                 if focus!=0 && app.controls.contains(&focus){InvalidateRect(focus,null(),0);}
             }
         }
@@ -963,11 +1166,11 @@ mod tests{
         let h=CreateWindowExW(0,name.as_ptr(),null(),0,0,0,0,0,HWND_MESSAGE,0,0,null());
         assert_ne!(h,0);
         // A start, save and toggle click are dropped. Repeats are merged.
-        for code in [80,33,83,86,80,50,41,90,36,74,71]{PostMessageW(h,ACTION,code,0);}
+        for code in [80,33,83,86,80,50,41,90,36,91,74,71]{PostMessageW(h,ACTION,code,0);}
         let mut msg:MSG=zeroed();
         while PeekMessageW(&mut msg,h,0,0,PM_REMOVE)!=0{DispatchMessageW(&msg);}
         DestroyWindow(h);
-        assert_eq!(std::iter::from_fn(deferred).collect::<Vec<_>>(),[80,83,86,90,74,71]);
+        assert_eq!(std::iter::from_fn(deferred).collect::<Vec<_>>(),[80,83,86,90,91,74,71]);
     }}
     #[test] fn end_of_session_waits_for_restoration_but_not_forever(){
         let mut left=3;
@@ -1028,7 +1231,7 @@ mod tests{
         assert_eq!(activity("",false,false),"Nothing has happened yet.");
         assert_eq!(activity("2027-01-02 12:00:00.000  Ready. Launch VALORANT.",true,true),"No warnings.");
         // What the app says when it starts, at sign-in above all.
-        for start in ["VALORANT is already open. Close it","Windows is not allowing display changes","Automatic start paused. Check",WAITING]{
+        for start in ["VALORANT is already open. Close it","Windows is not allowing display changes","Automatic start paused. Check",WAITING,UNSAVED]{
             assert_eq!(activity(&format!("2027-01-02 20:00:00.000  {start}"),false,false),format!("20:00:00   {start}"));
         }
         // The list stays short, and the newest entries win.
@@ -1049,10 +1252,68 @@ mod tests{
         ]{assert_eq!(headline(line,"").as_deref(),expected,"{line}");}
     }
     #[test] fn stopping_does_not_hide_what_the_user_has_to_do(){
-        for (shown,expected) in [("Ready","Stopping…"),(DISCONNECT,DISCONNECT)]{
+        for (shown,expected) in [("Ready","Stopping…"),(DISCONNECT,DISCONNECT),(CLOSE_GAME,CLOSE_GAME)]{
             *STATUS.lock().unwrap()=shown.into();
             progress("Stopping…");
             assert_eq!(*STATUS.lock().unwrap(),expected);
+        }
+    }
+    #[test] fn a_size_survives_the_message(){
+        for size in [[640,480],[2610,1800],[8192,4320]]{assert!(size_code(size)>=SIZES && size_of_code(size_code(size))==size);}
+    }
+    #[test] fn an_unusable_desktop_is_explained(){
+        let fine=Ok([2560,1600,165,32]);
+        assert_eq!(unusable(false,&fine),None);
+        for (other,now,word) in [(true,fine,"laptop screen"),(true,Err("x".into()),"laptop screen"),(false,Err("x".into()),"Unlock"),(false,Ok([1920,1080,60,16]),"32-bit"),
+            (false,Ok([1080,1920,60,32]),"landscape"),(false,Ok([800,599,60,32]),"800 × 600"),(false,Ok([640,480,60,32]),"800 × 600"),(false,Ok([1920,1080,0,32]),"refresh rate")]{
+            let reason=unusable(other,&now).unwrap();
+            assert!(reason.contains(word) && reason.ends_with('.') && reason.chars().count()<=66,"{reason}");
+        }
+    }
+    #[test] fn the_standby_text_follows_the_display(){
+        let all=preferences::PRESETS.map(|p|p.0).to_vec();
+        let mut app=App{host:0,window:0,instance:0,icon:0,scale:1.0,fonts:[0;6],p:Settings::default(),page:0,controls:vec![],tray:false,quit:false,smoke:true,
+            saved:startup::Loaded::Missing,modes:all.clone(),fresh:false,warnings:false,later:false,unusable:None};
+        let said=||STATUS.lock().unwrap().clone();
+        *STATUS.lock().unwrap()=app.resting().into();
+        assert_eq!(said(),STANDBY);
+        for (reason,modes,text) in [(Some("Other screen."),vec![],"Other screen."),(None,vec![],"Choose an available resolution first."),(None,all,STANDBY)]{
+            let before=app.resting();
+            app.adopt(before,reason,modes);
+            assert_eq!((said().as_str(),app.resting()),(text,text));
+        }
+        *STATUS.lock().unwrap()="Profile and settings saved".into();
+        app.adopt(STANDBY,Some("Other screen."),vec![]);
+        assert_eq!(said(),"Profile and settings saved");
+        app.adopt("",None,vec![]);
+        app.p.disable_stretch=true;
+        assert!(app.resting().starts_with("Laptop stretch is off"));
+    }
+    #[test] fn a_long_reason_points_to_the_rest(){
+        for fine in ["No internal panel","Set Windows to 2560 x 1600 at 165 Hz first. It is now 2560 x 1600 at 60 Hz"]{assert_eq!(short(fine),fine);}
+        assert_eq!(short("RECOVERY PENDING: Desktop mode changed after restoration. Check display settings before restarting. Restart Windows, then open Recovery."),
+            "RECOVERY PENDING: Desktop mode changed after restoration. Activity shows the rest");
+        let endless="x".repeat(200);
+        assert_eq!(short(&endless),endless);
+    }
+    #[test] fn the_keyboard_moves_to_something_usable(){
+        let only=|free:i32|move |id:i32|id==free;
+        assert_eq!((refuge(33,0,only(35)),refuge(35,0,only(33))),(35,33));
+        assert_eq!((refuge(33,3,only(0)),refuge(35,3,only(0)),refuge(24,4,|_|true)),(13,13,14));
+    }
+    #[test] fn only_sign_in_opens_quietly(){
+        assert!(!shown(true,true,true));
+        for (login,hidden,tray) in [(false,true,true),(true,false,true),(true,true,false)]{assert!(shown(login,hidden,tray));}
+    }
+    #[test] fn start_keeps_the_profile_and_nothing_else(){
+        use startup::Loaded::*;
+        let old=Settings{login:true,hidden:true,updates:true,poll:true,..Settings::default()};
+        let p=Settings{custom:Some([1500,1000]),preset:3,brightness:40,keep_brightness:true,detect:true,taskbar:true,disable_stretch:false,approval:Some([1;32]),..Settings::default()};
+        assert_eq!(keepable(Saved(old),Saved(old),p),Some(Settings{custom:p.custom,preset:3,brightness:40,keep_brightness:true,..old}));
+        // An approved profile, a file that changed meanwhile, and no file that can be trusted.
+        let detecting=Settings{detect:true,approval:Some([2;32]),..old};
+        for (disk,opened) in [(Saved(detecting),Saved(detecting)),(Saved(old),Saved(Settings{login:false,..old})),(Saved(old),Missing),(Missing,Missing),(Damaged,Damaged),(Unavailable,Unavailable)]{
+            assert_eq!(keepable(disk,opened,p),None);
         }
     }
     #[test] fn icon_is_added_only_when_it_is_missing(){

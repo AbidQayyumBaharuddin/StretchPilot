@@ -34,14 +34,6 @@ pub fn dimensions(text:&str)->Option<[u32;2]>{
     };
     Some([number(w)?,number(h)?]).filter(|&size|modes::size(size))
 }
-// Positions in PRESETS that Windows offers, largest first.
-pub fn choices(ratio:&str,offered:&[Mode])->Vec<usize>{
-    let mut found:Vec<usize>=(0..PRESETS.len()).filter(|&i|PRESETS[i].1==ratio && offered.contains(&preset(i)) && fits(preset(i))).collect();
-    found.sort_by_key(|&i|std::cmp::Reverse(PRESETS[i].0[0]*PRESETS[i].0[1]));
-    found
-}
-// For the ratio buttons. The size of the desktop stretches nothing, so only the list has it.
-pub fn best(ratio:&str,offered:&[Mode])->Option<usize>{choices(ratio,offered).into_iter().find(|&i|!native(preset(i)))}
 // The heading of the menu that a size belongs to. Drivers round to whole or even pixels. A size
 // that is narrower than 1.45 : 1 by rounding is not under the heading that promises no black bars.
 pub fn ratio([w,h]:[u32;2])->Option<&'static str>{
@@ -54,7 +46,6 @@ pub fn ratio([w,h]:[u32;2])->Option<&'static str>{
 // What the menu lists under a ratio, largest first. Besides PRESETS these are the sizes that matter
 // on other screens: those with the full width or height of the desktop, also its own, and everything
 // at 1.45 : 1, which is no usual ratio, so somebody added it for the game.
-#[allow(dead_code)] // Until the menu uses it instead of choices.
 pub fn listed(heading:&str,offered:&[Mode])->Vec<[u32;2]>{
     let on=desktop();
     let mut found:Vec<[u32;2]>=offered.iter().filter(|&&m|modes::game(m,on)).map(|m|[m[0],m[1]]).filter(|&size|ratio(size)==Some(heading) &&
@@ -63,8 +54,7 @@ pub fn listed(heading:&str,offered:&[Mode])->Vec<[u32;2]>{
     found.dedup();
     found
 }
-// For the ratio buttons and a first launch, instead of best.
-#[allow(dead_code)]
+// For the ratio buttons and a first launch. The size of the desktop stretches nothing, so only the list has it.
 pub fn stretch(heading:&str,offered:&[Mode])->Option<[u32;2]>{listed(heading,offered).into_iter().find(|size|size[..]!=desktop()[..2])}
 // Far above the size of a real settings file.
 const LIMIT:usize=8192;
@@ -358,20 +348,20 @@ mod tests{
         // What the reference laptop offers at 165 Hz.
         let offered=[[1280,1024],[1024,768],[1600,1200],[2048,1536],[1740,1200],[2320,1600],[2560,1600],[1920,1200],[1920,1080]]
             .map(|[w,h]|[w,h,165,32]);
-        let sizes=|ratio|choices(ratio,&offered).into_iter().map(|i|PRESETS[i].0[0]).collect::<Vec<_>>();
+        let sizes=|ratio|listed(ratio,&offered).into_iter().map(|s|s[0]).collect::<Vec<_>>();
         assert_eq!(RATIOS.map(sizes),[vec![1280],vec![2048,1600,1024],vec![2320,1740],vec![],vec![2560,1920],vec![1920]]);
-        assert_eq!(best("16 : 10",&offered).map(|i|PRESETS[i].0[0]),Some(1920));
-        assert_eq!(best("16 : 10",&[BASE]),None);
+        assert_eq!(stretch("16 : 10",&offered),Some([1920,1200]));
+        assert_eq!(stretch("16 : 10",&[BASE]),None);
         // A smaller laptop. Windows can list sizes beyond its desktop as well.
         std::thread::spawn(move||{
             select_desktop([1920,1200,165,32]).unwrap();
-            let sizes=|ratio|choices(ratio,&offered).into_iter().map(|i|PRESETS[i].0[0]).collect::<Vec<_>>();
+            let sizes=|ratio|listed(ratio,&offered).into_iter().map(|s|s[0]).collect::<Vec<_>>();
             assert_eq!(RATIOS.map(sizes),[vec![1280],vec![1600,1024],vec![1740],vec![],vec![1920],vec![1920]]);
-            assert_eq!((best("16 : 10",&offered),best("16 : 9",&offered)),(None,Some(4)));
+            assert_eq!((stretch("16 : 10",&offered),stretch("16 : 9",&offered)),(None,Some([1920,1080])));
         }).join().unwrap();
         // The same size at another refresh rate does not count.
-        assert!(choices("16 : 9",&[[1920,1080,60,32]]).is_empty());
-        assert_eq!((PRESETS[best("4 : 3",&offered).unwrap()].0[0],best("3 : 2",&offered),best("1.45 : 1",&[])),(2048,None,None));
+        assert!(listed("16 : 9",&[[1920,1080,60,32]]).is_empty());
+        assert_eq!((stretch("4 : 3",&offered),stretch("3 : 2",&offered),stretch("1.45 : 1",&[])),(Some([2048,1536]),None,None));
         // Most stretched first.
         let widths=RATIOS.map(|r|{let m=PRESETS.iter().find(|p|p.1==r).unwrap().0;m[0]*1000/m[1]});
         assert!(widths.is_sorted(),"{widths:?}");
@@ -408,8 +398,6 @@ mod tests{
                     assert_eq!(p.mode(),at(hz)(size),"{case}");
                 }
                 assert!(all.contains(&screen),"{case}");
-                // Whatever the 23 entries had is still there.
-                for r in RATIOS{for i in choices(r,offered){assert!(listed(r,offered).contains(&[PRESETS[i].0[0],PRESETS[i].0[1]]),"{case} {r}");}}
                 all
             };
             let stock=check(&offered);
@@ -430,11 +418,7 @@ mod tests{
             [2048,1536],[2320,1600],[2560,1600]].map(|[w,h]|[w,h,165,32]);
         assert_eq!(RATIOS.map(|r|listed(r,&offered)),[vec![[1280,1024]],vec![[2048,1536],[1600,1200],[1024,768]],vec![[2320,1600],[1740,1200]],vec![],
             vec![[2560,1600],[1920,1200],[1680,1050],[1600,1000],[1280,800]],vec![[1920,1080],[1280,720]]]);
-        for r in RATIOS{
-            let old=|i:usize|[PRESETS[i].0[0],PRESETS[i].0[1]];
-            assert_eq!(listed(r,&offered),choices(r,&offered).into_iter().map(old).collect::<Vec<_>>(),"{r}");
-            assert_eq!(stretch(r,&offered),best(r,&offered).map(old),"{r}");
-        }
+        assert_eq!(RATIOS.map(|r|stretch(r,&offered)),[Some([1280,1024]),Some([2048,1536]),Some([2320,1600]),None,Some([1920,1200]),Some([1920,1080])]);
     }
     #[test] fn a_size_belongs_to_one_heading_or_none(){
         for (mode,label) in PRESETS{assert_eq!(ratio([mode[0],mode[1]]),Some(label),"{mode:?}");}

@@ -1,8 +1,8 @@
 // All geometry is in logical pixels. Each frame is composed off-screen once.
 // Native button handles remain alive across navigation for keyboard and focus.
 use crate::{LABEL,VERSION};
-use super::{STATUS,UPDATE,AVAILABLE,KEYS,BG,WHITE,guard,Result};
-use crate::{extras,Mode,preferences::{Settings,PRESETS,RATIOS,TOO_NARROW,choices,native,too_narrow,wide}};
+use super::{STATUS,TROUBLE,UPDATE,AVAILABLE,KEYS,BG,WHITE,guard,Result};
+use crate::{extras,Mode,preferences::{Settings,PRESETS,RATIOS,TOO_NARROW,fits,listed,native,ratio,too_narrow,wide}};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{Controls::{DRAWITEMSTRUCT,MEASUREITEMSTRUCT,ODT_MENU},WindowsAndMessaging::*}};
 use std::{cell::Cell,mem::zeroed};
 
@@ -24,6 +24,7 @@ pub struct Scene{
     pub active:bool,pub pending:bool,
     // Whether Windows has the chosen resolution.
     pub offered:bool,
+    pub unusable:Option<&'static str>,
 }
 thread_local! {pub static SCENE:Cell<Option<Scene>>=const{Cell::new(None)};}
 // Where the page shows the status text and the profile, in logical pixels.
@@ -51,6 +52,21 @@ fn switched(id:u32,p:Settings)->bool{
         _=>extras::system(),
     }
 }
+// The text of a control is for screen readers too. These parts are spoken but not drawn.
+pub const SIZE:&str="Resolution ";
+const ON:&str=", on";
+const OFF:&str=", off";
+pub fn spoken(id:u32,p:Settings)->Option<String>{
+    match id{
+        21=>Some(format!(", {}%",p.brightness)),
+        _ if id==51 || SWITCHES.contains(&id)=>Some(if switched(id,p){ON}else{OFF}.into()),
+        _=>None
+    }
+}
+pub fn drawn(text:&str)->&str{
+    let text=text.strip_prefix(SIZE).unwrap_or(text);
+    text.split_once(", ").map_or(text,|(name,_)|name)
+}
 // The page colour behind each button.
 pub fn base(id:u32)->u32{
     match id{10..=15|70|74|75=>SIDE,31|33|35=>FOOT,29|34|62..=64=>CARD,_=>BG}
@@ -68,6 +84,13 @@ const GITHUB:[(i32,i32);76]=[
 fn halo(accent:u32)->u32{
     let [b,g,r,_]=accent.to_le_bytes().map(|c|(c as u32*45/100+6) as u8);
     u32::from_le_bytes([b,g,r,0])
+}
+// Why the settings of a page are greyed out.
+fn locked(s:&Scene)->Option<&'static str>{
+    if s.active{Some("Press Stop and restore before you change anything here.")}
+    else if s.pending{Some("Open Recovery first. Until then nothing can be changed here.")}
+    else if super::installing(){Some("An update is being installed. Nothing can be changed meanwhile.")}
+    else{None}
 }
 struct Canvas{dc:HDC,s:Scene}
 impl Canvas{
@@ -194,16 +217,18 @@ impl Canvas{
                 self.line("Game resolution",513,126,460,28,1,WHITE);
                 self.block(215,166,274,92,9,CARD);
                 self.line("Desktop profile",231,177,135,24,0,MUTED);
-                self.size(crate::desktop(),[231,204,248,33]);
+                let shown=|m:Mode,[x,y,w,h]:[i32;4]|if s.unusable.is_none(){self.size(m,[x,y,w,h])}else{self.line("Not usable",x,y,w,h,1,MUTED)};
+                shown(crate::desktop(),[231,204,248,33]);
                 self.block(215,270,274,92,9,CARD);
                 self.line("In game",231,282,230,24,0,MUTED);
                 let m=p.mode();
-                self.size(m,IN_GAME);
+                shown(m,IN_GAME);
                 self.block(215,374,274,120,9,CARD);
                 self.line("Latest event",231,385,230,24,0,MUTED);
                 let [x,y,w,h]=STATUS_AREAS[0];
                 self.para(&status,x,y,w,h,WHITE);
-                let (note,color)=if p.disable_stretch{("Laptop stretch is off. Turn it on in Settings.",WARNING)}
+                let (note,color)=if let Some(reason)=s.unusable{(reason,WARNING)}
+                    else if p.disable_stretch{("Laptop stretch is off. Turn it on in Settings.",WARNING)}
                     else if !s.offered{("Not available at your desktop size and refresh rate.",WARNING)}
                     else if too_narrow(m){(TOO_NARROW,WARNING)}
                     else if native(m){("This is your desktop resolution. Nothing is stretched.",MUTED)}
@@ -211,15 +236,15 @@ impl Canvas{
                 self.para(note,NOTE[0],NOTE[1],NOTE[2],NOTE[3],color);
                 let light=if p.keep_brightness{"Off".into()}else{format!("{}%",p.brightness)};
                 self.line(&light,PERCENT[0],PERCENT[1],PERCENT[2],PERCENT[3],1,bright);
-                self.para("Stretch temporarily disables the built-in monitor entry. The screen may blink. If you set brightness here, the original level returns after play.",514,397,455,70,MUTED);
+                self.para(locked(&s).unwrap_or("Stretch temporarily disables the built-in monitor entry. The screen may blink. If you set brightness here, the original level returns after play."),514,397,455,70,MUTED);
             }
             1=>{
                 for (i,(title,description)) in [
                     ("01    Check the desktop","Close VALORANT. Keep Riot Client open and use only the built-in display at its normal resolution and refresh rate."),
                     ("02    Choose your resolution","Choose a ratio or open the resolution list. Use + Mode to enter another size. Check the profile before saving."),
-                    ("03    Preview for 10 seconds","Adjust brightness and preview the change. The brightness slider can be unavailable until the display returns."),
+                    ("03    Preview for 10 seconds","Adjust brightness and preview the change. The slider in Windows can be unavailable until the display returns."),
                     ("04    Start before pressing Play","Wait for Ready, then launch VALORANT. Hide in tray to keep detection running. Click the tray icon to return."),
-                    ("05    Exit or recover","Exit VALORANT to restore your desktop. Press Ctrl + Alt + F10 to stop. If recovery is pending, open Recovery.")
+                    ("05    Exit or recover","Exit VALORANT to restore your desktop. Press Ctrl + Alt + F10 to restore it at once and stop detection. If recovery is pending, open Recovery.")
                 ].iter().enumerate(){
                     let y=85+i as i32*89;
                     self.line(title,215,y,760,26,1,bright);
@@ -229,15 +254,20 @@ impl Canvas{
             2=>self.line("Recent events and performance samples. Review before sharing.",215,76,748,26,0,MUTED),
             3=>{
                 self.block(215,98,758,188,10,CARD);
-                self.line(if s.active{"Detection active"}else if s.pending{"Saved display session found"}else{"No recovery pending"},239,117,670,32,4,WHITE);
-                self.para("During a live session, use Stop and restore or Ctrl + Alt + F10. Close VALORANT before manual recovery.",239,162,675,62,MUTED);
+                self.line(if s.active && s.pending{"Display session active"}else if s.active{"Detection active"}else if s.pending{"Saved display session found"}else{"No recovery pending"},239,117,670,32,4,WHITE);
+                let trouble=TROUBLE.lock().unwrap().clone();
+                let (text,color)=if s.active{("To end a live session, use Stop and restore or Ctrl + Alt + F10.",MUTED)}
+                    else if !s.pending{("After a crash or a restart, restore the display here. Stop and restore or Ctrl + Alt + F10 end a live session.",MUTED)}
+                    else if trouble.is_empty(){("Close VALORANT and wait a few seconds. If this does not disappear by itself, press Recover saved session.",MUTED)}
+                    else{(trouble.as_str(),WHITE)};
+                self.para(text,239,162,710,62,color);
                 self.para("If the screen stays black, restart Windows, then return here.",216,299,728,38,MUTED);
                 self.line("Custom resolution     ·     Width × height",215,342,735,35,1,bright);
                 self.outline(self.rect(215,389,174,40),7,LINE);
                 self.para("Use mode selects a Windows resolution. Adding a mode on AMD changes the driver list for all users and saves an undo backup. Restart Windows after adding or undoing a mode.",215,453,754,85,MUTED);
             }
             4=>{
-                self.line("Choose what happens when StretchPilot opens.",215,76,745,26,0,MUTED);
+                self.line(locked(&s).unwrap_or("Choose what happens when StretchPilot opens."),215,76,745,26,0,MUTED);
                 self.outline(self.rect(408,337,132,42),7,LINE);
                 self.para(if super::installed(){"Applying settings also saves your display profile. At sign-in, Task Scheduler opens StretchPilot as administrator without asking."}
                     else{"Applying settings also saves your display profile. Windows asks for administrator approval at each sign-in. Turn off sign-in before you move this portable copy."},216,409,725,65,MUTED);
@@ -248,7 +278,7 @@ impl Canvas{
                 self.line("Native Windows utility for VALORANT by Abid Qayyum",239,168,680,28,1,WHITE);
                 self.para("Check for stable releases on GitHub. Installed copies can verify and run an update. For portable copies, open Releases.",239,211,672,54,MUTED);
                 let mut update=UPDATE.lock().unwrap().clone();
-                if s.active && AVAILABLE.lock().unwrap().is_some(){update+=". Press Stop and restore before you install it.";}
+                if s.active && AVAILABLE.lock().unwrap().is_some(){update=format!("{}. Press Stop and restore before you install it.",update.trim_end_matches('.'));}
                 self.para(&update,239,326,692,50,bright);
                 self.line("Apache License 2.0",215,415,500,28,0,MUTED);
             }
@@ -269,8 +299,9 @@ impl Canvas{
         let mut text=[0u16;256];
         let len=GetWindowTextW(item.hwndItem,text.as_mut_ptr(),256);
         let label=String::from_utf16_lossy(&text[..len as usize]);
+        let label=drawn(&label);
         let active=nav && id==10+self.s.page as u32 ||
-            (24..=27).contains(&id) && self.s.prefs.custom.is_none() && BUTTONS[id as usize-24]==PRESETS[self.s.prefs.preset].1;
+            (24..=27).contains(&id) && ratio(size(self.s.prefs.mode()))==Some(BUTTONS[id as usize-24]);
         let primary=matches!(id,33|34|50);
         let base=base(id);
         let focus=item.itemState&16!=0 && KEYS.load(std::sync::atomic::Ordering::Relaxed);
@@ -301,7 +332,8 @@ impl Canvas{
             if left{r.left+=self.p(14);}
             if id==20{
                 r.right-=self.p(14);
-                self.write(&format!("{} Hz      ▾",crate::desktop()[2]),r,0,fg,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
+                let hz=if self.s.unusable.is_some(){String::new()}else{format!("{} Hz      ",crate::desktop()[2])};
+                self.write(&format!("{hz}▾"),r,0,fg,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
                 r.right-=self.p(25);
             }
             if toggle{
@@ -314,7 +346,7 @@ impl Canvas{
                 self.box_px(RECT{left:k,top:y+self.p(3),right:k+self.p(16),bottom:y+self.p(19)},8,if on{ink}else{BG},if on{ink}else{BG});
                 r.right=x-self.p(8);
             }
-            self.write(&label,r,if primary || nav || id==20{1}else{0},fg,DT_SINGLELINE|DT_VCENTER|if left{DT_LEFT}else{DT_CENTER});
+            self.write(label,r,if primary || nav || id==20{1}else{0},fg,DT_SINGLELINE|DT_VCENTER|if left{DT_LEFT}else{DT_CENTER});
         }
         if focus && id!=21{
             let mut r=item.rcItem;
@@ -371,27 +403,27 @@ pub unsafe fn measure(item:&mut MEASUREITEMSTRUCT){
 pub struct Row{
     signature:u32,len:u32,text:*const u16,spoken:Vec<u16>,
     title:String,note:&'static str,warn:bool,first:bool,empty:bool,
-    // The position in PRESETS. Headings have none.
-    pub choice:Option<usize>,
+    // Headings have none.
+    pub choice:Option<[u32;2]>,
 }
+fn size([w,h,..]:Mode)->[u32;2]{[w,h]}
 pub fn rows(current:Settings,offered:&[Mode])->Vec<Row>{
     let mut rows=vec![];
-    let mut add=|title:String,note:&'static str,warn:bool,empty:bool,choice:Option<usize>|{
+    let mut add=|title:String,note:&'static str,warn:bool,empty:bool,choice:Option<[u32;2]>|{
         let spoken=wide(&format!("{title} {note}"));
         rows.push(Row{signature:0xaa0df00d,len:spoken.len() as u32-1,text:spoken.as_ptr(),spoken,title,note,warn,first:rows.is_empty(),empty,choice});
     };
-    for ratio in RATIOS{
-        let found=choices(ratio,offered);
-        let narrow=PRESETS.iter().any(|p|p.1==ratio && too_narrow(p.0));
-        add(ratio.into(),match ratio{"1.45 : 1"=>"Most stretch VALORANT allows",_ if narrow=>"Black bars likely",_=>""},narrow,false,None);
-        if current.custom.is_none() && PRESETS[current.preset].1==ratio && !found.contains(&current.preset){
-            let m=current.mode();
+    let m=current.mode();
+    for heading in RATIOS{
+        let found=listed(heading,offered);
+        let narrow=PRESETS.iter().any(|p|p.1==heading && too_narrow(p.0));
+        add(heading.into(),match heading{"1.45 : 1"=>"Most stretch VALORANT allows",_ if narrow=>"Black bars likely",_=>""},narrow,false,None);
+        if ratio(size(m))==Some(heading) && !(fits(m) && offered.contains(&m)){
             add(format!("{} × {}",m[0],m[1]),"Not available",true,true,None);
         }
         if found.is_empty(){add("None offered by Windows on this screen".into(),"",false,true,None);}
-        for i in found{
-            let m=PRESETS[i].0;
-            add(format!("{} × {}",m[0],m[1]),if native(m){"Your desktop"}else{""},false,false,Some(i));
+        for [w,h] in found{
+            add(format!("{w} × {h}"),if native([w,h,0,0]){"Your desktop"}else{""},false,false,Some([w,h]));
         }
     }
     rows
@@ -417,9 +449,24 @@ mod tests{
         assert_eq!(with(|p|{p.disable_stretch=true;p.detect=true}),(vec![42,45],vec![NOTE]));
         assert_eq!(with(|p|p.taskbar=true).0,[48]);
     }
+    #[test] fn switches_and_slider_say_their_state_but_do_not_show_it(){
+        let on=Settings{login:true,brightness:40,..Settings::default()};
+        let text=|id|spoken(id,on).unwrap();
+        assert_eq!((text(41),text(42),text(21)),(", on".into(),", off".into(),", 40%".into()));
+        assert!(SWITCHES.into_iter().all(|id|spoken(id,on).is_some()) && spoken(33,on).is_none());
+        for (name,label) in [("Event-only detection, off","Event-only detection"),("Brightness, 40%","Brightness"),("Resolution 2320 × 1600","2320 × 1600"),("1.45 : 1","1.45 : 1")]{
+            assert_eq!(drawn(name),label);
+        }
+    }
+    #[test] fn a_locked_page_says_what_to_do(){
+        let mut s=Scene{page:0,fonts:[0;6],scale:1.0,prefs:Settings::default(),icon:0,active:false,pending:false,offered:true,unusable:None};
+        assert_eq!(locked(&s),None);
+        s.pending=true;assert!(locked(&s).unwrap().contains("Recovery"));
+        s.active=true;assert!(locked(&s).unwrap().contains("Stop"));
+    }
     // The dotted rectangle of Windows was visible to mouse users on every control.
     #[test] fn a_control_used_with_the_mouse_looks_like_any_other(){unsafe{
-        SCENE.set(Some(Scene{page:0,fonts:[0;6],scale:1.0,prefs:Settings::default(),icon:0,active:false,pending:false,offered:true}));
+        SCENE.set(Some(Scene{page:0,fonts:[0;6],scale:1.0,prefs:Settings::default(),icon:0,active:false,pending:false,offered:true,unusable:None}));
         let picture=|id:u32,state:u32,keys:bool|{
             KEYS.store(keys,std::sync::atomic::Ordering::Relaxed);
             let dc=CreateCompatibleDC(0);
@@ -460,6 +507,16 @@ mod tests{
             "1.45 : 1|Most stretch VALORANT allows","  2320 × 1600|","  1740 × 1200|","3 : 2|",none,
             "16 : 10|","  2560 × 1600|Your desktop","16 : 9|",none]);
         assert!(text(1).contains(&"2400 × 1600 !|Not available".into()));
+        // An entered size: missing ones are named, and one that Windows offers is never called missing.
+        let entered=|size,offered:&[Mode]|rows(Settings{custom:Some(size),..Settings::default()},offered).iter().filter(|r|r.note=="Not available").count();
+        assert_eq!((entered([800,600],&offered),entered([800,600],&[[800,600,165,32]]),entered([2200,1250],&offered)),(1,0,0));
+        // A screen whose own size and best stretch are not among PRESETS.
+        std::thread::spawn(||{
+            crate::select_desktop([2880,1800,120,32]).unwrap();
+            let rows=rows(Settings{custom:Some([2610,1800]),..Settings::default()},&[[2880,1800,120,32],[2610,1800,120,32]]);
+            let found:Vec<_>=rows.iter().filter(|r|r.choice.is_some() || r.warn && r.empty).map(|r|(r.choice,r.note)).collect();
+            assert_eq!(found,[(Some([2610,1800]),""),(Some([2880,1800]),"Your desktop")]);
+        }).join().unwrap();
     }
     #[test] fn the_github_mark_is_one_closed_shape(){
         assert_eq!((GITHUB.len()%3,GITHUB[0]),(1,GITHUB[GITHUB.len()-1]));
