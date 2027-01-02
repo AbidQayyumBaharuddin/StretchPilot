@@ -73,6 +73,16 @@ mod tests{
         // Nothing fits a desktop that cannot be restored.
         assert!(!game([640,480,60,16],[1920,1080,60,16]) && !game([640,480,60,32],[640,480,60,32]));
     }
+    #[test] fn older_entries_and_settings_stay_usable(){
+        for [w,h] in sizes(){
+            let even=w%2==0 && h%2==0;
+            // 1.3.0 added any even size from 640 x 480 up, and only that may be undone.
+            assert_eq!(amd_entry([w,h]),w>=640 && h>=480 && even,"{w} {h}");
+            // Beta 5 saved any size up to 8192 in both directions.
+            assert_eq!(stored([w,h]),(640..=8192).contains(&w) && (480..=8192).contains(&h),"{w} {h}");
+        }
+        assert!(amd_entry([1080,1920]) && stored([1080,1920]) && !size([1080,1920]));
+    }
     #[test] fn a_record_never_returns_to_the_stretch(){
         let stretch=[2320,1600,165,32];
         for (saved,fine) in [(ON,true),([2560,1600,60,32],true),([1920,1080,60,32],true),(stretch,false),([2320,1600,60,32],false),([640,480,60,32],false)]{

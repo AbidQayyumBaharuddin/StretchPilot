@@ -163,6 +163,13 @@ mod tests{
     #[test] fn invalid_modes_are_rejected(){
         assert!(win::change([0,0,0,0],true).is_err());
     }
+    #[test] fn only_a_desktop_that_can_be_restored_is_selected(){
+        select_desktop([1920,1080,60,32]).unwrap();
+        for bad in [[640,480,60,32],[1920,1080,60,16],[1080,1920,60,32],[1920,1080,0,32],[0,0,0,0]]{
+            assert!(select_desktop(bad).is_err(),"{bad:?}");
+            assert_eq!(desktop(),[1920,1080,60,32]);
+        }
+    }
     #[test] fn cancelled_session_does_not_apply(){
         let mut ran=false;
         let result=guard(false,"stop").map(|_|ran=true);
