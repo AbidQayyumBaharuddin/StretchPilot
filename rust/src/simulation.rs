@@ -306,7 +306,7 @@ mod monitor {
             Ok(End::Complete)
         })
     }
-    pub fn wait_for_exit(_: &service::Listener) -> Result<()> {
+    pub fn wait_for_exit(_: Option<&service::Listener>, _: impl FnMut() -> Result<()>) -> Result<()> {
         pc(|m| {
             if !m.armed {
                 // This launch was left alone, so the display is as the game found it.

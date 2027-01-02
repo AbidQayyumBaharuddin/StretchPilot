@@ -185,12 +185,12 @@ fn finished(preview:bool,game:bool,elapsed:Duration,missing:&mut Option<Duration
 
 // The launch listener would immediately accept the still-running game.
 // Observe its exit only. Never force a mode again.
-pub fn wait_for_exit(listener:&service::Listener)->Result<()>{
+pub fn wait_for_exit(listener:Option<&service::Listener>,stop:impl FnMut()->Result<()>)->Result<()>{
     let start=Instant::now();
     let mut processes=Processes::default();
-    observe_exit(check_stop,||{
+    observe_exit(stop,||{
         // Handles and snapshots still show the exit if the subscription failed.
-        processes.refresh(listener.changed().unwrap_or(false))?;
+        processes.refresh(listener.is_some_and(|l|l.changed().unwrap_or(false)))?;
         Ok((!processes.ids.is_empty(),start.elapsed()))
     },pause)
 }

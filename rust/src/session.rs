@@ -267,7 +267,7 @@ fn skip(reason:&str,listener:&service::Listener)->Result<()>{
     let rate=win::current().is_ok_and(|now|normal(now) && now!=desktop());
     log(format!("{SKIPPED}{}.{}",reason.trim_end_matches('.'),
         if rate{" To play at this refresh rate, stop and start detection."}else{""}));
-    monitor::wait_for_exit(listener)
+    monitor::wait_for_exit(Some(listener),check_stop)
 }
 fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
     let watch=listener.is_some();
@@ -290,7 +290,7 @@ fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
     let restored=recovery.restore(defer);
     let outcome=after_restore(watch,restored,result,||{
         log("Desktop restored. Waiting for VALORANT to exit.");
-        let waited=monitor::wait_for_exit(listener.ok_or("Unexpected preview mismatch")?);
+        let waited=monitor::wait_for_exit(Some(listener.ok_or("Unexpected preview mismatch")?),check_stop);
         // Stopped, or the processes cannot be listed. Never write while the game may be open.
         let playing=if waited.is_ok(){Ok(false)}else{win::game().map(|g|g.0)};
         if playing==Ok(false){display.settle()}else{display.verify()}

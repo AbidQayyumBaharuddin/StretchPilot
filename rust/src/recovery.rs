@@ -752,7 +752,7 @@ mod crash{
                 Ok(End::Complete)
             })
         }
-        pub fn wait_for_exit(_:&service::Listener)->Result<()>{
+        pub fn wait_for_exit(_:Option<&service::Listener>,_:impl FnMut()->Result<()>)->Result<()>{
             op(|m,_|{
                 // Restored and still protected, or left alone because no guard could start.
                 let changed=m.written(APP).contains(&"disable");
