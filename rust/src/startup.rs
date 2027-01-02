@@ -1,7 +1,7 @@
 // Sign-in registration and settings must agree after an explicit Apply.
 // Installed copies use the per-user task. Portable copies retain the Beta Run entry.
 use crate::{guard,preferences::{wide,Settings},Result};
-use std::ptr::null_mut;
+use std::{ptr::null_mut,time::{Duration,Instant}};
 use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND,ERROR_SUCCESS},System::Registry::*};
 
 const RUN:&str=r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -39,27 +39,27 @@ pub(crate) fn digest(bytes:&[u8])->Result<[u8;32]>{
     }
     Ok(output)
 }
-struct Identity{panel:String,drivers:Vec<(String,String)>,exe:Vec<u16>}
+struct Identity{panel:String,drivers:Vec<(String,String)>,exe:Vec<u16>,version:&'static str}
 fn fingerprint(s:Settings,id:&Identity,hz:u32)->Result<[u8;32]>{
     guard(!id.drivers.is_empty() && !id.panel.is_empty() && id.drivers.iter().all(|(device,version)|!device.is_empty() && !version.is_empty()),
         "Cannot verify the active display driver")?;
     let ([w,h,_,bits],[sw,sh,..])=(crate::desktop(),s.mode());
-    let data=(&id.panel,&id.drivers,&id.exe,[w,h,hz,bits],[sw,sh],s.keep_brightness,s.brightness,s.disable_stretch,s.poll);
+    let data=(&id.panel,&id.drivers,&id.exe,id.version,[w,h,hz,bits],[sw,sh],s.keep_brightness,s.brightness,s.disable_stretch,s.poll);
     digest(&serde_json::to_vec(&data).map_err(|e|e.to_string())?)
 }
 #[test] fn automatic_approval_is_bound_to_display_driver_profile_and_installation(){
     let p=Settings::default();
-    let id=|panel:&str,version:&str,exe|Identity{panel:panel.into(),drivers:vec![("adapter".into(),version.into())],exe:vec![exe]};
+    let id=|panel:&str,version:&str,exe|Identity{panel:panel.into(),drivers:vec![("adapter".into(),version.into())],exe:vec![exe],version:"2.0.0"};
     let usual=id("panel","32",65);
     let stamp=|s|fingerprint(s,&usual,165).unwrap();
     let key=stamp(p);
     for edited in [Settings{custom:Some([1250,800]),..p},Settings{preset:3,..p},Settings{brightness:40,..p},Settings{keep_brightness:true,..p},Settings{poll:true,..p}]{
         assert_ne!(stamp(edited),key);
     }
-    for other in [id("panel","32",66),id("panel2","32",65),id("panel","33",65)]{
+    for other in [Identity{version:"2.0.1",..id("panel","32",65)},id("panel","32",66),id("panel2","32",65),id("panel","33",65)]{
         assert_ne!(fingerprint(p,&other,165).unwrap(),key);
     }
-    for bad in [id("","32",65),id("panel","",65),Identity{panel:"panel".into(),drivers:vec![],exe:vec![65]}]{
+    for bad in [id("","32",65),id("panel","",65),Identity{panel:"panel".into(),drivers:vec![],exe:vec![65],version:"2.0.0"}]{
         assert!(fingerprint(p,&bad,165).is_err());
     }
     let smaller=||{crate::select_desktop([1920,1200,165,32]).unwrap();fingerprint(p,&id("panel","32",65),165).unwrap()};
@@ -101,7 +101,7 @@ fn identity(s:Settings)->Result<Identity>{
         .map_err(|_|"Cannot verify the active display driver")?;
     let mut drivers=rows.into_iter().map(|d|(d.device,d.version)).collect::<Vec<_>>();
     drivers.sort();drivers.dedup();
-    Ok(Identity{panel,drivers,exe:exe.as_os_str().encode_wide().collect()})
+    Ok(Identity{panel,drivers,exe:exe.as_os_str().encode_wide().collect(),version:crate::VERSION})
 }
 
 #[derive(Debug,PartialEq)]
@@ -144,19 +144,34 @@ pub(super) fn save(next:Settings,apply:bool,baseline:Loaded,mut confirm:impl FnM
     let action=prepare(next,apply,baseline,load,&mut confirm)?;
     if action==Action::Cancel{return Ok(false)}
     if action==Action::Reconcile && crate::installed_dir().is_ok(){
-        let before=task("read")?;
-        if next.login && !before{
-            let checked=load();
-            if !confirm("Allow Task Scheduler to start the installed StretchPilot as administrator at your sign-in?"){return Ok(false)}
-            guard(checked==load(),"Settings changed during confirmation")?;
-        }
-        let save=||persist(true,||Ok(None),Key::read,Key::write,||next.save());
-        return reconcile_task(before,next.login,task,save).map(|_|true)
+        return save_task(next.login,load,confirm,task,||persist(true,||Ok(None),Key::read,Key::write,||next.save()))
     }
     persist(action==Action::Reconcile,
         ||crate::preferences::startup_entry(next.login,std::env::current_exe).map(|v|v.map(Entry::command)),
         Key::read,Key::write,||next.save())?;
     Ok(true)
+}
+// A task that no saved settings explain is usually the choice made in 1.3.0. It never goes without a question.
+fn save_task(enable:bool,mut read:impl FnMut()->Loaded,mut confirm:impl FnMut(&str)->bool,
+    mut run:impl FnMut(&str)->Result<bool>,save:impl FnOnce()->Result<()>)->Result<bool>{
+    let (before,checked)=(run("read")?,read());
+    let question=match (before,enable){
+        (false,true)=>Some("Allow Task Scheduler to start the installed StretchPilot as administrator at your sign-in?"),
+        (true,false) if !matches!(checked,Loaded::Saved(_))=>
+            Some("StretchPilot starts at your sign-in, as you chose earlier. Turn that off? Choose No to keep it. Nothing is saved then."),
+        _=>None,
+    };
+    if let Some(question)=question{
+        if !confirm(question){return Ok(false)}
+        guard(checked==read(),"Settings changed during confirmation")?;
+    }
+    reconcile_task(before,enable,run,save).map(|_|true)
+}
+// The sign-in choice. Without saved settings, as in the first start after 1.3.0, the task
+// itself is the answer. It says nothing about detection, which stays off until it is approved.
+pub(super) fn sign_in(file:&Loaded)->bool{sign_in_choice(file,||task("read"))}
+fn sign_in_choice(file:&Loaded,read:impl FnOnce()->Result<bool>)->bool{
+    match file{Loaded::Saved(p)=>p.login,_=>read()==Ok(true)}
 }
 fn reconcile_task(before:bool,enable:bool,mut run:impl FnMut(&str)->Result<bool>,save:impl FnOnce()->Result<()>)->Result<()>{
     if before==enable{return save()}
@@ -169,7 +184,7 @@ fn reconcile_task(before:bool,enable:bool,mut run:impl FnMut(&str)->Result<bool>
     Ok(())
 }
 fn task(action:&str)->Result<bool>{
-    use std::{os::windows::{process::CommandExt,ffi::OsStringExt},process::Command};
+    use std::{os::windows::{process::CommandExt,ffi::OsStringExt},process::{Command,Stdio}};
     guard(!cfg!(test) && matches!(action,"read"|"add"|"remove"),"Sign-in task unavailable")?;
     let dir=crate::installed_dir()?;
     #[link(name="kernel32")]
@@ -178,11 +193,28 @@ fn task(action:&str)->Result<bool>{
     let n=unsafe{GetSystemDirectoryW(buf.as_mut_ptr(),260)} as usize;
     guard(n>0 && n<buf.len(),"Windows folder unavailable")?;
     let system=std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
-    let code=Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+    let mut helper=Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
         .current_dir(dir).creation_flags(0x08000000)
         .args(["-NoProfile","-NonInteractive","-Command",include_str!("login.ps1")])
-        .env("STRETCHPILOT_OPERATION",action).output().map_err(|_|"Cannot open Task Scheduler")?.status.code();
-    match code{Some(10)=>Ok(true),Some(11)=>Ok(false),_=>Err("Cannot verify the StretchPilot sign-in task. Check Task Scheduler.".into())}
+        .env("STRETCHPILOT_OPERATION",action).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().map_err(|_|"Cannot open Task Scheduler")?;
+    match finish(&mut helper,Duration::from_secs(30))?{Some(10)=>Ok(true),Some(11)=>Ok(false),_=>Err("Cannot verify the StretchPilot sign-in task. Check Task Scheduler.".into())}
+}
+// The window waits for this answer, which usually takes half a second. Without a limit, a
+// Task Scheduler that never answers would freeze it for good.
+fn finish(helper:&mut std::process::Child,limit:Duration)->Result<Option<i32>>{
+    let end=Instant::now()+limit;
+    loop{
+        match helper.try_wait(){
+            Ok(Some(status))=>return Ok(status.code()),
+            Ok(None) if Instant::now()<end=>std::thread::sleep(Duration::from_millis(20)),
+            _=>{
+                let _=helper.kill();
+                let _=helper.wait();
+                return Err("Task Scheduler did not answer. Nothing was saved. Check the StretchPilot task there and try again.".into())
+            }
+        }
+    }
 }
 impl Loaded{
     pub(super) fn initial(&self)->(Settings,Option<&'static str>){
@@ -307,6 +339,51 @@ mod tests{
             assert_eq!(calls,if on{["add","read","remove"]}else{["remove","read","add"]});
             assert!(reconcile_task(!on,on,|_|Ok(!on),||panic!()).is_err());
         }
+    }
+    #[test] fn sign_in_of_1_3_0_survives_the_first_save(){
+        for file in [Loaded::Missing,Loaded::Damaged]{
+            // The task is there. Whatever the switch says, it only goes after a clear yes.
+            for (enable,answer) in [(true,false),(false,false),(false,true)]{
+                let (mut calls,mut asked,mut saved)=(vec![],0,false);
+                let result=save_task(enable,||file,|_|{asked+=1;answer},|action|{calls.push(action.to_owned());Ok(action=="read")},||{saved=true;Ok(())});
+                assert_eq!(result,Ok(enable || answer));
+                assert_eq!(asked,usize::from(!enable));
+                assert_eq!(calls.contains(&"remove".into()),!enable && answer);
+                assert_eq!(saved,enable || answer);
+            }
+        }
+        // Somebody who saved the choice before and turns it off now is not asked again.
+        let on=Loaded::Saved(Settings{login:true,..Settings::default()});
+        assert_eq!(save_task(false,||on,|_|panic!(),|action|Ok(action=="read"),||Ok(())),Ok(true));
+        // A new task needs a yes, and nothing may change during the question.
+        assert_eq!(save_task(true,||on,|_|false,|action|{assert_eq!(action,"read");Ok(false)},||panic!()),Ok(false));
+        let now=std::cell::Cell::new(Loaded::Missing);
+        assert!(save_task(false,||now.get(),|_|{now.set(on);true},|action|{assert_eq!(action,"read");Ok(true)},||panic!()).is_err());
+    }
+    #[test] fn sign_in_of_1_3_0_opens_the_window_but_never_detection(){
+        for file in [Loaded::Missing,Loaded::Damaged,Loaded::Unavailable]{
+            assert!(sign_in_choice(&file,||Ok(true)));
+            assert!(!sign_in_choice(&file,||Ok(false)));
+            assert!(!sign_in_choice(&file,||Err("Task Scheduler".into())));
+            // As in gui::launch: a sign-in that was asked for is not skipped.
+            assert_eq!(launch_plan(false,&file,false),Launch::Dashboard{detect:false});
+        }
+        for login in [true,false]{
+            let p=Settings{login,detect:true,..Settings::default()};
+            assert_eq!(sign_in_choice(&Loaded::Saved(p),||panic!()),login);
+        }
+    }
+    #[test] fn a_helper_that_never_answers_is_ended(){
+        use std::{os::windows::process::CommandExt,process::{Command,Stdio}};
+        let run=|command:&str|Command::new("cmd.exe").args(["/d","/c",command]).creation_flags(0x08000000)
+            .stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+        // The answer counts, also one that says no.
+        for code in [10,11,1]{assert_eq!(finish(&mut run(&format!("exit {code}")),Duration::from_secs(30)),Ok(Some(code)));}
+        let mut stuck=run("ping -n 20 127.0.0.1"); // ends by itself if this test fails
+        let start=Instant::now();
+        assert!(finish(&mut stuck,Duration::from_millis(200)).unwrap_err().contains("did not answer"));
+        assert!(start.elapsed()>=Duration::from_millis(200) && start.elapsed()<Duration::from_secs(10));
+        assert!(stuck.try_wait().unwrap().is_some());
     }
     #[test] fn profile_changed_while_dashboard_open_is_not_silently_overwritten(){
         let p=Settings::default();

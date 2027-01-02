@@ -12,6 +12,8 @@ AppVersion={#AppVersion}
 AppVerName=StretchPilot {#AppVersion}
 AppPublisher=Abid Qayyum
 AppPublisherURL=https://github.com/AbidQayyumBaharuddin/StretchPilot
+VersionInfoVersion={#Copy(AppVersion, 1, Pos('-', AppVersion + '-') - 1)}
+VersionInfoTextVersion={#AppVersion}
 DefaultDirName={autopf}\StretchPilot
 UsePreviousAppDir=no
 DisableDirPage=yes
@@ -47,9 +49,6 @@ Name: "{commonprograms}\StretchPilot"; Filename: "{app}\StretchPilot.exe"; Worki
 Filename: "{app}\StretchPilot.exe"; WorkingDir: "{app}"; Flags: nowait; Check: Updating
 Filename: "{app}\StretchPilot.exe"; Description: "Run StretchPilot now"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
-[UninstallDelete]
-Type: files; Name: "{app}\update-*.exe"
-
 [Messages]
 WelcomeLabel1=Install StretchPilot {#AppVersion}
 WelcomeLabel2=StretchPilot applies a stretched resolution while you play VALORANT on a laptop, and restores your display afterwards.%n%nThis installer is not signed and needs administrator permission for Program Files. It does not change your display or your Windows settings.%n%nAn earlier version is replaced. Your settings, recovery data and AMD backups are kept.
@@ -63,6 +62,9 @@ const
   Mutexes = 'Local\StretchPilotAlpha3Dashboard,Local\StretchPilotDashboard,Local\ValorantStretchV2';
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   RunName = 'StretchPilotRustAlpha3';
+
+var
+  Kept, Finished: Boolean;
 
 function OpenProcess(Access: DWORD; Inherit: BOOL; Pid: DWORD): THandle;
   external 'OpenProcess@kernel32.dll stdcall';
@@ -164,6 +166,75 @@ begin
   end;
 end;
 
+// Tries the new program in its own folder, before anything else is replaced, and keeps the
+// earlier one at hand. This is the last place where an error still stops everything: Inno
+// swallows errors of BeforeInstall and AfterInstall, and [Run] comes before ssPostInstall.
+procedure CheckInPlace();
+var
+  Folder, Exe: String;
+  Made, Ready: Boolean;
+  I: Integer;
+begin
+  Folder := ExpandConstant('{app}');
+  Exe := Folder + '\StretchPilot.exe';
+  Made := not DirExists(Folder);
+  if FileExists(Exe) then begin
+    Kept := CopyFile(Exe, ExpandConstant('{tmp}\earlier.exe'), False);
+    if not Kept then begin
+      SuppressibleMsgBox('The earlier version could not be saved. Nothing was changed.', mbError, MB_OK, IDOK);
+      Abort;
+    end;
+  end;
+  Ready := ForceDirectories(Folder);
+  if Ready then
+    Ready := CopyFile(ExpandConstant('{tmp}\StretchPilot.exe'), Exe, False);
+  if Ready then
+    Ready := Works(Exe);
+  // Without an earlier version the folder has to be new for Inno, or removing StretchPilot would leave it.
+  if not Kept then begin
+    for I := 1 to 20 do
+      if not DeleteFile(Exe) and FileExists(Exe) then
+        Sleep(250);
+    if Made then
+      RemoveDir(Folder);
+  end;
+  if Ready then Exit;
+  if Kept then
+    SuppressibleMsgBox('The new version does not run in its folder. Setup puts the earlier version back.', mbError, MB_OK, IDOK)
+  else
+    SuppressibleMsgBox('StretchPilot does not run in its folder. It was not installed.', mbError, MB_OK, IDOK);
+  Abort;
+end;
+
+// An intact program is not written again. With a full disk that could destroy it.
+function Same(First, Second: String): Boolean;
+begin
+  try
+    Result := GetSHA256OfFile(First) = GetSHA256OfFile(Second);
+  except
+    Result := False;
+  end;
+end;
+
+// Puts the earlier program back, also after any other error or a cancelled installation.
+// Windows or a virus scanner can hold the file for a moment.
+procedure DeinitializeSetup();
+var
+  I: Integer;
+  Earlier, Exe: String;
+begin
+  if Finished or not Kept then Exit;
+  Earlier := ExpandConstant('{tmp}\earlier.exe');
+  Exe := ExpandConstant('{app}\StretchPilot.exe');
+  for I := 1 to 20 do begin
+    if Same(Earlier, Exe) then Exit;
+    CopyFile(Earlier, Exe, False);
+    if I > 1 then Sleep(500);
+  end;
+  if Same(Earlier, Exe) then Exit;
+  SuppressibleMsgBox('The earlier version could not be put back. Run this installer again.', mbError, MB_OK, IDOK);
+end;
+
 // The sign-in tasks of this program, and nothing else. 1.3.0 uses the same ones, so an
 // update leaves them alone.
 procedure RemoveTasks();
@@ -208,10 +279,40 @@ end;
 // What belonged to 1.3.0 goes only after the new program works in its place.
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+    CheckInPlace();
   if CurStep <> ssPostInstall then Exit;
-  if not Works(ExpandConstant('{app}\StretchPilot.exe')) then
-    RaiseException('The installed program does not run. Run this installer again.');
+  Finished := True;
   RemoveOldFiles();
+end;
+
+// update-, then 16 or 32 of 0-9a-f, then .exe. The same rule as in updater.rs: 16 is what
+// this app writes, 32 what 1.3.0 wrote. Every other name belongs to somebody else.
+function UsedSetup(Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := ((Length(Name) = 27) or (Length(Name) = 43)) and (Copy(Name, 1, 7) = 'update-') and
+    (Copy(Name, Length(Name) - 3, 4) = '.exe');
+  for I := 8 to Length(Name) - 4 do
+    if Pos(Copy(Name, I, 1), '0123456789abcdef') = 0 then
+      Result := False;
+end;
+
+// Regular files only, no folders ($10) and no links ($400).
+procedure RemoveUsedSetups();
+var
+  Found: TFindRec;
+begin
+  if not FindFirst(ExpandConstant('{app}\update-*.exe'), Found) then Exit;
+  try
+    repeat
+      if UsedSetup(Found.Name) and (Found.Attributes and $410 = 0) then
+        DeleteFile(ExpandConstant('{app}\') + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
 end;
 
 function InitializeUninstall(): Boolean;
@@ -234,6 +335,7 @@ var
 begin
   if CurUninstallStep <> usUninstall then Exit;
   RemoveTasks();
+  RemoveUsedSetups();
   // Earlier betas used this entry. Another copy may have its own.
   if RegQueryStringValue(HKCU, RunKey, RunName, Command) then
     if CompareText(Command, '"' + ExpandConstant('{app}\StretchPilot.exe') + '" --login') = 0 then

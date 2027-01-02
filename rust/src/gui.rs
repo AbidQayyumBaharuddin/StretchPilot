@@ -809,7 +809,8 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     }
     let pending=!smoke && journal().try_exists()
         .map_err(|e|format!("Cannot check pending recovery. Detection is stopped. {e}"))?;
-    let detect=match startup::launch_plan(at_login,&saved,pending){
+    if !smoke{p.login=startup::sign_in(&saved);}
+    let detect=match startup::launch_plan(at_login && !p.login,&saved,pending){
         startup::Launch::Skip=>return Ok(()),
         startup::Launch::Recovery=>None,
         startup::Launch::Dashboard{detect}=>Some(detect),
