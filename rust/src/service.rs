@@ -65,6 +65,15 @@ fn with_backup(received:Received,quiet:&mut u32)->Received{
     *quiet=0;
     Ok(Ok(()))
 }
+// A wait of a quarter of a second that took this long means that the PC slept. Whether Windows
+// kept every event is unknown, so look through the processes once.
+const SLEPT:Duration=Duration::from_secs(5);
+fn after_sleep(received:Received,waited:Duration)->Received{
+    if received==Err(RecvTimeoutError::Timeout) && waited>=SLEPT{Ok(Ok(()))}else{received}
+}
+// One reading after 30 seconds of waiting, then one an hour. At two a minute, 19 hours in the
+// tray pushed the last game out of the part of the log that Activity reads.
+fn idle_window(reported:bool)->f64{if reported{3600.0}else{30.0}}
 impl Listener {
     pub fn start()->Result<Self>{
         Self::subscribe("SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'VALORANT.exe' OR ProcessName = 'VALORANT-Win64-Shipping.exe'")
@@ -129,10 +138,11 @@ impl Listener {
         let events=EVENT_ONLY.with(|v|v.get());
         if events{log("Ready. Launch VALORANT. No idle process polling. Ctrl+Alt+F10 stops.")}
         else{log("Ready. Launch VALORANT. Backup detection enabled. Ctrl+Alt+F10 stops.")}
-        let (mut usage,mut quiet)=(Usage::start(),0);
+        let (mut usage,mut quiet,mut reported)=(Usage::start(),0,false);
         self.wait_with(||Ok(win::game()?.0),check_stop,||{
-            usage.report("Idle",false);
-            let received=self.0.recv_timeout(LISTENER_TICK);
+            if usage.0.elapsed().as_secs_f64()>=idle_window(reported){usage.report("Idle",true);reported=true;}
+            let asked=Instant::now();
+            let received=after_sleep(self.0.recv_timeout(LISTENER_TICK),asked.elapsed());
             if events{received}else{with_backup(received,&mut quiet)}
         })
     }
@@ -280,6 +290,86 @@ mod tests{
             assert_eq!(with_backup(received.clone(),&mut quiet),received);
             assert_eq!(std::mem::replace(&mut quiet,7),0);
         }
+    }
+    #[test] fn one_look_after_the_pc_slept(){
+        let (_tx,l)=channel();
+        let (mut scans,ticks)=(0,std::cell::Cell::new(0));
+        // The launch happened while the PC slept, and its event was lost.
+        let result=l.wait_with(||{scans+=1;Ok(ticks.get()>=100)},||Ok(()),||{
+            ticks.set(ticks.get()+1);
+            after_sleep(Err(RecvTimeoutError::Timeout),if ticks.get()==100{SLEPT}else{SLEPT-Duration::from_millis(1)})
+        });
+        assert_eq!((result,scans,ticks.get()),(Ok(()),2,100));
+        // News and failures pass through, however long they took.
+        for received in [Ok(Err("WMI failed".to_string())),Err(RecvTimeoutError::Disconnected)]{
+            assert_eq!(after_sleep(received.clone(),SLEPT),received);
+        }
+    }
+    #[test] fn mixed_trouble_never_hides_a_launch(){
+        // Event-only detection with a clock of its own, replaced after a failure as execute does.
+        use std::cell::{Cell,RefCell};
+        let mut seed=0x5bd1_e995_u32;
+        let mut pick=move |n:u32|{seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;seed%n};
+        let (mut found,mut stopped,mut replaced)=(0,0,0);
+        for round in 0..5000{
+            // One that closes at once, and then one that stays.
+            let first=u64::from(pick(400))*50;
+            let short=u64::from(1+pick(40))*50;
+            let launch=first+short+u64::from(pick(400))*50;
+            let stop=(pick(4)==0).then(||u64::from(pick(900))*50);
+            let broken=(pick(2)==0).then(||u64::from(pick(800))*50);
+            let unlisted=(pick(2)==0).then(||u64::from(pick(800))*50);
+            let (ms,sent)=(Cell::new(0u64),Cell::new(0u64));
+            let sender:RefCell<Option<SyncSender<Result<()>>>> =RefCell::new(None);
+            let playing=|at:u64|(first..first+short).contains(&at) || at>=launch;
+            // Passes time. Events reach only a subscription that exists at that moment.
+            let pass=|by:u64|{
+                let to=ms.get()+by;
+                for at in (sent.get()+50..=to).step_by(50){
+                    let mut tx=sender.borrow_mut();
+                    if at==first || at==launch{if let Some(tx)=&*tx{for _ in 0..6{let _=tx.try_send(Ok(()));}}}
+                    if broken==Some(at){if let Some(tx)=tx.take(){let _=tx.try_send(Err("WMI failed".into()));}}
+                }
+                sent.set(to);ms.set(to);
+            };
+            let check=||guard(stop.is_none_or(|at|ms.get()<at),"Stop requested");
+            let mut lost=0;
+            let result=loop{
+                if let Err(e)=check(){break Err(e)}
+                let (tx,l)=channel();
+                *sender.borrow_mut()=Some(tx);
+                let scan=||{
+                    let seen=playing(ms.get());
+                    // Time goes on during a scan, so a launch can fall into it.
+                    pass(50);
+                    guard(!unlisted.is_some_and(|at|(at..at+5_000).contains(&ms.get())),"Cannot list processes")?;
+                    Ok(seen)
+                };
+                match l.wait_with(scan,check,||{
+                    if let Ok(event)=l.0.try_recv(){return Ok(event)}
+                    pass(250);
+                    assert!(ms.get()<200_000,"{round}: launch at {launch} never noticed");
+                    l.0.try_recv().map_err(|e|if e==mpsc::TryRecvError::Empty{RecvTimeoutError::Timeout}else{RecvTimeoutError::Disconnected})
+                }){
+                    Err(e) if e!="Stop requested"=>{
+                        *sender.borrow_mut()=None;
+                        (lost,replaced)=(lost+1,replaced+1);
+                        assert!(lost<=5,"{round}: {e}");
+                        for _ in 0..4<<lost{if check().is_err(){break}pass(250);}
+                    }
+                    other=>break other,
+                }
+            };
+            if result.is_ok(){
+                found+=1;
+                // Either game, and the one that stays after at most the pauses 2, 4 and 8 seconds.
+                assert!(ms.get()>=first && ms.get()<=launch+15_000,"{round}: {launch} {}",ms.get());
+            }else{
+                stopped+=1;
+                assert!(stop.is_some_and(|at|(at..at+400).contains(&ms.get())),"{round}: {stop:?} {}",ms.get());
+            }
+        }
+        assert!(found>1000 && stopped>300 && replaced>1000,"{found} {stopped} {replaced}");
     }
     #[test] fn listener_launch_during_snapshot_is_not_lost(){
         let (tx,l)=channel();
@@ -452,6 +542,15 @@ mod tests{
         // 30 ms of processor time in 30 s is 0.1% of one core.
         assert_eq!(usage_line("Idle",30.0,300_000,17*1048576),"Idle | 30.0s | CPU 0.100% of one core | working set 17.00 MiB");
         assert_eq!(usage_line("Active",2.0,40_000_000,1048576/2),"Active | 2.0s | CPU 200.000% of one core | working set 0.50 MiB");
+    }
+    #[test] fn waiting_for_a_week_keeps_the_last_game_in_the_log(){
+        let line=usage_line("Idle",3600.0,300_000,22<<20).len()+clock().len()+3;
+        let (mut waited,mut size,mut reported)=(0.0,0,false);
+        while waited<7.0*86400.0{waited+=idle_window(reported);size+=line;reported=true;}
+        // Activity reads the last 200 KB.
+        assert!(size<100_000,"{size}");
+        // The first reading stays early, so that a short test shows one.
+        assert_eq!(idle_window(false),30.0);
     }
     #[test] fn usage_counts_own_work(){
         let before=sample().unwrap();
