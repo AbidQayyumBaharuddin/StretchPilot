@@ -154,7 +154,9 @@ fn update(steps:&mut impl Steps,version:&str,current:&str,session:&str)->Result<
     let asset=asset(&steps.sums(&wanted)?,&wanted)?;
     let setup=steps.package(&asset)?;
     asset.verify(&setup)?;
-    // The download takes a while, and VALORANT may have been opened.
+    // The release may have been withdrawn while the download was in progress.
+    guard(steps.latest()?==wanted,CHANGED)?;
+    // VALORANT may have opened during either network request.
     steps.ready()?;
     steps.start(&asset,&setup)?;
     // Kept until this process ends, so that no session starts before the setup.
@@ -427,7 +429,7 @@ mod tests{
         static COUNT:AtomicU32=AtomicU32::new(0);
         format!(r"Local\StretchPilotUpdaterTest{}-{}",std::process::id(),COUNT.fetch_add(1,Ordering::Relaxed))
     }
-    const PATH:[&str;6]=["ready","latest","sums","package","ready","start"];
+    const PATH:[&str;7]=["ready","latest","sums","package","latest","ready","start"];
     #[test] fn every_failure_ends_the_update_before_the_setup_starts(){
         let mut all=Fake::new();
         update(&mut all,"2.0.0","2.0.0-beta.5",&free_name()).unwrap();
@@ -753,7 +755,7 @@ mod tests{
         let (asked,held)=(asked.lock().unwrap().clone(),*held.lock().unwrap());
         Run{result,asked,looks,held,free:Idle::hold(&session).is_ok()}
     }
-    const ALL:[&str;4]=["latest",SUMS,SETUP,"storage"];
+    const ALL:[&str;5]=["latest",SUMS,SETUP,"storage","latest"];
     #[test] fn a_simulated_update_stops_at_the_first_doubt(){
         let good=World::new();
         let lines=String::from_utf8(good.sums.clone().unwrap()).unwrap();
@@ -782,12 +784,13 @@ mod tests{
             ("the files were replaced during the download",good.clone(),|w|{w.setup=Some(b"MZ another program".to_vec());w.sums=Some(sums(b"MZ another program").into())},4,1,UNVERIFIED),
             ("redirect to another place",World{storage:"/elsewhere",..good.clone()},nothing,4,1,"unexpected address"),
             ("slow server",good.clone(),|w|w.slow=true,4,1,SLOW),
-            ("VALORANT opened during the download",good.clone(),|w|w.game=true,4,2,"Close VALORANT"),
-            ("recovery appeared during the download",good.clone(),|w|w.recovery=true,4,2,"recovery is pending"),
+            ("withdrawn during the download",good.clone(),|w|w.latest=format!("{RELEASE}v1.3.0"),5,1,CHANGED),
+            ("VALORANT opened during the download",good.clone(),|w|w.game=true,5,2,"Close VALORANT"),
+            ("recovery appeared during the download",good.clone(),|w|w.recovery=true,5,2,"recovery is pending"),
             ("VALORANT is open",World{game:true,..good.clone()},nothing,0,1,"Close VALORANT"),
             ("recovery is pending",World{recovery:true,..good.clone()},nothing,0,1,"recovery is pending"),
             // Ends at once, because it is no setup and does not know the switches.
-            ("the setup gives up",good.clone(),nothing,4,3,"stopped early"),
+            ("the setup gives up",good.clone(),nothing,5,3,"stopped early"),
         ];
         for (name,world,meanwhile,requests,looks,message) in cases{
             let run=simulate(&folder,world,meanwhile,"v2.0.0","2.0.0-beta.5",switches());
@@ -852,6 +855,8 @@ mod tests{
         // Used setups go by the rule of ours(), and everything is asked again after the program checked itself.
         assert!(script.contains("UsedSetup(Found.Name) and (Found.Attributes and $410 = 0)") && !script.contains("[UninstallDelete]"));
         assert_eq!(script.matches("Result := Problem();").count(),2);
+        let in_place=script.split("procedure CheckInPlace();").nth(1).unwrap();
+        assert!(in_place.find("Reason := Problem();").unwrap()<in_place.find("Ready := CopyFile(").unwrap());
         // The only mention of the user's data is that check. Nothing there is deleted.
         for word in ["localappdata","userappdata","ModeBackups","alpha3.json","preferences.json"]{
             let uses=script.lines().filter(|l|l.contains(word) && !l.trim_start().starts_with(';')).count();

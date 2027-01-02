@@ -39,28 +39,29 @@ pub(crate) fn digest(bytes:&[u8])->Result<[u8;32]>{
     }
     Ok(output)
 }
-struct Identity{panel:String,drivers:Vec<(String,String)>,exe:Vec<u16>,version:&'static str}
+struct Identity{panel:String,drivers:Vec<(String,String)>,exe:Vec<u16>,version:&'static str,build:[u8;32]}
 // The refresh rate is left out. It changes with the charger, and every launch checks it anyway.
 fn fingerprint(s:Settings,id:&Identity)->Result<[u8;32]>{
     guard(!id.drivers.is_empty() && !id.panel.is_empty() && id.drivers.iter().all(|(device,version)|!device.is_empty() && !version.is_empty()),
         "Cannot verify the active display driver")?;
     let ([w,h,_,bits],[sw,sh,..])=(crate::desktop(),s.mode());
     let data=(&id.panel,&id.drivers,&id.exe,id.version,[w,h,bits],[sw,sh],s.keep_brightness,s.brightness,s.disable_stretch,s.poll);
-    digest(&serde_json::to_vec(&data).map_err(|e|e.to_string())?)
+    digest(&serde_json::to_vec(&(data,id.build)).map_err(|e|e.to_string())?)
 }
 #[test] fn automatic_approval_is_bound_to_display_driver_profile_and_installation(){
     let p=Settings::default();
-    let id=|panel:&str,version:&str,exe|Identity{panel:panel.into(),drivers:vec![("adapter".into(),version.into())],exe:vec![exe],version:"2.0.0"};
+    let id=|panel:&str,version:&str,exe|Identity{panel:panel.into(),drivers:vec![("adapter".into(),version.into())],exe:vec![exe],version:"2.0.0",build:[0;32]};
     let usual=id("panel","32",65);
     let stamp=|s|fingerprint(s,&usual).unwrap();
     let key=stamp(p);
+    assert_ne!(fingerprint(p,&Identity{build:[1;32],..id("panel","32",65)}).unwrap(),key);
     for edited in [Settings{custom:Some([1250,800]),..p},Settings{preset:3,..p},Settings{brightness:40,..p},Settings{keep_brightness:true,..p},Settings{poll:true,..p}]{
         assert_ne!(stamp(edited),key);
     }
     for other in [Identity{version:"2.0.1",..id("panel","32",65)},id("panel","32",66),id("panel2","32",65),id("panel","33",65)]{
         assert_ne!(fingerprint(p,&other).unwrap(),key);
     }
-    for bad in [id("","32",65),id("panel","",65),Identity{panel:"panel".into(),drivers:vec![],exe:vec![65],version:"2.0.0"}]{
+    for bad in [id("","32",65),id("panel","",65),Identity{drivers:vec![],..id("panel","32",65)}]{
         assert!(fingerprint(p,&bad).is_err());
     }
     let on=|mode|std::thread::scope(|s|s.spawn(||{crate::select_desktop(mode).unwrap();fingerprint(p,&id("panel","32",65)).unwrap()}).join().unwrap());
@@ -94,7 +95,9 @@ fn identity(s:Settings)->Result<Identity>{
         .map_err(|_|"Cannot verify the active display driver")?;
     let mut drivers=rows.into_iter().map(|d|(d.device,d.version)).collect::<Vec<_>>();
     drivers.sort();drivers.dedup();
-    Ok(Identity{panel,drivers,exe:exe.as_os_str().encode_wide().collect(),version:crate::VERSION})
+    // Reinstalling a different build of the same version also requires approval.
+    let build=digest(&std::fs::read(&exe).map_err(|_|"Cannot verify this copy of StretchPilot")?)?;
+    Ok(Identity{panel,drivers,exe:exe.as_os_str().encode_wide().collect(),version:crate::VERSION,build})
 }
 
 #[derive(Debug,PartialEq)]

@@ -234,7 +234,7 @@ try {
 
   $play=New-Play
   $play[$toSetup[1]].Hold=$true
-  Assert-Refused 'recovery' 'a recovery that is pending after the download' $play ($toSums+$toSetup) { Set-Content $record '{}' }
+  Assert-Refused 'recovery' 'a recovery that is pending after the download' $play ($toSums+$toSetup+$toSums[0]) { Set-Content $record '{}' }
   Assert ((Get-Content $record -Raw).Trim() -eq '{}') 'the recovery record is untouched'
   Remove-Item $record
 
@@ -245,7 +245,7 @@ try {
   $running=@(Get-Setups)[0]
   $null=$running.Handle
   Assert (!$process.HasExited) 'the setup starts while the app is still open'
-  Assert (($server.Requests() -join "`n") -ceq (($toSums+$toSetup) -join "`n")) 'asked as expected: the update that works'
+  Assert (($server.Requests() -join "`n") -ceq (($toSums+$toSetup+$toSums[0]) -join "`n")) 'asked as expected: the update that works'
   $used=Get-Used
   Assert ($used.Count -eq 1 -and $used[0].Name -cmatch '^update-([0-9a-f]{16}|[0-9a-f]{32})\.exe$') "saved under a name that is cleaned up later: $($used.Name)"
   Assert ((Get-FileHash $used[0].FullName).Hash -eq (Get-FileHash $new).Hash) 'the setup that runs is the published one'

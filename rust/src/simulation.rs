@@ -1533,3 +1533,51 @@ fn ten_laptop_screens_are_served_at_two_rates() {
         }
     }
 }
+#[test]
+fn combined_battery_launch_and_recovery_sequences() {
+    on_laptop(BASE, target(), 80, || {
+        let mut seed = 0xb87f12a3u32;
+        let mut pick = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        assert_eq!(detect(&[(144,144),(60,60)], |m| {
+            m.meanwhile = Some(("monitor", |m| {
+                m.meanwhile = Some(("monitor", |m| m.leave = Some(("monitor", win::QUIT))));
+            }));
+        }), HANDED);
+        pc(|m| {
+            assert!(m.game && m.armed && m.saved.is_some());
+            assert_eq!(m.mode, [2560,1600,60,32]);
+        });
+        let mut handed = 0;
+        for round in 0..1200 {
+            let rates = (0..4).map(|_| {
+                let hz = [60, 144, 165][pick(3)];
+                (hz,hz)
+            }).collect::<Vec<_>>();
+            let error = detect(&rates, |m| {
+                m.unplugged = pick(3) == 0;
+                m.unplugged_late = pick(3) == 0;
+                m.mismatch = pick(2) == 0;
+                m.lock_in_game = pick(75) as u32;
+                if pick(3) == 0 {m.plug_after = Some(("monitor", 1 + pick(25) as u32));}
+                if pick(4) == 0 {m.fail = vec!["disconnect"];}
+                if pick(4) == 0 {m.leave = Some(("monitor",1));}
+                if pick(4) == 0 {m.stop_after = Some("monitor");}
+            });
+            pc(|m| {
+                assert_eq!(m.mode,m.base,"round {round}, {error}");
+                assert_eq!(m.desktop,m.base,"round {round}, {error}");
+                assert_eq!(m.brightness,75);
+                assert!(!m.disabled);
+                assert_eq!(m.armed,error==HANDED);
+                assert_eq!(m.saved.is_some(),m.armed);
+                if m.armed {handed+=1;}
+            });
+        }
+        assert!(handed>100);
+    });
+}

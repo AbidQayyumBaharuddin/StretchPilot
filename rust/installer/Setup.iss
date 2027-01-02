@@ -174,7 +174,7 @@ end;
 // swallows errors of BeforeInstall and AfterInstall, and [Run] comes before ssPostInstall.
 procedure CheckInPlace();
 var
-  Folder, Exe: String;
+  Folder, Exe, Reason: String;
   Made, Ready: Boolean;
   I: Integer;
 begin
@@ -187,6 +187,13 @@ begin
       SuppressibleMsgBox('The earlier version could not be saved. Nothing was changed.', mbError, MB_OK, IDOK);
       Abort;
     end;
+  end;
+  // Saving the earlier program can take time. Check again before replacing it.
+  Reason := Problem();
+  if Reason <> '' then begin
+    Kept := False;
+    SuppressibleMsgBox(Reason + ' Nothing was changed.', mbError, MB_OK, IDOK);
+    Abort;
   end;
   Ready := ForceDirectories(Folder);
   if Ready then

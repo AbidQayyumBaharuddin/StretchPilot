@@ -21,7 +21,7 @@ After you agree, StretchPilot
 2. asks GitHub for the newest release again. It has to be the version you agreed to, stable, and newer than yours,
 3. downloads `StretchPilot-Setup.exe` from this repository over HTTPS and compares its SHA-256 checksum with the one in the
    `SHA256.txt` of the same release,
-4. repeats the checks of step 1, as the download takes a while,
+4. checks that the agreed release is still the latest and repeats the checks of step 1,
 5. saves the setup in the Program Files folder, where only administrators can change it, checks the saved file once more, and
    keeps it locked until Windows has started it,
 6. closes. The setup waits for that, installs, and opens the new version.
@@ -36,7 +36,7 @@ The used setup is deleted when StretchPilot opens again.
 - It refuses to run while StretchPilot or VALORANT is open, or while a display recovery is pending.
 - It runs the self-check of the new program before it replaces the old one, and removes the files of 1.3.0 only after the
   installed program has passed it too.
-- It does not change your display, your settings or your sign-in choice.
+- It keeps your display, settings and sign-in choice. A different executable requires fresh approval for automatic detection, even at the same version.
 
 To go back, remove StretchPilot and install the earlier version from Releases.
 

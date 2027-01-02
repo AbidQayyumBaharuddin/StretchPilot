@@ -24,7 +24,7 @@ Neither file is signed, so Windows may warn you. Compare the output of `Get-File
 
 Use a ratio button or the resolution menu. The menu lists the common resolutions that Windows offers on your screen at your refresh rate, with the most stretched ratio first and the largest resolution first in each ratio. VALORANT stretches up to 1.45 : 1, so 4 : 3 and 5 : 4 show a warning and usually get black bars. Windows support does not guarantee a stretched image in the game.
 
-Turn off **Set brightness** if StretchPilot should leave your brightness alone. Otherwise it applies the chosen level for the game and returns to the original one afterwards.
+Turn off **Set brightness** if StretchPilot should leave your brightness alone. Otherwise it applies the chosen level for the game and returns to the original one afterwards. If the original brightness cannot be read, the game starts with brightness unchanged.
 
 **+ Mode** opens the editor for another size. **Check Hz** shows the refresh rates that Windows offers for it, and **Use mode** selects it. If Windows does not offer the size at all, **Add to AMD** can add it to the resolution list of the AMD driver, if that one drives the built-in screen. This is experimental, changes a driver setting for everyone on the PC and needs a restart. StretchPilot saves a backup first, and **Undo last addition** takes the newest addition back, also one made by 1.3.0.
 
@@ -33,13 +33,15 @@ Turn off **Set brightness** if StretchPilot should leave your brightness alone. 
 ## Starting automatically
 
 - **Start StretchPilot at sign-in** uses Task Scheduler in an installed copy, so Windows does not ask each time. A portable copy uses the Run entry of your account, and Windows asks for approval at each sign-in. Turn it off before you move or delete a portable copy.
-- **Start detection when the app opens** allows StretchPilot to change the display at every launch without another click. It belongs to one screen, display driver, profile and copy of StretchPilot. If one of them changes, detection waits until you have saved your settings again. That is also the case after an update from an earlier beta or from 1.3.0.
+- **Start detection when the app opens** allows StretchPilot to change the display at every launch without another click. It belongs to one screen, display driver, profile and copy of StretchPilot. If one of them changes, detection waits until you have saved your settings again. Approve detection again after every update.
 - **Event-only detection** does nothing while it waits. If a launch is ever missed, turn it off. StretchPilot then also looks for VALORANT every two seconds.
 - **Check GitHub for updates at launch** is off at first. A check sends a normal network request with the version of the app. Nothing is downloaded until you agree, and betas are never offered.
 
 ## When something goes wrong
 
-If a launch cannot be served, for example because the desktop is at another refresh rate on battery, StretchPilot leaves that game alone, says why in Activity and is ready again after the game has closed. To play at the lower refresh rate, stop and start detection.
+If a launch cannot be served, for example because the desktop resolution changed, StretchPilot leaves that game alone, says why in Activity and is ready again after the game has closed. On battery, detection can use 60 Hz without restarting if Windows saved that rate and offers the game mode at 60 Hz. The desktop returns to the rate captured at launch. A temporary rate that Windows has not saved can still cause a skip.
+
+Stop or Quit during a game restores the desktop immediately. The recovery record stays until the game closes and the display is checked again. On Quit the helper finishes this work.
 
 If a session is interrupted, the desktop is restored and checked. Detection then waits for the game to close and prepares for the next launch. It stops after three interrupted sessions in a row. If Windows drops the launch notification, StretchPilot subscribes again up to five times. A game that is already running keeps its stretch.
 
@@ -51,7 +53,7 @@ If another screen is connected during a session, StretchPilot asks you to discon
 
 ## Recovery
 
-Use **Ctrl + Alt + F10** to request a stop. A second process watches StretchPilot during a session and restores the display if the app ends unexpectedly. It cannot cover a system hang, a power loss or the end of both processes. If recovery remains pending, close VALORANT, open **Recovery** and select **Recover saved session**. If the screen is unusable, restart Windows first. This also recovers a session that 1.3.0 left on a 2560 × 1600, 165 Hz desktop. Earlier betas cannot read the recovery record of this one, so finish a recovery before you go back.
+Use **Ctrl + Alt + F10** to request a stop. A second process watches StretchPilot during a session and restores the display if the app ends unexpectedly. It cannot cover a system hang, a power loss or the end of both processes. If recovery remains pending, close VALORANT, open **Recovery** and select **Recover saved session**. If the screen is unusable, restart Windows first. Recovery also accepts supported 1.3.0 records for other laptop screens when the panel and mode checks pass. This broader support has been simulated. Earlier betas cannot read the recovery record of this one, so finish a recovery before you go back.
 
 A saved session can be unusable, for example when the file is damaged, the monitor was replaced or brightness controls do not answer. StretchPilot then checks that the built-in monitor is enabled and the desktop is at its normal mode. Only if both are verified, it asks whether the screen looks right and offers to put the record away. The file is renamed to recovery-kept-*.json, not deleted. Set your brightness yourself in that case. Do not delete recovery.json by hand.
 

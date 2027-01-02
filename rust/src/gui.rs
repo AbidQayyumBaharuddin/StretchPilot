@@ -144,6 +144,9 @@ fn installed()->bool{
 }
 fn pending()->bool{!matches!(journal().try_exists(),Ok(false))}
 fn busy()->bool{BUSY.load(Ordering::SeqCst)}
+fn close_after_work(quit:bool,running:bool,pending:bool,handed:bool)->bool{
+    quit && !running && (!pending || handed)
+}
 fn rates([w,h]:[u32;2],modes:&[Mode])->String{
     let mut hz=modes.iter().filter(|m|m[..2]==[w,h] && m[3]==desktop()[3]).map(|m|m[2]).collect::<Vec<_>>();
     hz.sort_unstable();hz.dedup();
@@ -221,6 +224,7 @@ fn leftover_question(brightness:Option<u8>)->String{
 }
 fn work(id:usize,p:Settings){
     if BUSY.swap(true,Ordering::SeqCst){return}
+    HANDED_OVER.store(false,Ordering::SeqCst);
     let approved=desktop();
     win::reset();
     status(match id{31=>"Checking display…",34=>"Restoring…",36=>"Checking display…",_=>"Starting…"});
@@ -756,7 +760,7 @@ impl App{
             Ok(false)=>(false,true,"Automatic start paused. The display, driver, profile or app changed. Apply Settings again.".into()),
             Err(e)=>(true,true,format!("Automatic start paused. {e}.")),
         }};
-        if again{return}
+        if again && later{return}
         self.later=later;
         log(&reason);status(&reason);
         if show{self.open();}
@@ -889,9 +893,11 @@ impl App{
             }
             84=>{if self.page!=2{return true}}
             83=>{
+                // A queued completion may arrive after another worker has started.
+                if busy(){return true}
                 self.fresh=false;
                 self.refresh_modes();
-                if self.quit && (!pending() || HANDED_OVER.load(Ordering::SeqCst)){return false}
+                if close_after_work(self.quit,busy(),pending(),HANDED_OVER.swap(false,Ordering::SeqCst)){return false}
                 self.quit=false;
                 if journal().exists(){self.page=3;self.open();}
             }
@@ -904,7 +910,7 @@ impl App{
                 self.refresh_modes();
             }
             90=>{
-                if !self.later || pending(){return true}
+                if !self.later || !self.p.detect || pending(){return true}
                 if busy(){SetTimer(self.host,1,2000,None);return true}
                 self.fresh=false;
                 self.refresh_modes();
@@ -1336,6 +1342,15 @@ mod tests{
         let only=|free:i32|move |id:i32|id==free;
         assert_eq!((refuge(33,0,only(35)),refuge(35,0,only(33))),(35,33));
         assert_eq!((refuge(33,3,only(0)),refuge(35,3,only(0)),refuge(24,4,|_|true)),(13,13,14));
+    }
+    #[test] fn quit_with_a_pending_record_requires_a_handoff(){
+        for running in [false,true]{
+            for handed in [false,true]{
+                assert!(!close_after_work(false,running,true,handed));
+                assert_eq!(close_after_work(true,running,true,handed),!running && handed);
+                assert_eq!(close_after_work(true,running,false,handed),!running);
+            }
+        }
     }
     #[test] fn only_sign_in_opens_quietly(){
         assert!(!shown(true,true,true));
