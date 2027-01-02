@@ -8,10 +8,12 @@ use windows_sys::Win32::{Foundation::{CloseHandle,GetLastError,ERROR_ALREADY_EXI
 
 // The same names as in 1.3.0, whose updater looks for exactly this file.
 const SETUP:&str="StretchPilot-Setup.exe";
-const LATEST:&str="/repos/AbidQayyumBaharuddin/StretchPilot/releases/latest";
+const SUMS:&str="SHA256.txt";
+const LATEST:&str="/AbidQayyumBaharuddin/StretchPilot/releases/latest";
+const RELEASE:&str="https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/tag/";
 const DOWNLOADS:&str="/AbidQayyumBaharuddin/StretchPilot/releases/download";
 const SESSION:&str=r"Local\ValorantStretchV2";
-const LIMIT:u64=32*1024*1024;
+const LIMIT:usize=32*1024*1024;
 const CHANGED:&str="The release does not match the one you chose. Check for updates again.";
 const UNVERIFIED:&str="The installer could not be verified. It was not started.";
 
@@ -25,6 +27,12 @@ pub fn install(version:&str)->Result<()>{
     // Kept until this process ends, so that no session starts before the setup.
     std::mem::forget(idle);
     Ok(())
+}
+// The newest stable release. GitHub's website names it in a redirect. Its API allows only 60
+// requests an hour for everyone behind the same internet address, which many people share.
+pub fn latest()->Result<String>{release(&moved(&Address{host:"github.com",port:443,path:LATEST,secure:true})?)}
+fn release(address:&str)->Result<String>{
+    address.strip_prefix(RELEASE).map(String::from).ok_or_else(||"GitHub gave an unexpected answer.".into())
 }
 // Whether this copy can be updated now. Ask this before asking the user.
 pub fn ready()->Result<()>{folder().map(|_|())}
@@ -89,29 +97,24 @@ fn newer(version:&str,current:&str)->Result<String>{
 }
 
 #[derive(Debug,PartialEq)]
-struct Asset{path:String,size:u64,hash:[u8;32]}
-// The setup in this release, if everything about it is as expected.
-fn asset(release:&[u8],wanted:&str)->Result<Asset>{
-    let release:serde_json::Value=serde_json::from_slice(release).map_err(|_|"GitHub gave an unexpected answer.")?;
-    guard(release["draft"]==false && release["prerelease"]==false && release["tag_name"]==wanted,CHANGED)?;
-    let files=release["assets"].as_array().ok_or(CHANGED)?;
-    let mut setups=files.iter().filter(|f|f["name"]==SETUP);
-    let (Some(file),None)=(setups.next(),setups.next()) else{return Err("This release has no installer.".into())};
-    let path=format!("{DOWNLOADS}/{wanted}/{SETUP}");
-    guard(file["browser_download_url"]==format!("https://github.com{path}") && file["state"]=="uploaded",UNVERIFIED)?;
-    let size=file["size"].as_u64().filter(|n|(1..=LIMIT).contains(n)).ok_or(UNVERIFIED)?;
-    let hash=file["digest"].as_str().and_then(digest).ok_or(UNVERIFIED)?;
-    Ok(Asset{path,size,hash})
+struct Asset{path:String,hash:[u8;32]}
+// The setup of this release, with the checksum that was published beside it.
+fn asset(sums:&[u8],wanted:&str)->Result<Asset>{
+    let sums=std::str::from_utf8(sums).map_err(|_|UNVERIFIED)?;
+    // One line for each file: the checksum, a space, a space or an asterisk, the name.
+    let mut setups=sums.lines().filter_map(|l|l.split_once(' ')).filter(|(_,name)|name.strip_prefix([' ','*'])==Some(SETUP));
+    let (Some((hash,_)),None)=(setups.next(),setups.next()) else{return Err("This release has no installer.".into())};
+    Ok(Asset{path:format!("{DOWNLOADS}/{wanted}/{SETUP}"),hash:digest(hash).ok_or(UNVERIFIED)?})
 }
-fn digest(text:&str)->Option<[u8;32]>{
-    let hex=text.strip_prefix("sha256:").filter(|h|h.len()==64 && h.bytes().all(|b|b.is_ascii_hexdigit()))?;
+fn digest(hex:&str)->Option<[u8;32]>{
+    if hex.len()!=64 || !hex.bytes().all(|b|b.is_ascii_hexdigit()){return None}
     let mut hash=[0;32];
     for (i,byte) in hash.iter_mut().enumerate(){*byte=u8::from_str_radix(&hex[2*i..2*i+2],16).ok()?;}
     Some(hash)
 }
 impl Asset{
     fn verify(&self,data:&[u8])->Result<()>{
-        guard(data.len() as u64==self.size && sha256(data)?==self.hash && data.starts_with(b"MZ"),UNVERIFIED)
+        guard(sha256(data)?==self.hash && data.starts_with(b"MZ"),UNVERIFIED)
     }
 }
 fn sha256(data:&[u8])->Result<[u8;32]>{
@@ -129,14 +132,16 @@ fn sha256(data:&[u8])->Result<[u8;32]>{
 // The steps that reach outside, so that tests can replace them.
 trait Steps{
     fn ready(&mut self)->Result<()>;
-    fn release(&mut self)->Result<Vec<u8>>;
+    fn latest(&mut self)->Result<String>;
+    fn sums(&mut self,version:&str)->Result<Vec<u8>>;
     fn package(&mut self,asset:&Asset)->Result<Vec<u8>>;
     fn start(&mut self,asset:&Asset,setup:&[u8])->Result<()>;
 }
 fn update(steps:&mut impl Steps,version:&str,current:&str)->Result<()>{
     let wanted=newer(version,current)?;
     steps.ready()?;
-    let asset=asset(&steps.release()?,&wanted)?;
+    guard(steps.latest()?==wanted,CHANGED)?;
+    let asset=asset(&steps.sums(&wanted)?,&wanted)?;
     let setup=steps.package(&asset)?;
     asset.verify(&setup)?;
     // The download takes a while, and VALORANT may have been opened.
@@ -146,12 +151,9 @@ fn update(steps:&mut impl Steps,version:&str,current:&str)->Result<()>{
 struct Live;
 impl Steps for Live{
     fn ready(&mut self)->Result<()>{ready()}
-    fn release(&mut self)->Result<Vec<u8>>{
-        fetch(&Address{host:"api.github.com",port:443,path:LATEST,secure:true},false,trusted,1024*1024,Duration::from_secs(30))
-    }
-    fn package(&mut self,asset:&Asset)->Result<Vec<u8>>{
-        fetch(&Address{host:"github.com",port:443,path:&asset.path,secure:true},true,trusted,asset.size as usize,Duration::from_secs(150))
-    }
+    fn latest(&mut self)->Result<String>{latest()}
+    fn sums(&mut self,version:&str)->Result<Vec<u8>>{download(&format!("{DOWNLOADS}/{version}/{SUMS}"),4096,30)}
+    fn package(&mut self,asset:&Asset)->Result<Vec<u8>>{download(&asset.path,LIMIT,150)}
     fn start(&mut self,asset:&Asset,setup:&[u8])->Result<()>{
         let folder=folder()?;
         clear(&folder);
@@ -201,7 +203,7 @@ fn save(path:&Path,asset:&Asset,setup:&[u8])->Result<File>{
 // GitHub hands downloads over to its own storage.
 fn trusted(url:&str)->bool{
     let Some(host)=url.strip_prefix("https://").and_then(|u|u.split(['/','?','#']).next()) else{return false};
-    ["github.com","api.github.com"].contains(&host) ||
+    host=="github.com" ||
         host.strip_suffix(".githubusercontent.com").is_some_and(|n|!n.is_empty() && n.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'-'))
 }
 struct Internet(*mut c_void);
@@ -209,27 +211,45 @@ impl Drop for Internet{fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}}}
 impl Internet{
     fn new(handle:*mut c_void)->Result<Self>{if handle.is_null(){Err(OFFLINE.into())}else{Ok(Self(handle))}}
 }
-const OFFLINE:&str="The download failed. Check your internet connection.";
+const OFFLINE:&str="GitHub cannot be reached. Check your internet connection.";
 struct Address<'a>{host:&'a str,port:u16,path:&'a str,secure:bool}
-fn fetch(from:&Address,redirect:bool,allowed:fn(&str)->bool,limit:usize,time:Duration)->Result<Vec<u8>>{
+// Closed in this order.
+struct Reply{request:Internet,_server:Internet,_session:Internet}
+fn ask(from:&Address,expected:u32,follow:bool)->Result<Reply>{unsafe{
+    let session=Internet::new(WinHttpOpen(wide(&format!("StretchPilot/{VERSION}")).as_ptr(),0,null(),null(),0))?;
+    WinHttpSetTimeouts(session.0,10000,10000,10000,15000);
+    // 1 follows redirects, but never from a secure address to an open one.
+    let policy=follow as u32;
+    guard(WinHttpSetOption(session.0,WINHTTP_OPTION_REDIRECT_POLICY,(&policy as *const u32).cast(),4)!=0,OFFLINE)?;
+    let server=Internet::new(WinHttpConnect(session.0,wide(from.host).as_ptr(),from.port,0))?;
+    let request=Internet::new(WinHttpOpenRequest(server.0,wide("GET").as_ptr(),wide(from.path).as_ptr(),null(),null(),null(),
+        if from.secure{WINHTTP_FLAG_SECURE}else{0}))?;
+    guard(WinHttpSendRequest(request.0,null(),0,null_mut(),0,0,0)!=0 && WinHttpReceiveResponse(request.0,null_mut())!=0,OFFLINE)?;
+    let (mut status,mut size)=(0u32,4u32);
+    guard(WinHttpQueryHeaders(request.0,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,null(),
+        (&mut status as *mut u32).cast(),&mut size,null_mut())!=0,OFFLINE)?;
+    guard(status==expected,&format!("GitHub refused the request ({status}). Try again later."))?;
+    Ok(Reply{request,_server:server,_session:session})
+}}
+// Where a page sends its visitors, without going there.
+fn moved(from:&Address)->Result<String>{
+    let reply=ask(from,302,false)?;
+    let mut to=vec![0u16;2048];
+    let mut size=(to.len()*2) as u32;
+    guard(unsafe{WinHttpQueryHeaders(reply.request.0,WINHTTP_QUERY_LOCATION,null(),to.as_mut_ptr().cast(),&mut size,null_mut())}!=0,
+        "GitHub gave an unexpected answer.")?;
+    Ok(String::from_utf16_lossy(&to[..size as usize/2]))
+}
+fn download(path:&str,limit:usize,seconds:u64)->Result<Vec<u8>>{
+    fetch(&Address{host:"github.com",port:443,path,secure:true},trusted,limit,Duration::from_secs(seconds))
+}
+fn fetch(from:&Address,allowed:fn(&str)->bool,limit:usize,time:Duration)->Result<Vec<u8>>{
     let end=Instant::now()+time;
+    let reply=ask(from,200,true)?;
     unsafe{
-        let session=Internet::new(WinHttpOpen(wide(&format!("StretchPilot/{VERSION}")).as_ptr(),0,null(),null(),0))?;
-        WinHttpSetTimeouts(session.0,10000,10000,10000,15000);
-        // 1 follows redirects, but never from a secure address to an open one.
-        let policy=redirect as u32;
-        guard(WinHttpSetOption(session.0,WINHTTP_OPTION_REDIRECT_POLICY,(&policy as *const u32).cast(),4)!=0,OFFLINE)?;
-        let server=Internet::new(WinHttpConnect(session.0,wide(from.host).as_ptr(),from.port,0))?;
-        let request=Internet::new(WinHttpOpenRequest(server.0,wide("GET").as_ptr(),wide(from.path).as_ptr(),null(),null(),null(),
-            if from.secure{WINHTTP_FLAG_SECURE}else{0}))?;
-        guard(WinHttpSendRequest(request.0,null(),0,null_mut(),0,0,0)!=0 && WinHttpReceiveResponse(request.0,null_mut())!=0,OFFLINE)?;
-        let (mut status,mut size)=(0u32,4u32);
-        guard(WinHttpQueryHeaders(request.0,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,null(),
-            (&mut status as *mut u32).cast(),&mut size,null_mut())!=0,OFFLINE)?;
-        guard(status==200,&format!("GitHub refused the download ({status}). Try again later."))?;
         let mut url=vec![0u16;8192];
         let mut size=(url.len()*2) as u32;
-        guard(WinHttpQueryOption(request.0,WINHTTP_OPTION_URL,url.as_mut_ptr().cast(),&mut size)!=0,UNVERIFIED)?;
+        guard(WinHttpQueryOption(reply.request.0,WINHTTP_OPTION_URL,url.as_mut_ptr().cast(),&mut size)!=0,UNVERIFIED)?;
         url.truncate(url.iter().position(|&c|c==0).unwrap_or(0));
         guard(allowed(&String::from_utf16_lossy(&url)),"The download came from an unexpected address.")?;
         let mut data=Vec::new();
@@ -237,7 +257,7 @@ fn fetch(from:&Address,redirect:bool,allowed:fn(&str)->bool,limit:usize,time:Dur
         loop{
             let mut count=0;
             guard(Instant::now()<end,"The download took too long. Try again later.")?;
-            guard(WinHttpReadData(request.0,part.as_mut_ptr().cast(),part.len() as u32,&mut count)!=0,OFFLINE)?;
+            guard(WinHttpReadData(reply.request.0,part.as_mut_ptr().cast(),part.len() as u32,&mut count)!=0,OFFLINE)?;
             if count==0{return Ok(data)}
             data.extend_from_slice(&part[..count as usize]);
             guard(data.len()<=limit,"The download is larger than expected.")?;
@@ -254,13 +274,12 @@ mod tests{
     const URL:&str="https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/download/v2.0.0/StretchPilot-Setup.exe";
     fn setup()->Vec<u8>{[b"MZ".as_slice(),&[7;5000]].concat()}
     fn hex(hash:[u8;32])->String{hash.iter().map(|b|format!("{b:02x}")).collect()}
-    fn release(setup:&[u8])->serde_json::Value{
-        serde_json::json!({"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[
-            {"name":"SHA256.txt","state":"uploaded","size":160,"digest":null,"browser_download_url":"https://example.com/other"},
-            {"name":"StretchPilot-Setup.exe","state":"uploaded","size":setup.len(),
-                "digest":format!("sha256:{}",hex(sha256(setup).unwrap())),"browser_download_url":URL}]})
+    // As the workflow writes it.
+    fn sums(setup:&[u8])->String{
+        format!("{}  StretchPilot-Beta.exe\r\n{}  StretchPilot-Setup.exe\r\n{}  StretchPilot-2.0.0-win64.zip\r\n",
+            "A1".repeat(32),hex(sha256(setup).unwrap()).to_uppercase(),"B2".repeat(32))
     }
-    fn known(setup:&[u8])->Asset{asset(release(setup).to_string().as_bytes(),"v2.0.0").unwrap()}
+    fn known(setup:&[u8])->Asset{asset(sums(setup).as_bytes(),"v2.0.0").unwrap()}
     struct Folder(PathBuf);
     impl Folder{
         fn new()->Self{
@@ -297,48 +316,36 @@ mod tests{
         assert_eq!(hex(sha256(b"abc").unwrap()),"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert_eq!(hex(sha256(&vec![b'a';1_000_000]).unwrap()),"cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     }
-    #[test] fn the_release_has_to_be_exactly_the_expected_one(){
+    #[test] fn the_checksum_file_has_to_name_the_setup_once(){
         let setup=setup();
-        let good=release(&setup);
-        let read=|r:&serde_json::Value|asset(r.to_string().as_bytes(),"v2.0.0");
-        let found=read(&good).unwrap();
-        assert_eq!((format!("https://github.com{}",found.path).as_str(),found.size),(URL,5002));
+        let found=known(&setup);
+        assert_eq!(format!("https://github.com{}",found.path),URL);
         found.verify(&setup).unwrap();
-        // GitHub may write the checksum in capitals.
-        let mut capitals=good.clone();
-        capitals["assets"][1]["digest"]=format!("sha256:{}",hex(found.hash).to_uppercase()).into();
-        assert_eq!(read(&capitals).unwrap(),found);
-
-        use serde_json::json;
+        // The ways in which sha256sum writes it.
         let hash=hex(found.hash);
-        let release_faults=[("draft",json!(true)),("draft",json!(null)),("prerelease",json!(true)),("prerelease",json!("false")),
-            ("tag_name",json!("v2.0.1")),("tag_name",json!("V2.0.0")),("tag_name",json!(null)),("assets",json!([])),("assets",json!(null)),("assets",json!({}))];
-        for (field,value) in release_faults{
-            let mut bad=good.clone();
-            bad[field]=value.clone();
-            assert!(read(&bad).is_err(),"{field} {value}");
-            bad.as_object_mut().unwrap().remove(field);
-            assert!(read(&bad).is_err(),"no {field}");
+        for other in [format!("{hash}  {SETUP}"),format!("{hash} *{SETUP}\n"),format!("{}  other\n{hash}  {SETUP}\n","0".repeat(64))]{
+            assert_eq!(asset(other.as_bytes(),"v2.0.0").unwrap(),found,"{other}");
         }
-        let asset_faults=[("name",json!("stretchpilot-setup.exe")),("name",json!("StretchPilot-Setup.exe.txt")),
-            ("state",json!("starter")),("size",json!(0)),("size",json!(-1)),("size",json!(LIMIT+1)),("size",json!("5002")),
-            ("digest",json!(null)),("digest",json!("")),("digest",json!(hash)),("digest",json!(format!("sha512:{hash}"))),
-            ("digest",json!(format!("sha256:{}",&hash[1..]))),("digest",json!(format!("sha256:{hash}0"))),("digest",json!(format!("sha256:+{}",&hash[1..]))),
-            ("digest",json!(format!("sha256:{}é",&hash[2..]))),
-            ("browser_download_url",json!(URL.replace("https","http"))),("browser_download_url",json!(URL.replace("github.com","github.com.example"))),
-            ("browser_download_url",json!(URL.replace("AbidQayyumBaharuddin","someone"))),("browser_download_url",json!(URL.replace("v2.0.0","v1.3.0"))),
-            ("browser_download_url",json!(format!("{URL}?x")))];
-        for (field,value) in asset_faults{
-            let mut bad=good.clone();
-            bad["assets"][1][field]=value.clone();
-            assert!(read(&bad).is_err(),"{field} {value}");
-            bad["assets"][1].as_object_mut().unwrap().remove(field);
-            assert!(read(&bad).is_err(),"no {field}");
+        for name in ["stretchpilot-setup.exe","StretchPilot-Setup.exe.txt","StretchPilot-Setup.exe ","x/StretchPilot-Setup.exe"," StretchPilot-Setup.exe",""]{
+            assert!(asset(format!("{hash}  {name}").as_bytes(),"v2.0.0").unwrap_err().contains("no installer"),"{name}");
         }
-        let mut twice=good.clone();
-        twice["assets"][0]=good["assets"][1].clone();
-        assert!(read(&twice).is_err());
-        for text in ["","[]","null","{}","<html>","{\"tag_name\":\"v2.0.0\""]{assert!(asset(text.as_bytes(),"v2.0.0").is_err(),"{text}");}
+        for text in ["".into(),"<html>".into(),SETUP.into(),format!("{hash} {SETUP}"),format!("{hash}{SETUP}"),[sums(&setup),format!("{hash}  {SETUP}")].concat()]{
+            assert!(asset(text.as_bytes(),"v2.0.0").unwrap_err().contains("no installer"),"{text}");
+        }
+        for bad in ["".into(),hash[1..].into(),format!("{hash}0"),format!("+{}",&hash[1..]),format!("{}é",&hash[2..]),format!("g{}",&hash[1..]),format!("sha256:{hash}")]{
+            assert_eq!(asset(format!("{bad}  {SETUP}").as_bytes(),"v2.0.0"),Err(UNVERIFIED.into()),"{bad}");
+        }
+        // Written as UTF-16 by mistake.
+        let wide:Vec<u8>=sums(&setup).encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(asset(&wide,"v2.0.0").is_err() && asset(&[&[0xff,0xfe],wide.as_slice()].concat(),"v2.0.0").is_err());
+    }
+    #[test] fn only_the_page_of_a_release_names_a_version(){
+        assert_eq!(release("https://github.com/AbidQayyumBaharuddin/StretchPilot/releases/tag/v1.3.0").unwrap(),"v1.3.0");
+        for bad in ["","v2.0.0","https://github.com/AbidQayyumBaharuddin/StretchPilot/releases","https://github.com/login",
+            "http://github.com/AbidQayyumBaharuddin/StretchPilot/releases/tag/v2.0.0","https://github.com/someone/StretchPilot/releases/tag/v2.0.0",
+            "https://github.com.example/AbidQayyumBaharuddin/StretchPilot/releases/tag/v2.0.0","/AbidQayyumBaharuddin/StretchPilot/releases/tag/v2.0.0"]{
+            assert!(release(bad).is_err(),"{bad}");
+        }
     }
     #[test] fn a_changed_installer_is_refused(){
         let good=setup();
@@ -352,13 +359,12 @@ mod tests{
         // The right checksum does not make a web page a program.
         let page=b"<html>";
         assert!(known(page).verify(page).is_err());
-        assert!(Asset{size:1,..known(&good)}.verify(&good).is_err());
     }
 
     // Counts the steps and can fail any of them.
-    struct Fake{steps:Vec<&'static str>,fail:usize,release:Vec<u8>,setup:Vec<u8>}
+    struct Fake{steps:Vec<&'static str>,fail:usize,latest:&'static str,setup:Vec<u8>}
     impl Fake{
-        fn new()->Self{let setup=setup();Self{steps:vec![],fail:usize::MAX,release:release(&setup).to_string().into(),setup}}
+        fn new()->Self{Self{steps:vec![],fail:usize::MAX,latest:"v2.0.0",setup:setup()}}
         fn step(&mut self,name:&'static str)->Result<()>{
             self.steps.push(name);
             guard(self.steps.len()-1!=self.fail,"stopped here")
@@ -366,17 +372,21 @@ mod tests{
     }
     impl Steps for Fake{
         fn ready(&mut self)->Result<()>{self.step("ready")}
-        fn release(&mut self)->Result<Vec<u8>>{self.step("release")?;Ok(self.release.clone())}
+        fn latest(&mut self)->Result<String>{self.step("latest")?;Ok(self.latest.into())}
+        fn sums(&mut self,version:&str)->Result<Vec<u8>>{
+            assert_eq!(version,"v2.0.0");
+            self.step("sums")?;Ok(sums(&setup()).into())
+        }
         fn package(&mut self,asset:&Asset)->Result<Vec<u8>>{
             assert!(asset.path.ends_with("/v2.0.0/StretchPilot-Setup.exe"));
             self.step("package")?;Ok(self.setup.clone())
         }
         fn start(&mut self,asset:&Asset,setup:&[u8])->Result<()>{asset.verify(setup).unwrap();self.step("start")}
     }
-    const PATH:[&str;5]=["ready","release","package","ready","start"];
+    const PATH:[&str;6]=["ready","latest","sums","package","ready","start"];
     #[test] fn every_failure_ends_the_update_before_the_setup_starts(){
         let mut all=Fake::new();
-        update(&mut all,"v2.0.0","2.0.0-beta.5").unwrap();
+        update(&mut all,"2.0.0","2.0.0-beta.5").unwrap();
         assert_eq!(all.steps,PATH);
         for fail in 0..PATH.len(){
             let mut fake=Fake{fail,..Fake::new()};
@@ -388,14 +398,16 @@ mod tests{
             let mut fake=Fake::new();
             assert!(update(&mut fake,version,"2.0.0-beta.5").is_err() && fake.steps.is_empty());
         }
-        // Another release than the one the user agreed to.
-        let mut moved=Fake::new();
-        assert_eq!(update(&mut moved,"v2.0.1","2.0.0-beta.5"),Err(CHANGED.into()));
-        assert_eq!(moved.steps,PATH[..2]);
+        // Another release than the one the user agreed to, or none.
+        for latest in ["v2.0.1","v1.3.0","2.0.0","v2.0.0-beta.6","v2.0.0 ",""]{
+            let mut moved=Fake{latest,..Fake::new()};
+            assert_eq!(update(&mut moved,"v2.0.0","2.0.0-beta.5"),Err(CHANGED.into()),"{latest}");
+            assert_eq!(moved.steps,PATH[..2]);
+        }
         let mut changed=Fake::new();
         changed.setup[100]^=1;
         assert_eq!(update(&mut changed,"v2.0.0","2.0.0-beta.5"),Err(UNVERIFIED.into()));
-        assert_eq!(changed.steps,PATH[..3]);
+        assert_eq!(changed.steps,PATH[..4]);
     }
     #[test] fn this_test_program_cannot_be_updated(){
         for error in [ready(),install("v99.0.0")]{assert!(error.unwrap_err().contains("portable"));}
@@ -422,8 +434,8 @@ mod tests{
     }
 
     #[test] fn only_addresses_of_github_are_trusted(){
-        for good in [URL,"https://api.github.com/repos","https://release-assets.githubusercontent.com/a?b=c","https://objects.githubusercontent.com"]{assert!(trusted(good),"{good}");}
-        for bad in ["","http://github.com/a","https://github.com.example/a","https://example.com/github.com","https://github.com@example.com/a",
+        for good in [URL,"https://release-assets.githubusercontent.com/a?b=c","https://objects.githubusercontent.com"]{assert!(trusted(good),"{good}");}
+        for bad in ["","http://github.com/a","https://api.github.com/repos","https://github.com.example/a","https://example.com/github.com","https://github.com@example.com/a",
             "https://github.com:444/a","https://githubusercontent.com/a","https://.githubusercontent.com/a","https://a.b.githubusercontent.com/a",
             "https://example.com?.githubusercontent.com","https://example.com#.githubusercontent.com","https://xgithubusercontent.com/a","ftp://github.com/a"]{
             assert!(!trusted(bad),"{bad}");
@@ -448,51 +460,66 @@ mod tests{
         }).collect()))
     }
     fn answer(status:&str,more:&str,body:&str)->String{format!("HTTP/1.1 {status}\r\nConnection: close\r\n{more}\r\n{body}")}
-    fn get(port:u16,redirect:bool,limit:usize)->Result<Vec<u8>>{
-        fetch(&Address{host:"127.0.0.1",port,path:"/start",secure:false},redirect,|url|url.starts_with("http://127.0.0.1"),limit,Duration::from_secs(20))
+    fn redirect(to:&str)->String{answer("302 Found",&format!("Location: {to}\r\nContent-Length: 0\r\n"),"")}
+    fn here<'a>(port:u16)->Address<'a>{Address{host:"127.0.0.1",port,path:"/start",secure:false}}
+    fn get(port:u16,limit:usize)->Result<Vec<u8>>{fetch(&here(port),|url|url.starts_with("http://127.0.0.1"),limit,Duration::from_secs(20))}
+    // What GitHub answers when too many people share one internet address.
+    const BUSY:[&str;2]=["403 rate limit exceeded","429 Too Many Requests"];
+    #[test] fn the_version_is_read_from_a_redirect_without_following_it(){
+        let to=format!("{RELEASE}v2.0.0");
+        let (port,server)=serve(vec![redirect(&to)]);
+        assert_eq!(moved(&here(port)).as_deref().and_then(|to|Ok(release(to).unwrap())),Ok("v2.0.0".into()));
+        assert_eq!(server.join().unwrap(),["/start"]);
+        for status in BUSY.iter().chain(&["404 Not Found","500 Error","200 OK","301 Moved Permanently"]){
+            let (port,_)=serve(vec![answer(status,&format!("Location: {to}\r\nContent-Length: 0\r\n"),"")]);
+            let error=moved(&here(port)).unwrap_err();
+            assert!(error.contains(&status[..3]) && error.contains("Try again later"),"{error}");
+        }
+        // No target, and one that is too long to be read whole.
+        for to in ["",&format!("Location: {RELEASE}v{}\r\n","1".repeat(3000))]{
+            let (port,_)=serve(vec![answer("302 Found",&format!("{to}Content-Length: 0\r\n"),"")]);
+            assert!(moved(&here(port)).unwrap_err().contains("unexpected answer"));
+        }
+        let port=TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(moved(&here(port)),Err(OFFLINE.into()));
     }
     #[test] fn downloads_end_with_the_whole_file_or_an_error(){
         let (port,server)=serve(vec![answer("200 OK","Content-Length: 5\r\n","hello")]);
-        assert_eq!(get(port,false,5).unwrap(),b"hello");
+        assert_eq!(get(port,5).unwrap(),b"hello");
         assert_eq!(server.join().unwrap(),["/start"]);
-        for status in ["404 Not Found","403 Forbidden","500 Error","206 Partial Content","204 No Content"]{
+        for status in BUSY.iter().chain(&["404 Not Found","500 Error","206 Partial Content","204 No Content"]){
             let (port,_)=serve(vec![answer(status,"","hello")]);
-            assert!(get(port,false,5).unwrap_err().contains(&status[..3]));
+            assert!(get(port,5).unwrap_err().contains(&status[..3]));
         }
         // Too large, announced or not.
         for length in ["Content-Length: 6\r\n",""]{
             let (port,_)=serve(vec![answer("200 OK",length,"hello!")]);
-            assert!(get(port,false,5).unwrap_err().contains("larger"));
+            assert!(get(port,5).unwrap_err().contains("larger"));
         }
         // A connection that breaks off is an error, or leaves a file that verify refuses.
         let (port,_)=serve(vec![answer("200 OK","Content-Length: 5002\r\n","MZ")]);
-        assert!(get(port,false,5002).is_err_and(|e|e==OFFLINE) || known(&setup()).verify(b"MZ").is_err());
+        assert!(get(port,5002).is_err_and(|e|e==OFFLINE) || known(&setup()).verify(b"MZ").is_err());
         // Nobody answers.
         let port=TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        assert_eq!(get(port,false,5),Err(OFFLINE.into()));
+        assert_eq!(get(port,5),Err(OFFLINE.into()));
     }
-    #[test] fn redirects_are_followed_only_for_the_installer_and_checked(){
-        let moved=|to:&str|answer("302 Found",&format!("Location: {to}\r\nContent-Length: 0\r\n"),"");
-        let (port,server)=serve(vec![moved("/next"),answer("200 OK","Content-Length: 2\r\n","ok")]);
-        assert_eq!(get(port,true,5).unwrap(),b"ok");
+    #[test] fn downloads_follow_redirects_and_check_where_they_end(){
+        let ok=||answer("200 OK","Content-Length: 2\r\n","ok");
+        let (port,server)=serve(vec![redirect("/next"),ok()]);
+        assert_eq!(get(port,5).unwrap(),b"ok");
         assert_eq!(server.join().unwrap(),["/start","/next"]);
-        let (port,server)=serve(vec![moved("/next")]);
-        assert!(get(port,false,5).unwrap_err().contains("302"));
-        server.join().unwrap();
         // The address at the end decides, not the one asked for.
-        let (port,_)=serve(vec![moved("/next"),answer("200 OK","Content-Length: 2\r\n","ok")]);
-        let result=fetch(&Address{host:"127.0.0.1",port,path:"/start",secure:false},true,|url|!url.ends_with("/next"),5,Duration::from_secs(20));
-        assert!(result.unwrap_err().contains("unexpected address"));
+        let (port,_)=serve(vec![redirect("/next"),ok()]);
+        assert!(fetch(&here(port),|url|!url.ends_with("/next"),5,Duration::from_secs(20)).unwrap_err().contains("unexpected address"));
         // No plain connection is ever accepted for an update.
-        let (port,_)=serve(vec![answer("200 OK","Content-Length: 2\r\n","ok")]);
-        assert!(fetch(&Address{host:"127.0.0.1",port,path:"/start",secure:false},true,trusted,5,Duration::from_secs(20)).is_err());
-        let (port,_)=serve(vec![answer("200 OK","Content-Length: 2\r\n","ok")]);
-        assert!(fetch(&Address{host:"127.0.0.1",port,path:"/start",secure:true},true,|_|true,5,Duration::from_secs(20)).is_err());
+        let (port,_)=serve(vec![ok()]);
+        assert!(fetch(&here(port),trusted,5,Duration::from_secs(20)).is_err());
+        let (port,_)=serve(vec![ok()]);
+        assert!(fetch(&Address{secure:true,..here(port)},|_|true,5,Duration::from_secs(20)).is_err());
     }
     #[test] fn a_download_cannot_go_on_forever(){
         let (port,_)=serve(vec![answer("200 OK","Content-Length: 5\r\n","hello")]);
-        let result=fetch(&Address{host:"127.0.0.1",port,path:"/start",secure:false},false,|_|true,5,Duration::ZERO);
-        assert!(result.unwrap_err().contains("too long"));
+        assert!(fetch(&here(port),|_|true,5,Duration::ZERO).unwrap_err().contains("too long"));
     }
 
     // Started as a stand-in for the setup by the tests below.
@@ -500,7 +527,7 @@ mod tests{
     fn stand_in()->(Vec<u8>,Asset){
         let program=fs::read(std::env::current_exe().unwrap()).unwrap();
         let hash=sha256(&program).unwrap();
-        (program.clone(),Asset{path:String::new(),size:program.len() as u64,hash})
+        (program,Asset{path:String::new(),hash})
     }
     // Always names one test. Without that, the copy would run all of them, and start
     // copies of its own.
@@ -591,24 +618,21 @@ mod tests{
         let mut texts=0;
         for line in code.lines().filter(|l|!l.trim_start().starts_with("//")){
             for text in line.split('"').skip(1).step_by(2).filter(|t|t.contains('/')){
-                let address=["/repos/","/AbidQayyumBaharuddin/","https://","{DOWNLOADS}/","StretchPilot/{VERSION}","/SILENT","/NORESTART","/UPDATE="];
+                let address=["/AbidQayyumBaharuddin/","https://","{DOWNLOADS}/","StretchPilot/{VERSION}","/SILENT","/NORESTART","/UPDATE="];
                 assert!(address.iter().any(|a|text.starts_with(a)),"{text}");
                 texts+=1;
             }
         }
-        assert!(texts>=8);
+        assert!(texts>=10);
     }
 
     // The real GitHub, reading only. Run on purpose, see UPDATES.md.
     #[test] #[ignore="uses the internet"] fn github_still_answers_as_expected(){
-        let get=|host,path:&str,redirect|fetch(&Address{host,port:443,path,secure:true},redirect,trusted,1024*1024,Duration::from_secs(30));
-        // A small text file takes the same way as the setup.
-        let sums=String::from_utf8(get("github.com",&format!("{DOWNLOADS}/v1.3.0/SHA256.txt"),true).unwrap()).unwrap();
-        assert!(get("github.com",&format!("{DOWNLOADS}/v1.3.0/SHA256.txt"),false).unwrap_err().contains("302"));
-        assert!(get("github.com",&format!("{DOWNLOADS}/v1.3.0/missing"),true).unwrap_err().contains("404"));
-        let latest=get("api.github.com",LATEST,false).unwrap();
-        let tag=serde_json::from_slice::<serde_json::Value>(&latest).unwrap()["tag_name"].as_str().unwrap().to_owned();
-        let setup=asset(&latest,&tag).unwrap();
-        if tag=="v1.3.0"{assert!(sums.to_lowercase().contains(&hex(setup.hash)));}
+        let tag=latest().unwrap();
+        assert!(newer(&tag,"1.2.9").unwrap()==tag);
+        let setup=asset(&Live.sums(&tag).unwrap(),&tag).unwrap();
+        if tag=="v1.3.0"{assert_eq!(hex(setup.hash),"f7d0faf288e9d311d1a1bf3dfe3aa10a78e8b97088526e8e61a2cc2227f4db7e");}
+        setup.verify(&Live.package(&setup).unwrap()).unwrap();
+        assert!(Live.sums("v0.0.0").unwrap_err().contains("404"));
     }
 }

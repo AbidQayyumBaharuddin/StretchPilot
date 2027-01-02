@@ -629,7 +629,7 @@ fn a_stretch_saved_by_another_tool_never_outlives_the_game() {
     pc(|m| assert!(m.mode == BASE && !m.disabled && m.brightness == 75));
     // A matching mode saved before this session has no proof of ownership.
     pc(|m| { *m = Machine::new(); m.desktop = [target()[0],target()[1],60,32]; });
-    assert!(execute(true).unwrap_err().starts_with("Windows has the game resolution saved as your desktop"));
+    assert!(execute(true).unwrap_err().starts_with("Windows saved the game resolution as your desktop"));
     pc(|m|assert!(!m.events.contains(&"keep")));
     // If Windows refuses to save the desktop, the record stays for another attempt.
     pc(|m| { *m = Machine::new(); m.launches = vec![60]; m.unplugged = true; m.fail = vec!["keep";3]; });
@@ -816,7 +816,7 @@ fn optional_brightness_skips_wmi(){
 const UNFIT: [(&str, fn(&mut Machine)); 12] = [
     ("Set Windows to 2560 x 1600 at 165 Hz first. It is now 2560 x 1600 at 60 Hz", |m| m.mode[2] = 60),
     ("Set Windows to 2560 x 1600 at 165 Hz first. It is now 1920 x 1080", |m| m.mode = [1920,1080,165,32]),
-    ("Windows has the game resolution saved", |m| m.desktop = target()),
+    ("Windows saved the game resolution", |m| m.desktop = target()),
     ("Use only the laptop screen", |m| m.route_error = Some("Use only the laptop screen")),
     ("Unexpected topology", |m| m.route_error = Some("Unexpected topology")),
     ("No internal panel", |m| m.panel_error = Some("No internal panel")),

@@ -28,8 +28,8 @@ Interface
 ## What has been tested
 
 - Automated tests, including simulated failures at every step of a session.
-- Beta 1 to 4 passed live tests on one laptop with a stand-in program in place of the game. These covered previews, repeated launches, stopping, quitting, a lower refresh rate during the game, and recovery after both the app and its recovery helper were ended while the screen was stretched. Beta 5 has not been through them yet.
-- The setup is tested on a GitHub machine: update from 1.3.0, every refusal, kept settings, sign-in tasks and removal.
+- Live tests on one laptop, with a stand-in program in place of the game. They covered previews, repeated launches, stopping, quitting, a lower refresh rate before and during the game, another program changing the resolution, and recovery after a crash, also when the recovery helper had ended too.
+- The setup, on that laptop: installation and the sign-in task. On a GitHub machine also the update from 1.3.0, every refusal, kept settings and removal.
 - Beta 3 was used with VALORANT for one evening. The charger problem found there is fixed here.
 - Only simulated: connecting another screen, and other laptop screens.
 - Not tested: adding a resolution to an AMD driver, restarting Windows or signing out while stretched, and an update from inside the app, as there is no stable 2.0 to update to.

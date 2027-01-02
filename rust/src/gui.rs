@@ -129,6 +129,7 @@ fn summary(log:&str)->String{
 }
 // The newest 80 events. Without details these are the milestones in plain words. Problems
 // and everything the user has to do or know are logged as full sentences already.
+const WAITING:&str="Detection starts once the desktop is at";
 fn activity(raw:&str,details:bool,warnings:bool)->String{
     let mut events:Vec<String>=raw.lines().rev().filter_map(|line|{
         let (stamp,event)=line.split_once("  ").unwrap_or(("",line));
@@ -137,7 +138,7 @@ fn activity(raw:&str,details:bool,warnings:bool)->String{
             .iter().any(|pattern|lower.contains(pattern));
         if warnings && !problem{return None}
         if details{return Some(line.into())}
-        let text=if problem || [RATE,OTHER_SCREEN,"VALORANT is already open","Windows is not allowing","Desktop restored. Waiting","Automatic start paused","Detection starts when","App CPU "].iter().any(|start|event.starts_with(start)){event}
+        let text=if problem || [RATE,OTHER_SCREEN,"VALORANT is already open","Windows is not allowing","Desktop restored. Waiting","Automatic start paused",WAITING,"App CPU "].iter().any(|start|event.starts_with(start)){event}
             else{[
                 ("Ready.","Ready. Press Play in Riot Client."),
                 ("VALORANT detected","VALORANT opened."),
@@ -149,7 +150,7 @@ fn activity(raw:&str,details:bool,warnings:bool)->String{
             ].into_iter().find(|(start,_)|event.starts_with(start))?.1};
         Some(format!("{}   {text}",stamp.get(11..19).unwrap_or("")))
     }).take(80).collect();
-    if events.is_empty(){return "No matching events.".into()}
+    if events.is_empty(){return if warnings{"No warnings."}else{"Nothing has happened yet."}.into()}
     events.reverse();events.join("\r\n")
 }
 // Set when a saved session is of no use but the display is already normal.
@@ -358,6 +359,8 @@ impl App{
             self.px(x),self.px(y),self.px(w),self.px(h),self.window,id as isize,self.instance,null());
         SendMessageW(c,WM_SETFONT,self.fonts[0] as usize,0);
         if id==901 || id==902{SendMessageW(c,EM_SETLIMITTEXT,20,0);}
+        // Only for its scroll bar, which would be white.
+        if id==900{SetWindowTheme(c,wide("DarkMode_Explorer").as_ptr(),null());}
         if id==21{
             let old=SetWindowLongPtrW(c,GWLP_WNDPROC,slider as *const () as isize);
             SLIDER_PROC.store(old,Ordering::Relaxed);
@@ -620,7 +623,7 @@ impl App{
                 work(33,self.p);
                 return self.render()
             }
-            Ok(startup::Approval::Rate(hz))=>(true,false,format!("Detection starts when the desktop is back at {hz} Hz.")),
+            Ok(startup::Approval::Rate(hz))=>(true,false,format!("{WAITING} {hz} Hz")),
             Ok(_)=>(false,true,"Automatic start paused. Check the profile and approve Settings again.".into()),
             Err(e)=>(true,true,format!("Automatic start paused. {e}.")),
         }};
@@ -720,7 +723,7 @@ impl App{
                 if let Some(version)=offer.filter(|_|!CHECKING.load(Ordering::SeqCst)){
                     // Everything is checked again after the download.
                     if let Err(e)=updater::ready(){warn(self.window,&e)}
-                    else if confirm(self.window,&format!("Install {version}? StretchPilot downloads it from GitHub and compares it with the checksum that GitHub publishes. Then it closes, installs the new version and opens again. The setup is not signed. Keep VALORANT closed meanwhile.")){
+                    else if confirm(self.window,&format!("Install {version}? StretchPilot downloads it from GitHub and compares it with the checksum of that release. Then it closes, installs the new version and opens again. The setup is not signed. Keep VALORANT closed meanwhile.")){
                         install(version);
                     }
                 }
@@ -1021,7 +1024,12 @@ mod tests{
             format!("20:00:00   Ready. Press Play in Riot Client.\r\n20:01:02   VALORANT opened.\r\n20:01:02   {reason}\r\n21:00:00   Ready. Press Play in Riot Client."));
         assert_eq!(activity(&log,false,true),format!("20:01:02   {reason}"));
         assert_eq!(activity(&log,true,true),format!("2027-01-02 20:01:02.400  {reason}"));
-        assert_eq!(activity("",false,false),"No matching events.");
+        assert_eq!(activity("",false,false),"Nothing has happened yet.");
+        assert_eq!(activity("2027-01-02 12:00:00.000  Ready. Launch VALORANT.",true,true),"No warnings.");
+        // What the app says when it starts, at sign-in above all.
+        for start in ["VALORANT is already open. Close it","Windows is not allowing display changes","Automatic start paused. Check",WAITING]{
+            assert_eq!(activity(&format!("2027-01-02 20:00:00.000  {start}"),false,false),format!("20:00:00   {start}"));
+        }
         // The list stays short, and the newest entries win.
         let many:String=(0..200).map(|n|format!("2027-01-02 20:00:00.000  Check passed {n}\n")).collect();
         let shown=activity(&many,true,false);

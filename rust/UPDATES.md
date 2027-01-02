@@ -19,8 +19,8 @@ After you agree, StretchPilot
 
 1. checks that it is an installed copy, VALORANT is closed, no session is running and no display recovery is pending,
 2. asks GitHub for the newest release again. It has to be the version you agreed to, stable, and newer than yours,
-3. downloads `StretchPilot-Setup.exe` from this repository over HTTPS and compares its size and SHA-256 checksum with the
-   ones GitHub lists,
+3. downloads `StretchPilot-Setup.exe` from this repository over HTTPS and compares its SHA-256 checksum with the one in the
+   `SHA256.txt` of the same release,
 4. repeats the checks of step 1, as the download takes a while,
 5. saves the setup in the Program Files folder, where only administrators can change it, checks the saved file once more, and
    keeps it locked until Windows has started it,
@@ -56,7 +56,10 @@ against someone who controls this GitHub account. Only a code signature could do
 The setup is built and tested by `.github/workflows/rust-alpha.yml` on a disposable GitHub runner: update from the published
 1.3.0, every refusal, kept data, sign-in tasks and removal. `installer/test.ps1` refuses to run anywhere else.
 
-Only releases that are neither draft nor pre-release reach the updater. A stable release needs an asset with the exact
-name `StretchPilot-Setup.exe`. To check that GitHub still answers the way the updater expects, which only reads:
+Only releases that are neither draft nor pre-release reach the updater. A stable release needs `StretchPilot-Setup.exe` and
+a `SHA256.txt` that lists it in the format of `sha256sum`, both with exactly these names. The app asks the GitHub website for
+the newest release, because the GitHub API allows only 60 requests an hour for everyone who shares an internet address.
+
+To check that GitHub still answers the way the updater expects, which only reads:
 
     cargo test --locked updater::tests::github_still_answers_as_expected -- --ignored --exact

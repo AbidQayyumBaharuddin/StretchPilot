@@ -1,6 +1,5 @@
 use super::*;
-use windows_sys::Win32::Networking::WinHttp::*;
-use std::{os::windows::ffi::OsStrExt,path::Path,ptr::{null,null_mut}};
+use std::{os::windows::ffi::OsStrExt,path::Path};
 
 pub fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
 // Saved by position, so only add at the end. The menu sorts them itself.
@@ -182,14 +181,6 @@ pub(crate) fn startup_entry(enable:bool,exe:impl FnOnce()->io::Result<PathBuf>)-
 }
 // Registry string sizes are in bytes and include the terminator.
 pub(crate) fn byte_count(text:&[u16])->u32{std::mem::size_of_val(text) as u32}
-
-struct Handle(*mut core::ffi::c_void);
-impl Drop for Handle{fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}}}
-impl Handle{
-    fn new(p:*mut core::ffi::c_void)->Result<Self>{
-        if p.is_null(){Err(io::Error::last_os_error().to_string())}else{Ok(Self(p))}
-    }
-}
 // Ordered as alpha, beta, then the stable release of the same number.
 fn version(tag:&str)->Option<([u32;3],u8,[u32;2])>{
     fn numbers<const N:usize>(text:&str,least:usize)->Option<[u32;N]>{
@@ -225,26 +216,7 @@ fn stable(tag:&str,current:&str)->Result<(String,Option<String>)>{
 }
 pub fn check_release()->Result<(String,Option<String>)>{
     guard(!win::game()?.0,"Close VALORANT before checking for updates")?;
-    unsafe{
-        let session=Handle::new(WinHttpOpen(wide(&format!("StretchPilot/{VERSION}")).as_ptr(),0,null(),null(),0))?;
-        WinHttpSetTimeouts(session.0,5000,5000,5000,7000);
-        let server=Handle::new(WinHttpConnect(session.0,wide("api.github.com").as_ptr(),443,0))?;
-        let request=Handle::new(WinHttpOpenRequest(server.0,wide("GET").as_ptr(),wide("/repos/AbidQayyumBaharuddin/StretchPilot/releases/latest").as_ptr(),null(),null(),null(),WINHTTP_FLAG_SECURE))?;
-        guard(WinHttpSendRequest(request.0,null(),0,null_mut(),0,0,0)!=0 && WinHttpReceiveResponse(request.0,null_mut())!=0,"GitHub request failed")?;
-        let mut bytes=Vec::new();
-        loop{
-            let mut buf=[0u8;8192];
-            let mut count=0;
-            guard(WinHttpReadData(request.0,buf.as_mut_ptr().cast(),8192,&mut count)!=0,"Download failed")?;
-            if count==0{break}
-            bytes.extend_from_slice(&buf[..count as usize]);
-            guard(bytes.len()<1024*1024,"Unexpected release metadata")?;
-        }
-        let data:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
-        let tag=data["tag_name"].as_str().ok_or("GitHub release unavailable")?;
-        guard(data["draft"]==false && data["prerelease"]==false,"Stable release expected")?;
-        stable(tag,VERSION)
-    }
+    stable(&updater::latest()?,VERSION)
 }
 #[test]
 fn order(){

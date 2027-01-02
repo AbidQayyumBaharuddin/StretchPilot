@@ -174,7 +174,7 @@ fn recover(record:&Snapshot,expected:Option<win::Path>)->Result<()>{
 fn already_normal(record:Option<&Snapshot>)->Result<()>{
     if let Some(r)=record{crate::select_desktop(r.mode)?}
     Display::healthy()?;
-    guard(normal(win::saved()?),"Windows has another resolution saved as your desktop. Choose your desktop resolution in Windows display settings again")?;
+    guard(normal(win::saved()?),"Windows has another desktop resolution saved. Choose yours again in display settings")?;
     guard(record.is_none_or(|r|win::problem(&r.monitor_id)!=Ok(22)),"The saved monitor is still disabled. Restart Windows and try again")
 }
 // Some means the record is of no use, but the display needs nothing from it.
