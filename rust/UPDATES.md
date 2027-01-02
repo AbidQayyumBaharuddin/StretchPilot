@@ -17,7 +17,7 @@ the version number. Nothing is downloaded until you agree.
 
 After you agree, StretchPilot
 
-1. checks that it is an installed copy, VALORANT is closed, no session is running and no display recovery is pending,
+1. checks that it is an installed copy, VALORANT is closed, detection is stopped and no display recovery is pending,
 2. asks GitHub for the newest release again. It has to be the version you agreed to, stable, and newer than yours,
 3. downloads `StretchPilot-Setup.exe` from this repository over HTTPS and compares its SHA-256 checksum with the one in the
    `SHA256.txt` of the same release,
@@ -33,12 +33,15 @@ The used setup is deleted when StretchPilot opens again.
 ## What the setup does
 
 - It uses the same name and folder as 1.3.0 and replaces it. Version 1.3.0 can also update itself to a stable 2.0.
-- It refuses to run while StretchPilot or VALORANT is open, or while a display recovery is pending.
+- It refuses to run while StretchPilot or VALORANT is open, or while the installed copy still has a display recovery to finish.
 - It runs the self-check of the new program before it replaces the old one, and removes the files of 1.3.0 only after the
-  installed program has passed it too.
-- It keeps your display, settings and sign-in choice. A different executable requires fresh approval for automatic detection, even at the same version.
+  installed program has passed it too. If that check fails, it puts the earlier program back.
+- It keeps your display, settings and sign-in choice. The sign-in choice of 1.3.0 is kept too, and the app asks before your
+  first save would remove that task. Automatic detection needs your approval again after every update, and whenever the program file is another one.
 
-To go back, remove StretchPilot and install the earlier version from Releases.
+To go back to 1.3.0, finish any display recovery first, then remove StretchPilot and install 1.3.0 from Releases. Turn on sign-in there
+again, because removing StretchPilot also removes its sign-in task. Betas before Beta 5 are only portable copies. They cannot read a
+recovery record of this version, and Beta 2 may not read its settings and then starts with its defaults.
 
 ## Removing it
 
