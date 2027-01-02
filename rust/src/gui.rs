@@ -22,6 +22,8 @@ static UPDATE:Mutex<String>=Mutex::new(String::new());
 static AVAILABLE:Mutex<Option<String>>=Mutex::new(None);
 static HANDED_OVER:AtomicBool=AtomicBool::new(false);
 static INSTALLING:AtomicBool=AtomicBool::new(false);
+// An action has run and the dashboard has not seen its result yet, so nobody knows whether a record is left.
+static UNSEEN:AtomicBool=AtomicBool::new(false);
 
 // A size from the menu, as one code above all others.
 const SIZES:usize=640<<16;
@@ -147,6 +149,12 @@ fn busy()->bool{BUSY.load(Ordering::SeqCst)}
 fn consume_handoff(flag:&AtomicBool)->bool{
     flag.swap(false,Ordering::SeqCst)
 }
+// What the retry timer does for approved detection that waits. None: nothing. False: look again later.
+fn retry_approved(later:bool,detect:bool,held:bool)->Option<bool>{
+    later.then_some(detect && !held)
+}
+// The status while approved detection waits. Another one belongs to something else and stays.
+fn says_waiting(s:&str)->bool{["VALORANT is already open. Detection",WAITING,PAUSED].iter().any(|start|s.starts_with(start))}
 fn close_after_work(quit:bool,running:bool,pending:bool,handed:bool)->bool{
     quit && !running && (!pending || handed)
 }
@@ -184,6 +192,7 @@ fn summary(log:&str)->String{
 }
 // The newest 80 events. Without details these are the milestones in plain words. Problems
 // and everything the user has to do or know are logged as full sentences already.
+const PAUSED:&str="Automatic start paused. ";
 const WAITING:&str="Detection waits. Windows does not offer";
 fn waiting([w,h,hz,_]:Mode)->String{format!("{WAITING} {w} x {h} at {hz} Hz.")}
 fn activity(raw:&str,details:bool,warnings:bool)->String{
@@ -228,6 +237,7 @@ fn leftover_question(brightness:Option<u8>)->String{
 fn work(id:usize,p:Settings){
     if BUSY.swap(true,Ordering::SeqCst){return}
     HANDED_OVER.store(false,Ordering::SeqCst);
+    UNSEEN.store(true,Ordering::SeqCst);
     let approved=desktop();
     win::reset();
     status(match id{31=>"Checking display…",34=>"Restoring…",36=>"Checking display…",_=>"Starting…"});
@@ -376,6 +386,8 @@ struct App{
     later:bool,
     // Why this desktop cannot be used.
     unusable:Option<&'static str>,
+    // A record was there when somebody last looked. The window can be closed meanwhile.
+    pended:bool,
 }
 impl App{
     fn px(&self,v:i32)->i32{(v as f64*self.scale).round() as i32}
@@ -532,6 +544,7 @@ impl App{
         if self.window==0{return}
         let running=busy();
         let pending=pending();
+        self.pended|=pending;
         // Another process can finish the recovery, so look again while it is pending and visible.
         if pending && !running && IsIconic(self.window)==0{SetTimer(self.host,2,1000,None);}else{KillTimer(self.host,2);}
         let focus=GetFocus();
@@ -761,16 +774,22 @@ impl App{
             }
             Ok(true)=>(true,false,waiting(self.p.mode())),
             Ok(false)=>(false,true,"Automatic start paused. The display, driver, profile or app changed. Apply Settings again.".into()),
-            Err(e)=>(true,true,format!("Automatic start paused. {e}.")),
+            Err(e)=>{
+                // Another screen is announced when it goes. Unlocking the PC or a busy Windows service is not.
+                if !win::other_screen(){SetTimer(self.host,1,30000,None);}
+                (true,true,format!("{PAUSED}{e}."))
+            }
         }};
-        if again && later{return}
+        let show=show && !(again && later);
+        // Still waiting, but perhaps for another reason than the one on screen.
+        if again && later && {let now=STATUS.lock().unwrap();!says_waiting(&now) || *now==reason}{return}
         self.later=later;
         log(&reason);status(&reason);
         if show{self.open();}
     }
     unsafe fn action(&mut self,id:usize)->bool{
         // Quit stays possible. Until the setup runs nothing is changed, and then it waits for this process.
-        if installing() && !matches!(id,10..=15|70..=74|80..=89){return true}
+        if installing() && !matches!(id,10..=15|70..=74|80..=91){return true}
         if busy() && matches!(id,20..=34|37..=50|64|210..=300|SIZES..){return true}
         if matches!(id,20..=33|37..=50|64|210..=300|SIZES..) && pending(){
             self.page=3;self.open();self.render();return true
@@ -878,6 +897,8 @@ impl App{
             }
             74=>{
                 if busy(){self.quit=true;win::leave(win::QUIT);progress("Restoring before exit…");}
+                // It has just ended. What it left behind decides, as if Quit had come a moment earlier.
+                else if UNSEEN.load(Ordering::SeqCst){self.quit=true;post(83);}
                 else{return false}
             }
             80=>{
@@ -898,6 +919,8 @@ impl App{
             83=>{
                 // A queued completion may arrive after another worker has started.
                 if busy(){return true}
+                UNSEEN.store(false,Ordering::SeqCst);
+                self.pended=pending();
                 self.fresh=false;
                 self.refresh_modes();
                 if close_after_work(self.quit,busy(),pending(),consume_handoff(&HANDED_OVER)){return false}
@@ -913,24 +936,32 @@ impl App{
                 self.refresh_modes();
             }
             90=>{
-                if !self.later || !self.p.detect || pending(){return true}
-                if busy(){SetTimer(self.host,1,2000,None);return true}
+                // After Quit, one of the first two is true until the app closes or stays for a recovery.
+                let held=busy() || UNSEEN.load(Ordering::SeqCst) || installing() || pending();
+                match retry_approved(self.later,self.p.detect,held){
+                    None=>return true,
+                    Some(false)=>{SetTimer(self.host,1,5000,None);return true}
+                    Some(true)=>(),
+                }
                 self.fresh=false;
                 self.refresh_modes();
                 self.start_approved(true);
             }
             88=>if installing(){return false},
             91=>{
-                let Some(shown)=skin::SCENE.get() else{return true};
-                if busy() || shown.pending==pending(){
-                    // Keeps looking while it is pending.
-                    if shown.pending && !busy() && IsIconic(self.window)==0{SetTimer(self.host,2,1000,None);}
-                    return true
-                }
-                if shown.pending{
+                if busy() || UNSEEN.load(Ordering::SeqCst){return true}
+                let now=pending();
+                if self.pended && !now{
                     TROUBLE.lock().unwrap().clear();
                     self.fresh=false;
                     status("Standby. Recovery is no longer pending");
+                }
+                self.pended=now;
+                let Some(shown)=skin::SCENE.get() else{return true};
+                if shown.pending==now{
+                    // Keeps looking while it is pending.
+                    if now && IsIconic(self.window)==0{SetTimer(self.host,2,1000,None);}
+                    return true
                 }
             }
             86=>{
@@ -1066,7 +1097,7 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     ChangeWindowMessageFilterEx(host,SHELL.load(Ordering::Relaxed),MSGFLT_ALLOW,std::ptr::null_mut());
     let scale=(GetDpiForSystem() as f64/96.0).min(GetSystemMetrics(SM_CYSCREEN) as f64/740.0).min(GetSystemMetrics(SM_CXSCREEN) as f64/1040.0);
     extras::load(smoke);
-    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved,modes:vec![],fresh:false,warnings:false,later:false,unusable:None};
+    let mut app=App{host,window:0,instance,icon,scale,fonts:[0;6],p,page:0,controls:vec![],tray:false,quit:false,smoke,saved,modes:vec![],fresh:false,warnings:false,later:false,unusable:None,pended:pending};
     app.refresh_modes();
     if !smoke && warning.is_none() && saved==startup::Loaded::Missing && !app.offered(){
         if let Some(size)=["1.45 : 1","3 : 2","16 : 10","16 : 9","4 : 3","5 : 4"].into_iter().find_map(|r|preferences::stretch(r,&app.modes)){
@@ -1318,7 +1349,7 @@ mod tests{
     #[test] fn the_standby_text_follows_the_display(){
         let all=preferences::PRESETS.map(|p|p.0).to_vec();
         let mut app=App{host:0,window:0,instance:0,icon:0,scale:1.0,fonts:[0;6],p:Settings::default(),page:0,controls:vec![],tray:false,quit:false,smoke:true,
-            saved:startup::Loaded::Missing,modes:all.clone(),fresh:false,warnings:false,later:false,unusable:None};
+            saved:startup::Loaded::Missing,modes:all.clone(),fresh:false,warnings:false,later:false,unusable:None,pended:false};
         let said=||STATUS.lock().unwrap().clone();
         *STATUS.lock().unwrap()=app.resting().into();
         assert_eq!(said(),STANDBY);
@@ -1334,6 +1365,84 @@ mod tests{
         app.p.disable_stretch=true;
         assert!(app.resting().starts_with("Laptop stretch is off"));
     }
+    // Real messages to a window that only receives them. Nothing here can start the engine: it counts
+    // as running, or the saved approval does not match.
+    unsafe fn waiting_app(name:&str)->App{
+        let name=wide(name);
+        let class=WNDCLASSW{lpfnWndProc:Some(DefWindowProcW),lpszClassName:name.as_ptr(),..zeroed()};
+        assert_ne!(RegisterClassW(&class),0);
+        let host=CreateWindowExW(0,name.as_ptr(),null(),0,0,0,0,0,HWND_MESSAGE,0,0,null());
+        assert_ne!(host,0);
+        App{host,window:0,instance:0,icon:0,scale:1.0,fonts:[0;6],p:Settings{detect:true,..Settings::default()},page:0,controls:vec![],tray:false,quit:false,smoke:true,
+            saved:startup::Loaded::Missing,modes:vec![],fresh:false,warnings:false,later:true,unusable:None,pended:false}
+    }
+    #[test] fn approved_detection_keeps_waiting_through_an_update_or_another_action(){unsafe{
+        let mut app=waiting_app("StretchPilotRetryTest");
+        for flag in [&INSTALLING,&BUSY,&UNSEEN]{
+            flag.store(true,Ordering::SeqCst);
+            let open=app.action(90);
+            flag.store(false,Ordering::SeqCst);
+            assert!(open && app.later);
+            // True only if the timer was running.
+            assert_ne!(KillTimer(app.host,1),0);
+        }
+        app.later=false;
+        assert!(app.action(90));
+        assert_eq!(KillTimer(app.host,1),0);
+        DestroyWindow(app.host);
+    }}
+    #[test] fn a_failed_check_after_the_game_is_shown_and_repeated(){unsafe{
+        let mut app=waiting_app("StretchPilotFailedTest");
+        let said=||STATUS.lock().unwrap().clone();
+        // This check fails before it asks Windows for anything.
+        app.p.disable_stretch=true;
+        app.p.approval=Some([0;32]);
+        for (before,replaced) in [("VALORANT is already open. Detection starts after it closes.",true),("Profile changed. Check before starting.",false)]{
+            *STATUS.lock().unwrap()=before.into();
+            app.start_approved(true);
+            assert!(app.later && app.window==0);
+            assert_eq!(said().starts_with("Automatic start paused. Turn on laptop stretch"),replaced,"{}",said());
+            assert_eq!(KillTimer(app.host,1)!=0,!win::other_screen());
+        }
+        DestroyWindow(app.host);
+    }}
+    #[test] fn only_detection_that_is_wanted_and_free_starts_by_itself(){
+        for bits in 0..8{
+            let [later,detect,held]=[1,2,4].map(|b|bits&b!=0);
+            assert_eq!(retry_approved(later,detect,held),if later{Some(detect && !held)}else{None});
+        }
+    }
+    #[test] fn only_a_waiting_status_is_replaced_by_the_next_one(){
+        for text in ["VALORANT is already open. Detection starts after it closes.",&waiting([2320,1600,60,32]),"Automatic start paused. Cannot verify the active display driver."]{assert!(says_waiting(text),"{text}");}
+        for text in [STANDBY,DISCONNECT,CLOSE_GAME,"Profile changed. Check before starting."]{assert!(!says_waiting(text),"{text}");}
+    }
+    #[test] fn quit_waits_for_a_result_that_nobody_has_seen(){unsafe{
+        let mut app=waiting_app("StretchPilotQuitTest");
+        UNSEEN.store(true,Ordering::SeqCst);
+        assert!(app.action(74) && app.quit);
+        // Tests have no record, so now it can close.
+        assert!(!app.action(83) && !UNSEEN.load(Ordering::SeqCst));
+        app.quit=false;
+        assert!(!app.action(74));
+        DestroyWindow(app.host);
+    }}
+    #[test] fn a_recovery_that_ends_behind_a_closed_window_is_noticed(){unsafe{
+        let mut app=waiting_app("StretchPilotPendingTest");
+        let said=||STATUS.lock().unwrap().clone();
+        *STATUS.lock().unwrap()="Recovery pending. Close VALORANT first".into();
+        app.pended=true;
+        // The result of an action of our own comes first.
+        UNSEEN.store(true,Ordering::SeqCst);
+        app.action(91);
+        UNSEEN.store(false,Ordering::SeqCst);
+        assert!(said().starts_with("Recovery pending"));
+        app.action(91);
+        assert!(said().ends_with("no longer pending") && !app.pended);
+        *STATUS.lock().unwrap()=STANDBY.into();
+        app.action(91);
+        assert_eq!(said(),STANDBY);
+        DestroyWindow(app.host);
+    }}
     #[test] fn a_long_reason_points_to_the_rest(){
         for fine in ["No internal panel","Set Windows to 2560 x 1600 at 165 Hz first. It is now 2560 x 1600 at 60 Hz"]{assert_eq!(short(fine),fine);}
         assert_eq!(short("RECOVERY PENDING: Desktop mode changed after restoration. Check display settings before restarting. Restart Windows, then open Recovery."),
