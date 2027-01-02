@@ -147,6 +147,25 @@ fn rates([w,h]:[u32;2],modes:&[Mode])->String{
     if hz.is_empty(){return format!("No Windows modes for {w} × {h}.")}
     format!("{w} × {h} at {} Hz",hz.iter().map(u32::to_string).collect::<Vec<_>>().join(", "))
 }
+fn recent(folder:&std::path::Path)->String{
+    use std::io::{Seek,SeekFrom,Read};
+    let tail=|name:&str,most:u64|{
+        let mut data=Vec::new();
+        if let Ok(mut f)=fs::File::open(folder.join(name)){
+            let len=f.metadata().map(|m|m.len()).unwrap_or(0);
+            let _=f.seek(SeekFrom::Start(len.saturating_sub(most)));
+            let _=f.take(most).read_to_end(&mut data);
+        }
+        data
+    };
+    // Two hours of play are about 50 KB, mostly measurements.
+    const TAIL:u64=200_000;
+    let new=tail("alpha3.log",TAIL);
+    // Just after the log has moved, the events of the last days are in the older one.
+    let mut data=tail("alpha3.old.log",TAIL-new.len() as u64);
+    data.extend(new);
+    String::from_utf8_lossy(&data).into_owned()
+}
 fn summary(log:&str)->String{
     let mut lines=vec![format!("StretchPilot {VERSION}"),"Recent event counts".into()];
     for prefix in ["VALORANT detected","Target verified",SKIPPED,"Restored ","RECOVERY PENDING","Stopped:","Interrupted:"]{
@@ -487,19 +506,7 @@ impl App{
         self.add(70,"Hide in tray",18,551,148,38);
         self.add(74,"Quit",18,593,148,35);
     }
-    fn recent(&self)->String{
-        let mut text=String::new();
-        if let Ok(mut f)=fs::File::open(root().join("alpha3.log")){
-            use std::io::{Seek,SeekFrom,Read};
-            let len=f.metadata().map(|m|m.len()).unwrap_or(0);
-            // Two hours of play are about 50 KB, mostly measurements.
-            const TAIL:u64=200_000;
-            let _=f.seek(SeekFrom::Start(len.saturating_sub(TAIL)));
-            let mut data=Vec::new();let _=f.take(TAIL).read_to_end(&mut data);
-            text=String::from_utf8_lossy(&data).into_owned();
-        }
-        text
-    }
+    fn recent(&self)->String{recent(&root())}
     unsafe fn refresh_log(&self){
         let edit=GetDlgItem(self.window,900);
         if edit==0{return}
@@ -1104,7 +1111,11 @@ unsafe fn launch(smoke:bool,at_login:bool)->Result<()>{
     if let Some(message)=warning{log(message);}
     if let Some(detect)=detect{
         if shown(at_login,p.hidden,app.tray){app.open();}
-        if detect{app.start_approved(false);}
+        if detect{
+            // Checking the approval asks Windows for the display driver, which takes about a second.
+            if app.window!=0{RedrawWindow(app.window,null(),0,RDW_UPDATENOW|RDW_ALLCHILDREN);}
+            app.start_approved(false);
+        }
     }else{
         app.page=3;status("Recovery pending. Close VALORANT first");app.open();
     }
@@ -1240,6 +1251,21 @@ mod tests{
         assert!(shown.lines().count()==80 && shown.ends_with("Check passed 199"));
         // A cut first line or another language must not break it.
         assert_eq!(activity("é\n×  Ready.",false,false),"   Ready. Press Play in Riot Client.");
+    }
+    #[test] fn events_stay_visible_when_the_log_moves(){
+        let dir=std::env::temp_dir().join(format!("stretchpilot-test-{}-recent",std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let none=recent(&dir);
+        fs::write(dir.join("alpha3.old.log"),"x".repeat(300_000)+"\n2027-01-02 20:00:00.000  VALORANT detected\n").unwrap();
+        fs::write(dir.join("alpha3.log"),"2027-01-02 21:00:00.000  Stop requested\n").unwrap();
+        let text=recent(&dir);
+        fs::write(dir.join("alpha3.log"),"y".repeat(300_000)).unwrap();
+        let full=recent(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(none.is_empty());
+        assert_eq!(activity(&text,false,false),"20:00:00   VALORANT opened.\r\n21:00:00   Stop requested.");
+        // The newer one comes first, and never more than 200 KB.
+        assert_eq!((text.len(),full),(200_000,"y".repeat(200_000)));
     }
     #[test] fn the_log_drives_the_status(){
         for (line,expected) in [
