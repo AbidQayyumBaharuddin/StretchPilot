@@ -40,51 +40,44 @@ pub(crate) fn digest(bytes:&[u8])->Result<[u8;32]>{
     Ok(output)
 }
 struct Identity{panel:String,drivers:Vec<(String,String)>,exe:Vec<u16>,version:&'static str}
-fn fingerprint(s:Settings,id:&Identity,hz:u32)->Result<[u8;32]>{
+// The refresh rate is left out. It changes with the charger, and every launch checks it anyway.
+fn fingerprint(s:Settings,id:&Identity)->Result<[u8;32]>{
     guard(!id.drivers.is_empty() && !id.panel.is_empty() && id.drivers.iter().all(|(device,version)|!device.is_empty() && !version.is_empty()),
         "Cannot verify the active display driver")?;
     let ([w,h,_,bits],[sw,sh,..])=(crate::desktop(),s.mode());
-    let data=(&id.panel,&id.drivers,&id.exe,id.version,[w,h,hz,bits],[sw,sh],s.keep_brightness,s.brightness,s.disable_stretch,s.poll);
+    let data=(&id.panel,&id.drivers,&id.exe,id.version,[w,h,bits],[sw,sh],s.keep_brightness,s.brightness,s.disable_stretch,s.poll);
     digest(&serde_json::to_vec(&data).map_err(|e|e.to_string())?)
 }
 #[test] fn automatic_approval_is_bound_to_display_driver_profile_and_installation(){
     let p=Settings::default();
     let id=|panel:&str,version:&str,exe|Identity{panel:panel.into(),drivers:vec![("adapter".into(),version.into())],exe:vec![exe],version:"2.0.0"};
     let usual=id("panel","32",65);
-    let stamp=|s|fingerprint(s,&usual,165).unwrap();
+    let stamp=|s|fingerprint(s,&usual).unwrap();
     let key=stamp(p);
     for edited in [Settings{custom:Some([1250,800]),..p},Settings{preset:3,..p},Settings{brightness:40,..p},Settings{keep_brightness:true,..p},Settings{poll:true,..p}]{
         assert_ne!(stamp(edited),key);
     }
     for other in [Identity{version:"2.0.1",..id("panel","32",65)},id("panel","32",66),id("panel2","32",65),id("panel","33",65)]{
-        assert_ne!(fingerprint(p,&other,165).unwrap(),key);
+        assert_ne!(fingerprint(p,&other).unwrap(),key);
     }
     for bad in [id("","32",65),id("panel","",65),Identity{panel:"panel".into(),drivers:vec![],exe:vec![65],version:"2.0.0"}]{
-        assert!(fingerprint(p,&bad,165).is_err());
+        assert!(fingerprint(p,&bad).is_err());
     }
-    let smaller=||{crate::select_desktop([1920,1200,165,32]).unwrap();fingerprint(p,&id("panel","32",65),165).unwrap()};
-    assert_ne!(std::thread::scope(|s|s.spawn(smaller).join().unwrap()),key);
+    let on=|mode|std::thread::scope(|s|s.spawn(||{crate::select_desktop(mode).unwrap();fingerprint(p,&id("panel","32",65)).unwrap()}).join().unwrap());
+    for other in [[1920,1600,165,32],[2560,1200,165,32]]{assert_ne!(on(other),key,"{other:?}");}
     // On battery another tool lowers the refresh rate. That is not a new display.
-    assert_eq!(compare(key,165,[60,165,120],|hz|fingerprint(p,&usual,hz)),Ok(Approval::Given));
-    assert_eq!(compare(key,60,[60,165,120],|hz|fingerprint(p,&usual,hz)),Ok(Approval::Rate(165)));
-    assert_eq!(compare(key,60,[60,120],|hz|fingerprint(p,&usual,hz)),Ok(Approval::Missing));
-    assert_eq!(compare(key,60,[165],|hz|fingerprint(Settings{preset:3,..p},&usual,hz)),Ok(Approval::Missing));
-    assert!(compare(key,60,[165],|_|Err("driver".into())).is_err());
+    for hz in [60,120,165]{assert_eq!(on([2560,1600,hz,32]),key,"{hz}");}
+    // An approval from before names one rate, so the question comes once more.
+    let before=(&usual.panel,&usual.drivers,&usual.exe,usual.version,[2560,1600,165,32],[2320,1600],false,100,false,false);
+    assert_ne!(digest(&serde_json::to_vec(&before).unwrap()).unwrap(),key);
 }
-// Whether detection may start without a click. Rate means only at that refresh rate.
-#[derive(Debug,PartialEq)]
-pub(super) enum Approval{Given,Rate(u32),Missing}
-fn compare(key:[u8;32],now:u32,offered:impl IntoIterator<Item=u32>,stamp:impl Fn(u32)->Result<[u8;32]>)->Result<Approval>{
-    if stamp(now)?==key{return Ok(Approval::Given)}
-    for hz in offered{if stamp(hz)?==key{return Ok(Approval::Rate(hz))}}
-    Ok(Approval::Missing)
+// Whether detection may start without a click. Whether Windows offers the mode at the current
+// refresh rate is a separate question, because a charger can change the answer.
+pub(super) fn approved(s:Settings)->Result<bool>{
+    let Some(key)=s.approval else{return Ok(false)};
+    Ok(approval(s)?==key)
 }
-pub(super) fn approved(s:Settings,modes:&[crate::Mode])->Result<Approval>{
-    let Some(key)=s.approval else{return Ok(Approval::Missing)};
-    let (id,desktop)=(identity(s)?,crate::desktop());
-    compare(key,desktop[2],modes.iter().filter(|m|m[..2]==desktop[..2]).map(|m|m[2]),|hz|fingerprint(s,&id,hz))
-}
-pub(super) fn approval(s:Settings)->Result<[u8;32]>{fingerprint(s,&identity(s)?,crate::desktop()[2])}
+pub(super) fn approval(s:Settings)->Result<[u8;32]>{fingerprint(s,&identity(s)?)}
 fn identity(s:Settings)->Result<Identity>{
     use std::os::windows::ffi::OsStrExt;
     #[derive(serde::Deserialize)]
@@ -241,7 +234,7 @@ fn plan(loaded:&Loaded,next:Settings,apply:bool,changed:bool,mut confirm:impl Fn
     let (old,_)=loaded.initial();
     if next.detect && (!old.detect || old.preset!=next.preset || old.custom!=next.custom || old.brightness!=next.brightness ||
         old.keep_brightness!=next.keep_brightness || old.approval!=next.approval || old.poll!=next.poll) &&
-        !confirm(&format!("Start detection automatically with {} The monitor entry will be temporarily disabled when VALORANT opens. Continue?",next.summary())){
+        !confirm(&format!("Start detection automatically with {} If the desktop has another refresh rate when VALORANT opens, that one is used. The monitor entry will be temporarily disabled when VALORANT opens. Continue?",next.summary())){
         return Ok(Action::Cancel)
     }
     // Without readable settings nobody knows whether an old entry remains.

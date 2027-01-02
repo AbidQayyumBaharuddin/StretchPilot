@@ -845,7 +845,7 @@ mod crash{
             op(|m,_|{
                 assert!(m.armed && m.disabled && m.mode==target() && m.brightness==level());
                 // Another tool saved the stretched mode, as when the charger is unplugged.
-                if m.unplugged{m.desktop=[target()[0],target()[1],60,32];m.mode=m.desktop;}
+                if m.unplugged{m.desktop=[target()[0],target()[1],if m.base[2]==60{165}else{60},32];m.mode=m.desktop;}
                 match m.play{
                     Play::Mismatch=>return Ok(End::Mismatch),
                     Play::Quit=>m.leaving=win::QUIT,
@@ -932,7 +932,9 @@ mod crash{
         setup(&mut m);
         let pc=Arc::new(Mutex::new(m));
         enter(&pc,APP);
-        let app=if play==Play::Preview{execute(false)}else{session(Some(&service::Listener)).and_then(|failed|failed.map_or(Ok(()),Err))};
+        // Detection was started on the usual desktop, whatever the launch finds.
+        crate::select_desktop(BASE).unwrap();
+        let app=if play==Play::Preview{execute(false)}else{session(Some(&service::Listener),BASE,&mut {BASE}).and_then(|failed|failed.map_or(Ok(()),Err))};
         let thread=pc.lock().unwrap().guard.take();
         // A failed assertion inside the guard surfaces here.
         let guard=thread.map(|t|t.join().unwrap());
@@ -994,6 +996,61 @@ mod crash{
                 assert_clean(&end.pc,&case);
             }
             assert!(full>=5 && pending>=2,"{play:?}: {full} full restores, {pending} pending");
+        }
+    }
+    const BATTERY:Mode=[2560,1600,60,32];
+    fn on_battery(m:&mut Pc){(m.mode,m.desktop,m.base,m.usual)=(BATTERY,BATTERY,BATTERY,BATTERY);}
+    #[test] fn the_record_of_a_battery_session_names_the_battery_desktop(){
+        for play in [Play::Game,Play::Mismatch]{
+            let end=run(play,|m|{on_battery(m);m.meanwhile=Some(("publish",|m|{
+                let record=Snapshot::decode(&m.journal.as_ref().unwrap()[..]).unwrap();
+                assert_eq!((record.mode,record.session),(BATTERY,Some([[2320,1600,60,32],BATTERY])));
+            }));});
+            assert_eq!((end.app,end.guard),(Ok(()),Some(Ok(()))));
+            assert_clean(&end.pc,"battery");
+            assert!(end.pc.lock().unwrap().written(APP).contains(&"stretch"));
+        }
+    }
+    #[test] fn app_death_at_every_step_restores_the_battery_desktop(){
+        for play in [Play::Game,Play::Mismatch,Play::Quit,Play::SignOut]{
+            for unplugged in [false,true]{
+                let setup=|m:&mut Pc|{on_battery(m);m.unplugged=unplugged;};
+                let steps=run(play,setup).pc.lock().unwrap().process[APP].steps;
+                let mut full=0;
+                for death in deaths(steps){
+                    let case=format!("{play:?} {unplugged} {death:?}");
+                    let end=run(play,|m|{setup(m);m.process[APP].dies=Some(death);});
+                    let retained={
+                        let m=end.pc.lock().unwrap();
+                        assert!(m.restored(),"{case}: display left changed");
+                        if m.written(GUARD)==RESCUE{full+=1}
+                        assert!(m.journal.is_none() || !m.armed,"{case}: guard left the journal");
+                        m.journal.is_some()
+                    };
+                    if retained{recover_after_restart(&end.pc).unwrap();}
+                    assert_clean(&end.pc,&case);
+                }
+                assert!(full>=5,"{play:?}: {full}");
+            }
+        }
+    }
+    #[test] fn recovery_by_hand_returns_to_the_recorded_rate(){
+        // App and helper are gone. The PC was restarted or not, and is on the charger by now.
+        let app=(run(Play::Game,on_battery).pc.lock().unwrap().step_of(APP,"stretch"),true);
+        let guard=(run(Play::Game,|m|{on_battery(m);m.process[APP].dies=Some(app);}).pc.lock().unwrap().step_of(GUARD,"enable"),false);
+        for restarted in [false,true]{
+            let end=run(Play::Game,|m|{on_battery(m);m.process[APP].dies=Some(app);m.process[GUARD].dies=Some(guard);});
+            {
+                let mut m=end.pc.lock().unwrap();
+                assert!(m.journal.is_some() && m.disabled && m.brightness==level());
+                if restarted{(m.mode,m.disabled)=(BASE,false);}
+                (m.desktop,m.usual)=(BASE,BASE);
+            }
+            recover_after_restart(&end.pc).unwrap();
+            // The mode that the tool has saved since is not the stretch, so it stays.
+            assert_clean(&end.pc,"by hand");
+            let m=end.pc.lock().unwrap();
+            assert!(m.mode==BATTERY && m.desktop==BASE && !m.written(RESTARTED).contains(&"keep"));
         }
     }
     #[test] fn after_quit_the_helper_outlasts_the_game(){

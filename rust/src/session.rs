@@ -1,6 +1,8 @@
 // Shared verbatim by the Windows app and the in-memory simulation tests.
 // The record is the one that this session wrote, or the one that recovery works from.
 struct Display {path:win::Path,id:String,brightness:Option<u8>,saved:Mode,stretch:Option<Mode>,record:Option<recovery::Snapshot>}
+// Names the refresh rate that a session returned to although another program had changed it.
+const BACK:&str="The desktop is back at ";
 // Ends a session whose helper takes over. The dashboard may close although a record is pending.
 const HANDED:&str="VALORANT is still open. The recovery helper finishes after it closes.";
 // Unknown means that Windows gave no answer. That is neither a match nor a change.
@@ -85,13 +87,15 @@ impl Display {
     // screen. A tool that changes the refresh rate during a game also saves the
     // stretched resolution there, and the desktop would stay stretched afterwards.
     // This also applies the desktop mode, so never call it while the stretch is in use.
-    fn keep_desktop(&self)->Result<()>{
+    // True means that the saved mode was replaced, and with it the current one.
+    fn keep_desktop(&self)->Result<bool>{
         let now=win::saved()?;
-        if !self.ours(now) || now==self.saved{return Ok(())}
+        if !self.ours(now) || now==self.saved{return Ok(false)}
         self.verify()?;
         win::keep(self.saved,&self.path,&self.id,now)?;
         self.verify()?;
-        guard(win::saved()?==self.saved,"Windows did not save the desktop mode")
+        guard(win::saved()?==self.saved,"Windows did not save the desktop mode")?;
+        Ok(true)
     }
     // After the game has closed. The refresh rate may have changed since the desktop was
     // restored, for example on battery. That is for the next launch to judge.
@@ -100,7 +104,9 @@ impl Display {
         wait_for(||self.verify().is_ok(),4000,false)?;
         let kept=self.keep_desktop();
         self.verify()?;
-        if self.ours(win::current()?){win::change(desktop(),Some(&self.path))?}
+        let now=win::current()?;
+        // The saved mode can have another refresh rate than the desktop of this session.
+        if self.ours(now) || kept==Ok(true) && now!=desktop(){win::change(desktop(),Some(&self.path))?}
         wait_for(||self.verify().is_ok() && win::current().is_ok_and(|m|!self.ours(m)),2000,false)?;
         kept?;
         guard(normal(win::current()?),"Desktop mode changed after restoration. Check display settings before restarting")
@@ -188,6 +194,21 @@ impl Drop for Recovery<'_>{
     // The record stays. The helper waits for the game and clears it.
     fn drop(&mut self){if self.1 {let _=self.restore(||false);}}
 }
+// Detection serves the desktop it was started with. On battery a tool may have lowered the refresh
+// rate and saved it. Then that is the desktop, and the one to return to. A rate that is not saved
+// belongs to a program, unless the last session left it: it returns to its own rate without saving it.
+// Anything else stays with the first desktop, and the checks that follow say what is wrong.
+fn take_desktop(base:Mode,last:Mode)->Result<()>{
+    crate::select_desktop(base)?;
+    let Ok(now)=win::current() else{return Ok(())};
+    if now==base || !normal(now){return Ok(())}
+    let saved=win::saved()?;
+    guard(saved==now || now==last,&format!("The desktop is at {} Hz, but Windows has {} x {} at {} Hz saved. Choose the desktop mode again in display settings",
+        now[2],saved[0],saved[1],saved[2]))?;
+    crate::select_desktop(now)?;
+    log(format!("This session uses {} Hz, like the desktop.",now[2]));
+    Ok(())
+}
 fn execute(watch:bool)->Result<()>{
     let _lock=win::arm()?;
     guard(!journal().exists(),"Recovery pending. Open Recovery first.")?;
@@ -197,8 +218,11 @@ fn execute(watch:bool)->Result<()>{
     guard(!win::game()?.0,"Close VALORANT and try again")?;
     if !watch {
         log("Starting 10-second preview. Do not launch VALORANT.");
-        return session(None)?.map_or(Ok(()),Err)
+        return session(None,desktop(),&mut desktop())?.map_or(Ok(()),Err)
     }
+    // A session can change desktop(), so the first one is kept here.
+    let base=desktop();
+    let mut last=base;
     static LISTENER:std::sync::Mutex<Option<service::Listener>>=std::sync::Mutex::new(None);
     // After a panic in a session the subscription is in an unknown state, so begin a new one.
     let mut slot=LISTENER.lock().unwrap_or_else(|broken|{
@@ -232,7 +256,7 @@ fn execute(watch:bool)->Result<()>{
         }
         lost=0;
         log("VALORANT detected");
-        match session(slot.as_ref())?{
+        match session(slot.as_ref(),base,&mut last)?{
             None=>failed=0,
             Some(reason)=>{
                 failed+=1;
@@ -295,19 +319,18 @@ fn prepare()->Result<(Display,recovery::Watchdog)>{
         }
     }
 }
-// This launch cannot be served and the display is untouched, for example on battery with
-// another refresh rate. Leave the game alone and be ready again after it has closed.
+// This launch cannot be served and the display is untouched, for example with another
+// resolution. Leave the game alone and be ready again after it has closed.
 fn skip(reason:&str,listener:&service::Listener)->Result<()>{
-    // Detection keeps the desktop it was started with, and either one can be the usual one.
-    let rate=win::current().is_ok_and(|now|normal(now) && now!=desktop());
-    log(format!("{SKIPPED}{}.{}",reason.trim_end_matches('.'),
-        if rate{" To play at this refresh rate, stop and start detection."}else{""}));
+    log(format!("{SKIPPED}{}.",reason.trim_end_matches('.')));
     monitor::wait_for_exit(Some(listener),check_stop)
 }
-fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
+// Base is the desktop that detection was started with, last the one that the previous session left.
+fn session(listener:Option<&service::Listener>,base:Mode,last:&mut Mode)->Result<Option<String>>{
     let watch=listener.is_some();
     let start=Instant::now();
-    let (display,watchdog)=match (prepare(),listener){
+    let chosen=if watch{take_desktop(base,*last)}else{Ok(())};
+    let (display,watchdog)=match (chosen.and_then(|_|prepare()),listener){
         (Ok(ready),_)=>ready,
         // A record that is there by now belongs to a recovery, and that comes first.
         (Err(e),Some(events)) if e!="Stop requested" && !journal().exists()=>return skip(&e,events).map(|_|None),
@@ -319,6 +342,7 @@ fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
         monitor::run(&display,listener)
     });
     if let Err(e)=&result{if watch && e!="Stop requested"{log(format!("Interrupted: {e}"))}}
+    let moved=watch && win::current().is_ok_and(|now|now[2]!=desktop()[2]);
     log("Restoring original display...");
     let over=recovery.restore(||match result{
         // Here monitoring itself saw the game close.
@@ -337,6 +361,11 @@ fn session(listener:Option<&service::Listener>)->Result<Option<String>>{
         }
     });
     if over.as_ref().is_err_and(|e|e==HANDED){watchdog.hand_over()}else{watchdog.done()}
+    if over.is_ok(){
+        *last=desktop();
+        // Exact, but visible if the charger was plugged in or out meanwhile.
+        if moved && win::current()==Ok(desktop()){log(format!("{BACK}{} Hz, as before the game.",desktop()[2]))}
+    }
     // A stop during the wait ends detection now.
     after_restore(watch,over,result,check_stop)
 }

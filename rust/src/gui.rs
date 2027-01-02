@@ -63,11 +63,12 @@ const LEFT_ALONE:&str="Launch skipped. Activity shows the reason";
 fn headline(s:&str,now:&str)->Option<String>{
     if s.starts_with("Ready."){
         // The next wait starts as soon as that game has closed, often before anyone looks.
+        if now.starts_with(BACK){return Some(format!("Ready. {now}"))}
         return Some(if now==LEFT_ALONE{"Ready. The last launch was skipped, Activity shows why"}else{"Ready. Press Play in Riot Client"}.into())
     }
     if s.starts_with("Target verified"){return Some(format!("Game display active at {} Hz",desktop()[2]))}
     if let Some(rate)=s.strip_prefix(RATE){return Some(format!("Game display active at {}",rate.split('.').next().unwrap_or("")))}
-    if s.starts_with("Check passed"){return Some(s.into())}
+    if s.starts_with("Check passed") || s.starts_with(BACK){return Some(s.into())}
     [
         ("VALORANT detected","VALORANT detected. Preparing the display…"),
         (SKIPPED,LEFT_ALONE),
@@ -177,7 +178,8 @@ fn summary(log:&str)->String{
 }
 // The newest 80 events. Without details these are the milestones in plain words. Problems
 // and everything the user has to do or know are logged as full sentences already.
-const WAITING:&str="Detection starts once the desktop is at";
+const WAITING:&str="Detection waits. Windows does not offer";
+fn waiting([w,h,hz,_]:Mode)->String{format!("{WAITING} {w} x {h} at {hz} Hz.")}
 fn activity(raw:&str,details:bool,warnings:bool)->String{
     let mut events:Vec<String>=raw.lines().rev().filter_map(|line|{
         let (stamp,event)=line.split_once("  ").unwrap_or(("",line));
@@ -186,7 +188,7 @@ fn activity(raw:&str,details:bool,warnings:bool)->String{
             .iter().any(|pattern|lower.contains(pattern));
         if warnings && !problem{return None}
         if details{return Some(line.into())}
-        let text=if problem || [RATE,OTHER_SCREEN,"VALORANT is already open","Windows is not allowing","Desktop restored. Waiting","Automatic start paused",WAITING,UNSAVED,"App CPU "].iter().any(|start|event.starts_with(start)){event}
+        let text=if problem || [RATE,OTHER_SCREEN,"VALORANT is already open","Windows is not allowing","Desktop restored. Waiting","Automatic start paused",WAITING,UNSAVED,BACK,"App CPU "].iter().any(|start|event.starts_with(start)){event}
             else{[
                 ("Ready.","Ready. Press Play in Riot Client."),
                 ("VALORANT detected","VALORANT opened."),
@@ -737,21 +739,21 @@ impl App{
             None=>log(format!("{UNSAVED}It is used until you close StretchPilot. Press Save profile to keep it.")),
         }
     }
-    // Approved detection starts without a click. On battery the refresh rate is lower, and
-    // beside another screen nothing can be checked. Then it waits for the display to change.
+    // Approved detection starts without a click. Windows may not offer the resolution at the refresh
+    // rate of the battery, and beside another screen nothing can be checked. Then it waits for the display to change.
     unsafe fn start_approved(&mut self,again:bool){
         let (later,show,reason)=if win::game().is_ok_and(|g|g.0){
             // The display can be in a mode of that game, so judge it after the game has closed.
             SetTimer(self.host,1,5000,None);
             (true,false,"VALORANT is already open. Detection starts after it closes.".into())
-        }else{match startup::approved(self.p,&self.modes){
-            Ok(startup::Approval::Given) if self.offered()=>{
+        }else{match startup::approved(self.p){
+            Ok(true) if self.offered()=>{
                 self.later=false;
                 work(33,self.p);
                 return self.render()
             }
-            Ok(startup::Approval::Rate(hz))=>(true,false,format!("{WAITING} {hz} Hz")),
-            Ok(_)=>(false,true,"Automatic start paused. The display, driver, profile or app changed. Apply Settings again.".into()),
+            Ok(true)=>(true,false,waiting(self.p.mode())),
+            Ok(false)=>(false,true,"Automatic start paused. The display, driver, profile or app changed. Apply Settings again.".into()),
             Err(e)=>(true,true,format!("Automatic start paused. {e}.")),
         }};
         if again{return}
@@ -1231,7 +1233,7 @@ mod tests{
         }
     }
     #[test] fn a_skipped_launch_is_explained(){
-        let reason="Launch skipped. Set Windows to 2560 x 1600 at 165 Hz first. It is now 2560 x 1600 at 60 Hz.";
+        let reason="Launch skipped. Set Windows to 2560 x 1600 at 165 Hz first. It is now 1920 x 1080 at 60 Hz.";
         assert!(reason.starts_with(SKIPPED));
         assert_eq!(headline(reason,"Ready").as_deref(),Some(LEFT_ALONE));
         // Detection is ready again as soon as that game closes, so the hint stays.
@@ -1247,7 +1249,7 @@ mod tests{
         assert_eq!(activity("",false,false),"Nothing has happened yet.");
         assert_eq!(activity("2027-01-02 12:00:00.000  Ready. Launch VALORANT.",true,true),"No warnings.");
         // What the app says when it starts, at sign-in above all.
-        for start in ["VALORANT is already open. Close it","Windows is not allowing display changes","Automatic start paused. Check",WAITING,UNSAVED]{
+        for start in ["VALORANT is already open. Close it","Windows is not allowing display changes","Automatic start paused. Check",&waiting([2320,1600,60,32]),UNSAVED,"The desktop is back at 60 Hz, as before the game."]{
             assert_eq!(activity(&format!("2027-01-02 20:00:00.000  {start}"),false,false),format!("20:00:00   {start}"));
         }
         // The list stays short, and the newest entries win.
@@ -1279,8 +1281,11 @@ mod tests{
             ("The refresh rate is now 60 Hz. The stretch stays on.",Some("Game display active at 60 Hz")),
             ("Restoring original display...",Some("Restoring desktop and brightness…")),
             (OTHER_SCREEN,Some(DISCONNECT)),
+            ("The desktop is back at 60 Hz, as before the game.",Some("The desktop is back at 60 Hz, as before the game.")),
             ("Idle | 30.0s | CPU 0.000% of one core",None),
         ]{assert_eq!(headline(line,"").as_deref(),expected,"{line}");}
+        // The next wait begins at once, and nobody would see it otherwise.
+        assert_eq!(headline("Ready. Launch VALORANT.","The desktop is back at 60 Hz, as before the game.").unwrap(),"Ready. The desktop is back at 60 Hz, as before the game.");
     }
     #[test] fn stopping_does_not_hide_what_the_user_has_to_do(){
         for (shown,expected) in [("Ready","Stopping…"),(DISCONNECT,DISCONNECT),(CLOSE_GAME,CLOSE_GAME)]{
