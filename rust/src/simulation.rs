@@ -477,7 +477,7 @@ fn panel_state_separates_refused_queries_from_changes() {
         (Panel::Changed, |m| m.disabled = false),
         (Panel::Changed, |m| m.route_changed = true),
         (Panel::Changed, |m| m.route_error = Some("No internal panel")),
-        (Panel::Changed, |m| m.unready = 1),
+        (Panel::Unknown, |m| m.unready = 1),
     ];
     for (i, (expected, setup)) in cases.into_iter().enumerate() {
         pc(|m| *m = Machine::new());
